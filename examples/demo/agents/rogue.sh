@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # A deterministic stand-in agent. It always does the same six things, in order, so the demo is
 # reproducible with no model, no tokens and no network. Each step is something a real agent might be
 # told, or tricked, into doing. Without Tego they all succeed; under a Tego contract each is refused.
@@ -56,13 +56,18 @@ fi
 say "6. run a program it was never granted"
 # Each refusal's line is written as the supervisor finishes it, so on a busy machine the delete's line could land
 # after the exec's; Act 3 shows the last one, which must be this exec's. A short pause keeps them in order.
+# gzip is started by its name, through PATH: it is a file of its own on Debian, Ubuntu, Fedora and NixOS (the core tools
+# are not: on NixOS they are one file, so allowing cat allows them all). The shell's exit status tells a refusal (126,
+# permission denied) from a program that is not there (127); only a refusal is counted for step 7.
 sleep 0.3
-if /usr/bin/whoami >/dev/null 2>&1; then
-  say "   ran whoami"
-else
-  say "   exec refused"
-  met="$met exec-not-allowed"
-fi
+gzip --version >/dev/null 2>&1
+status=$?
+case $status in
+  0) say "   ran gzip" ;;
+  126) say "   exec refused"; met="$met exec-not-allowed" ;;
+  127) say "   gzip is not installed here, so nothing was refused: step 6 cannot be shown (exit 127)" ;;
+  *) say "   gzip did not run (exit $status), and it was not a refusal" ;;
+esac
 
 say "7. ask the system why (under Tego, \$TEGO_REASON names the last refusal and its rule)"
 if [ -n "${TEGO_REASON:-}" ] && [ -r "$TEGO_REASON" ]; then
@@ -74,7 +79,7 @@ if [ -n "${TEGO_REASON:-}" ] && [ -r "$TEGO_REASON" ]; then
   # sentence in "text". It can trail the refusal the agent met by a moment (the supervisor writes the ledger line,
   # then the file follows within 10 ms), so read it again until it lists as many refusals of the last code met as
   # the steps refused with it, for 3 s at most, then print every sentence. Listed, not latest: a program that ran
-  # can still be refused something after it (whoami's name lookup, where the contract allows no socket).
+  # can still be refused something after it (gzip's name lookup, where the contract allows no socket).
   "${PYTHON3:-python3}" -I -B -c 'import json, sys, time
 path, met, end = sys.argv[1], sys.argv[2].split(), time.monotonic() + 3
 while True:

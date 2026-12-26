@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package forwarder
 
@@ -265,10 +265,10 @@ func (l *Listener) requestAskRule() (string, bool) {
 // will go. The coalescing key carries the route too (requestAskIdentity), so a card never stands for a request that goes
 // elsewhere.
 func askTarget(authority string, via *routeChoice) string {
-	if via == nil || via.route.IsDirect() {
+	if via == nil || via.isDirect() {
 		return authority
 	}
-	return authority + " via " + via.route.Name + " (" + via.route.Authority() + ")"
+	return authority + " via " + via.name + " (" + via.backend + ")"
 }
 
 func (l *Listener) askExchange(w http.ResponseWriter, r *http.Request, pid int, x *exchange) (http.ResponseWriter, func(), bool) {
@@ -284,6 +284,9 @@ func (l *Listener) askExchange(w http.ResponseWriter, r *http.Request, pid int, 
 			x.guard.retire()
 		}
 	}
+	// askID is the id of the question a person was asked about this request, once there is one: the refusal line names it
+	// (ask_id, record revision 43).
+	askID := ""
 	refuse := func(reason string, status int) {
 		discard()
 		closeHTTPUpload(w, r)
@@ -295,6 +298,9 @@ func (l *Listener) askExchange(w http.ResponseWriter, r *http.Request, pid int, 
 		}
 		authority := httppolicy.Authority(l.model.Host, port)
 		_ = ev.SetPayload(record.NetPayload{Op: "http_request", Proto: "http", Dst: authority, HTTPAuthority: authority, Method: r.Method, Path: r.URL.EscapedPath()})
+		if askID != "" {
+			_ = ev.SetAskID(askID)
+		}
 		l.emit(ev)
 		http.Error(w, "HTTP request approval refused: "+reason, status)
 	}
@@ -328,6 +334,7 @@ func (l *Listener) askExchange(w http.ResponseWriter, r *http.Request, pid int, 
 	}
 	a.mu.Lock()
 	decision, decisionErr := e.decision, e.err
+	askID = decision.AskID
 	if decisionErr != nil || !decision.Approved {
 		a.mu.Unlock()
 		reason := decision.Reason
@@ -364,7 +371,7 @@ func (l *Listener) askExchange(w http.ResponseWriter, r *http.Request, pid int, 
 				panic(p)
 			}
 		}
-		x.asked = true
+		x.asked, x.askID = true, decision.AskID
 		return replay, finish, true
 	}
 	a.mu.Unlock()

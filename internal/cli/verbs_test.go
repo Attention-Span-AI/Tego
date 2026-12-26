@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -143,7 +143,7 @@ func TestSessionNameWorksAsARun(t *testing.T) {
 	if code, out, errs := run(t, "events", name, "--json"); code != identity.ExitOK || !strings.Contains(out, `"run":"`+id+`"`) {
 		t.Errorf("events %s: exit %d\nstdout %s\nstderr %s", name, code, out, errs)
 	}
-	if code, out, errs := run(t, "stop", name); code != identity.ExitOK || out != id+": not running\n" {
+	if code, out, errs := run(t, "stop", name); code != identity.ExitOK || out != name+": not running\n" {
 		t.Errorf("stop %s: exit %d\nstdout %s\nstderr %s", name, code, out, errs)
 	}
 	if code, out, errs := run(t, "status", name, "--json"); code != identity.ExitOK || !strings.Contains(out, `"run":"`+id+`"`) {

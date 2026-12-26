@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -406,8 +406,8 @@ func TestAdoptionRecordsTheLimitsItWrote(t *testing.T) {
 		t.Fatalf("applied_limits = %+v, want cpu_max 50000 100000, cpu_weight 20, pids_max 64", l)
 	}
 	// Revision 42 includes 41 and 40 (ADR 0157): every adoption writes it, and the block needs at least 40.
-	if start.RecordMinor != record.MinorAttemptMarks || start.RecordMinor < record.MinorAppliedLimits {
-		t.Errorf("record_minor %d, want %d", start.RecordMinor, record.MinorAttemptMarks)
+	if start.RecordMinor != record.MinorAskResolverPath || start.RecordMinor < record.MinorAppliedLimits {
+		t.Errorf("record_minor %d, want %d", start.RecordMinor, record.MinorAskResolverPath)
 	}
 
 	// Only the keys the table held: a pids ceiling alone is a block with one member.

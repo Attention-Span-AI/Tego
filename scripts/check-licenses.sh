@@ -1,16 +1,16 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Check source licensing material and, when given a dist directory, its release archives.
 # shellcheck disable=SC2086 # $binaries is two package patterns, split on purpose
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
-license_files="LICENSE NOTICE THIRD_PARTY_NOTICES.txt LICENSES/GPL-2.0-only.txt LICENSES/BSD-2-Clause.txt LICENSES/LGPL-2.1-only.txt LICENSES/Lucide.txt LICENSES/Anton.txt"
+license_files="LICENSE NOTICE THIRD_PARTY_NOTICES.txt LICENSES/Apache-2.0.txt LICENSES/GPL-2.0-only.txt LICENSES/BSD-2-Clause.txt LICENSES/LGPL-2.1-only.txt LICENSES/Lucide.txt LICENSES/Anton.txt"
 for file in $license_files; do
 	[ -s "$file" ] || { echo "check-licenses: missing $file" >&2; exit 1; }
 done
 binaries="./cmd/tego ./cmd/tego-control"
-modules=$("${GO:-go}" list -deps -tags tegobpf -f '{{if .Module}}{{if .Module.Version}}{{.Module.Path}} {{.Module.Version}}{{end}}{{end}}' $binaries)
+modules=$("${GO:-go}" list -deps -f '{{if .Module}}{{if .Module.Version}}{{.Module.Path}} {{.Module.Version}}{{end}}{{end}}' $binaries)
 modules=$(printf '%s\n' "$modules" | sort -u)
 # An empty listing (a changed go list template, a stand-in go) would check nothing and pass: the binary links
 # third-party modules, so none listed is an error.
@@ -26,7 +26,7 @@ done
 # must be reproduced, whitespace aside: a module can carry a sub-package's own licence (klauspost/compress's
 # zstd/internal/xxhash is MIT, Caleb Spare) that its root LICENSE does not hold. PATENTS grants are not notices
 # the licences require.
-dirs=$("${GO:-go}" list -deps -tags tegobpf -f '{{if .Module}}{{if .Module.Version}}{{.Dir}}|{{.Module.Dir}}{{end}}{{end}}' $binaries)
+dirs=$("${GO:-go}" list -deps -f '{{if .Module}}{{if .Module.Version}}{{.Dir}}|{{.Module.Dir}}{{end}}{{end}}' $binaries)
 [ -n "$dirs" ] || { echo "check-licenses: go list named no linked package directory" >&2; exit 1; }
 # The walk runs in a command substitution, not as a pipeline's first stage: its refusals must end the script
 # (set -e, no pipefail in sh), where they once only ended that stage and the script went on to "verified". An
@@ -67,7 +67,7 @@ done
 # user's copy, or in a pinned hash), the logo, and the licence files themselves. A sprite's symbols are each named
 # too, so an icon added to a sprite already in the notices is not covered by the file's line.
 # shellcheck disable=SC2016 # the braces and $d are go list's template, not the shell's
-embeds=$("${GO:-go}" list -deps -tags tegobpf -f '{{if .Module}}{{if .Module.Main}}{{$d := .Dir}}{{range .EmbedFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{end}}{{end}}' $binaries)
+embeds=$("${GO:-go}" list -deps -f '{{if .Module}}{{if .Module.Main}}{{$d := .Dir}}{{range .EmbedFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{end}}{{end}}' $binaries)
 [ -n "$embeds" ] || { echo "check-licenses: go list named no embedded file" >&2; exit 1; }
 # The binaries carry the licence files themselves (docs/GAPS.md B12): the module root's package (notices.go) embeds
 # them, and `tego licenses` and `tego-control licenses` print them. The licence files embedded, the ones at the root

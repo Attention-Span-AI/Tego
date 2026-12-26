@@ -1,6 +1,6 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // twin.js: the run page's Block now panel (run.tmpl blockbody) says in its terminal twin the command its form makes.
-// The page writes the twin with placeholders, tego block <run> <exec|net|path> <value>. Once the form holds a value
+// The page writes the twin with placeholders, tego block <run> <exec|net|path|read|write> <value>. Once the form holds a value
 // (typed, or filled in by a timeline row's Block link) this script writes the form's kind, value and time limit in
 // their place, each word quoted by internal/shellword's rule, so the line can be pasted as it stands and does what the
 // form does. The placeholders stay while the form names no command yet (no value; for… or until… with its field

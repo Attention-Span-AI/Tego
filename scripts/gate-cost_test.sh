@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Tests gate-cost.sh with a stand-in gate (GATE_COST_CMD) that prints what precommit.sh prints and takes no time: the
 # gate runs with an empty GOCACHE of its own and the jobs it was asked for, its figures are read from its output, and

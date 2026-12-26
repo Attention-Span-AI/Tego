@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -95,6 +95,14 @@ func TestStageStartsTheDeputyInTheRunsDomain(t *testing.T) {
 		if _, err := os.Readlink("/proc/" + strconv.Itoa(c.PID()) + "/fd/3"); !errors.Is(err, os.ErrPermission) {
 			t.Errorf("readlink of the deputy's descriptor = %v, want EACCES: it is not dumpable", err)
 		}
+	}
+	// A process group of its own (ADR 0161): the agent's signal to its group, or a terminal's interrupt, never reaches
+	// it, and the supervisor can tell a group that holds the deputy from the agent's.
+	if pg, err := unix.Getpgid(c.PID()); err != nil || pg != c.PID() {
+		t.Errorf("the deputy's process group is %d (%v), want its own pid %d", pg, err, c.PID())
+	}
+	if pg, err := unix.Getpgid(child.PID); err == nil && pg == c.PID() {
+		t.Errorf("the agent shares the deputy's process group %d", pg)
 	}
 	// The agent (the stage, now sleep) has no child: the deputy is the launcher's.
 	deadline := time.Now().Add(5 * time.Second)

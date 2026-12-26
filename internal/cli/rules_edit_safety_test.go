@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -89,7 +89,7 @@ func TestRulesEditReportsSubstitutedPublication(t *testing.T) {
 			if err := os.WriteFile(victim, []byte("victim"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			err := atomicRulesWrite(path, []byte("checked"), 0600, func() error {
+			err := atomicRulesWriteAt(t, path, []byte("checked"), 0600, func() error {
 				names, e := filepath.Glob(filepath.Join(dir, ".tego-edit-*"))
 				if e != nil {
 					return e

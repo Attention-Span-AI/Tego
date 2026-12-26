@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -53,11 +52,11 @@ func (r *runner) awaitExit(ctx context.Context) {
 	if !killed && r.endWithMain(ctx) {
 		killed = true
 	}
-	// The open deputy is a process of the run cgroup (ADR 0041 D2) that lives as long as its control socket, so the
-	// cgroup would never empty around it: it is ended once it is the run's last process, the agent's descendants
-	// served to the end, and reaped before the wait for the empty cgroup.
+	// The open deputy is a process of the run's scope (ADR 0041 D2) that lives as long as its control socket, so the
+	// scope would never empty around it: it is ended once the agent's leaf is empty, the agent's descendants served to
+	// the end, and reaped before the wait for the empty scope.
 	if !killed {
-		r.awaitOnlyDeputy(ctx)
+		r.awaitAgentEmpty(ctx)
 	}
 	r.closeDeputy()
 	r.awaitEmpty(ctx, killed)
@@ -80,25 +79,18 @@ func (r *runner) endWithMain(ctx context.Context) bool {
 	}
 	gctx, cancel := context.WithTimeout(ctx, grace)
 	defer cancel()
-	deputyPID := ""
-	if r.deputy != nil {
-		deputyPID = strconv.Itoa(r.deputy.PID())
-	}
 	// What the main process left running, read before the wait: the run_end detail names it if the cgroup is empty
-	// when the kill is written (see vanishedDetail).
-	atExit, _ := treeProcesses(r.cg.Path, deputyPID)
-	if r.deputy != nil {
-		r.awaitOnlyDeputy(gctx)
-		if onlyProcess(r.cg.Path, deputyPID) {
-			return false
-		}
-	} else if r.cgm.WaitEmpty(gctx, r.cg) == nil {
+	// when the kill is written (see vanishedDetail). The agent's leaf holds the agent's processes only: the open
+	// deputy, which would never leave the scope empty, is in its own.
+	tree := r.cg.AgentTree()
+	atExit, _ := treeProcesses(tree.Path)
+	if r.cgm.WaitEmpty(gctx, tree) == nil {
 		return false
 	}
 	if ctx.Err() != nil {
 		return false
 	}
-	left, found := treeProcesses(r.cg.Path, deputyPID)
+	left, found := treeProcesses(tree.Path)
 	r.quiesced.Store(true)
 	// Read before this kill is recorded: vanishedDetail says whether the stop's own kill had been written.
 	stopKilled := r.signals != nil && r.signals.Outcome().Escalated
@@ -144,22 +136,18 @@ func vanishedDetail(grace time.Duration, atExit string, stopKilled bool) string 
 // maxNamedProcesses bounds how many processes endWithMain's detail names; the rest are counted.
 const maxNamedProcesses = 8
 
-// treeProcesses describes the processes of the cgroup at dir and of the cgroups beneath it, but the one whose pid is
-// skip (the open deputy): "2 processes: 1234 sleep, 1240 sleep", the first maxNamedProcesses by pid and name, then
-// how many more. A name that cannot be read (the process has exited) is "?". The walk reads at most 256 cgroups. It
-// answers false when it finds none: what was there when it read, not that none ever ran.
-func treeProcesses(dir, skip string) (string, bool) {
+// treeProcesses describes the processes of the cgroup at dir and of the cgroups beneath it: "2 processes: 1234 sleep,
+// 1240 sleep", the first maxNamedProcesses by pid and name, then how many more. A name that cannot be read (the
+// process has exited) is "?". The walk reads at most 256 cgroups. It answers false when it finds none: what was there
+// when it read, not that none ever ran.
+func treeProcesses(dir string) (string, bool) {
 	var pids []string
 	dirs := []string{dir}
 	for seen := 0; len(dirs) > 0 && seen < 256; seen++ {
 		d := dirs[0]
 		dirs = dirs[1:]
 		if b, err := os.ReadFile(filepath.Join(d, "cgroup.procs")); err == nil {
-			for _, p := range strings.Fields(string(b)) {
-				if p != skip {
-					pids = append(pids, p)
-				}
-			}
+			pids = append(pids, strings.Fields(string(b))...)
 		}
 		entries, _ := os.ReadDir(d)
 		for _, e := range entries {
@@ -189,56 +177,15 @@ func treeProcesses(dir, skip string) (string, bool) {
 	return out, true
 }
 
-// deputyPoll is how often awaitOnlyDeputy reads the run cgroup's processes.
-const deputyPoll = 50 * time.Millisecond
-
-// awaitOnlyDeputy returns once the open deputy is the run cgroup's only process (no other in it, none in a cgroup
-// beneath it), or ctx ends, or there is no deputy or no cgroup to read. cgroup.events cannot say it: the deputy keeps
-// the cgroup populated.
-func (r *runner) awaitOnlyDeputy(ctx context.Context) {
+// awaitAgentEmpty returns once the agent's leaf of the run's scope holds no process, or ctx ends, or there is no deputy
+// or no cgroup to read. cgroup.events of the scope cannot say it: the open deputy keeps the scope populated.
+func (r *runner) awaitAgentEmpty(ctx context.Context) {
 	if r.deputy == nil || r.cg.Path == "" {
 		return
 	}
-	pid := strconv.Itoa(r.deputy.PID())
-	t := time.NewTicker(deputyPoll)
-	defer t.Stop()
-	for {
-		if onlyProcess(r.cg.Path, pid) {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
+	if err := r.cgm.WaitEmpty(ctx, r.cg.AgentTree()); err != nil && ctx.Err() == nil {
+		r.log.Warn("run: wait for the agent's cgroup to empty", "err", err)
 	}
-}
-
-// onlyProcess reports whether the cgroup at dir holds pid and nothing else: its cgroup.procs names pid alone, and
-// no cgroup beneath it is populated. Anything unreadable answers false, and the caller reads again.
-func onlyProcess(dir, pid string) bool {
-	b, err := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
-	if err != nil {
-		return false
-	}
-	procs := strings.Fields(string(b))
-	if len(procs) > 1 || len(procs) == 1 && procs[0] != pid {
-		return false
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		ev, err := os.ReadFile(filepath.Join(dir, e.Name(), "cgroup.events"))
-		if err != nil || strings.Contains(string(ev), "populated 1") {
-			return false
-		}
-	}
-	return true
 }
 
 // awaitEmpty is step 12's wait for the whole cgroup to empty, which step 13 relies on beyond the reap: the
@@ -374,8 +321,9 @@ func (r *runner) shutdown(ctx context.Context) Result {
 		// than a line may be, and the run unterminated.
 		end := record.RunEndPayload{Reason: string(reason), ExitCode: code, Signal: sig, Escalated: escalated,
 			Detail: record.CutDetail(detail), Supervisor: r.withExecPinCounts(r.supervisorCounters()),
-			Resources: r.runResources(), Network: network}
-		if err := r.writer.Close(end); err != nil {
+			Resources: r.runResources(), Network: network, Standing: r.standingSummary()}
+		err := r.closeRunLedger(end)
+		if err != nil {
 			r.log.Error("run: close ledger", "err", err)
 			recordErr = err
 		}
@@ -391,7 +339,10 @@ func (r *runner) shutdown(ctx context.Context) Result {
 		}
 	})
 	statusErr := r.writeRunStatus(released && !deferred && r.scopeConfirmedAbsent(), deferred)
-	res := Result{RunID: string(r.id), ExitCode: code, Reason: string(reason), RecordErr: recordErr, StatusErr: statusErr}
+	// The marker is looked for last: a stop places it while it still finds the run's lock held, and the ledger's close
+	// above let the lock go.
+	res := Result{RunID: string(r.id), ExitCode: code, Reason: string(reason), StopRequested: StopRequested(r.dir),
+		RecordErr: recordErr, StatusErr: statusErr}
 	if reason == identity.ReasonError {
 		res.Uncounted = r.uncountedEnd()
 	}
@@ -724,4 +675,17 @@ var removeRunDir = os.RemoveAll
 // leave the SIGKILLed stage unreaped, as WaitListener already does.
 func teardownCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), killTimeout)
+}
+
+// closeRunLedger writes run_end. A standing summary the record refuses (a fact it cannot hold) must not take the run's
+// closing line with it: the run then ends as one that kept no answers, and the log says why.
+func (r *runner) closeRunLedger(end record.RunEndPayload) error {
+	err := r.writer.Close(end)
+	var fe *record.FieldError
+	if err != nil && end.Standing != nil && errors.As(err, &fe) && fe.Code == "standing" {
+		r.log.Error("run: the standing summary was left out of run_end", "err", err)
+		end.Standing = nil
+		err = r.writer.Close(end)
+	}
+	return err
 }

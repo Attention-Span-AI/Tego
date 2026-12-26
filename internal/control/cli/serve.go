@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -122,7 +122,7 @@ func cmdServe() Command {
 			rs := ruleService(root, anchor, machine, mr.secure)
 			at := ln.Addr().(*net.TCPAddr) // the links name the address listened on: 127.0.0.1, another 127.x.y.z, or ::1
 			srv, err := web.New(web.Config{Ledger: root, Anchor: anchor, Host: at.IP.String(), Port: at.Port, Machine: machine,
-				Profiles: profilesrc.Chain(machine), Rules: rs, Setup: rs, Preview: *preview, SeverityFile: severityFile(),
+				Profiles: profilesrc.Chain(machine), Rules: rs, Setup: rs, Preview: *preview, SeverityFile: severityFile(anchor),
 				Guide: guideInputs(machine, root, anchor)})
 			if err != nil {
 				diag(stderr, handoff.Name+" serve: "+err.Error(), codeIO, "report this build")
@@ -164,6 +164,9 @@ func cmdServe() Command {
 			if err := web.Serve(ctx, ln, dashboardIdentity(srv, srv.URL(), scope)); err != nil {
 				diag(stderr, handoff.Name+" serve: "+err.Error(), codeIO, "start it again")
 				return exits[codeIO]
+			}
+			if ctx.Err() != nil {
+				_, _ = io.WriteString(stderr, handoff.StoppedLine) // read by a tego dashboard still waiting for the start
 			}
 			return identity.ExitOK
 		},
@@ -345,33 +348,64 @@ func runCount(root string) string {
 	return strconv.Itoa(n) + " runs"
 }
 
-// ledgerRootOf is m's ledger_root, a leading ~/ expanded.
+// ledgerRootOf is m's ledger_root, a leading ~/ expanded: config.ResolveLedgerRoot, the rule the engine's LedgerRoot
+// applies. secure is whether the binary was executed with AT_SECURE set, read once with the machine report.
 func ledgerRootOf(m *config.Machine, secure bool) (string, error) {
-	root := m.LedgerRoot.Value
-	if strings.HasPrefix(root, "~/") {
-		h := m.Home
-		if h == "" && !secure {
-			h, _ = os.UserHomeDir()
-		}
-		if h == "" {
-			return "", fmt.Errorf("ledger_root %q needs a home directory", root)
-		}
-		root = filepath.Join(h, root[2:])
-	}
-	if !filepath.IsAbs(root) {
-		return "", fmt.Errorf("ledger_root %q is not absolute", root)
-	}
-	return root, nil
+	return config.ResolveLedgerRoot(m, func() (bool, error) { return secure, nil }, os.UserHomeDir)
 }
 
-// severityFile is where the dashboard keeps the person's own severity rules: tego's folder under the user's config
-// directory; "" (no Severity page) when there is none.
-func severityFile() string {
+// severityFile is where the dashboard keeps the person's own severity rules: beside the chain anchor, in the folder
+// every run is refused writes to (a contract that allows a write under ~/.config/tego could otherwise reorder a run's
+// rows, or turn the person's rules off with a file the dashboard will not read). Without a known anchor it is tego's
+// folder under the user's config directory, as it was before, and "" (no Severity page) when there is none either.
+// A file kept there by an earlier version is copied beside the anchor once, when none is there yet.
+func severityFile(anchor string) string {
 	dir, err := os.UserConfigDir()
 	if err != nil {
-		return ""
+		dir = ""
 	}
-	return filepath.Join(dir, "tego", "severity.json")
+	return severityFileIn(anchor, dir)
+}
+
+// severityFileIn is severityFile with the user's config directory given ("" when there is none).
+func severityFileIn(anchor, configDir string) string {
+	legacy := ""
+	if configDir != "" {
+		legacy = filepath.Join(configDir, "tego", "severity.json")
+	}
+	if !filepath.IsAbs(anchor) {
+		return legacy
+	}
+	file := filepath.Join(filepath.Dir(anchor), "severity.json")
+	if legacy != "" {
+		copySeverityFile(legacy, file)
+	}
+	return file
+}
+
+// copySeverityFile copies the rules an earlier version kept at from to to, when from is a regular file of at most 64 KiB
+// and nothing is at to yet; the copy is mode 0600 and never replaces a file. Any failure leaves both as they were: the
+// dashboard then starts with the built-in rules, as it does for a file it cannot read.
+func copySeverityFile(from, to string) {
+	if _, err := os.Lstat(to); err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	st, err := os.Lstat(from)
+	if err != nil || !st.Mode().IsRegular() || st.Size() > 64<<10 {
+		return
+	}
+	b, err := os.ReadFile(from)
+	if err != nil {
+		return
+	}
+	f, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return
+	}
+	_, werr := f.Write(b)
+	if cerr := f.Close(); werr != nil || cerr != nil {
+		_ = os.Remove(to) // a half copy is no rules file
+	}
 }
 
 // dashboardIdentity proves to the local CLI that a listener owns the private sign-in token without receiving it.

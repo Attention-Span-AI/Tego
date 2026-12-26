@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -213,7 +213,7 @@ func TestFilterAssembleRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			raw, err := assembleFilter(arch, filterOpts{full: full, abi: minTruncateABI, unixBinds: true})
+			raw, err := assembleFilter(arch, filterOpts{full: full, abi: minTruncateABI, listenControl: true})
 			if err != nil {
 				t.Fatal(err)
 			}

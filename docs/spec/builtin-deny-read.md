@@ -13,7 +13,7 @@ root tiers (agent-contract R6).
 
 This page covers the rows [ADR 0067](../adr/0067-agent-token-stores-and-credential-rows.md) added: the agents' own
 token stores and the credential stores of the tools an agent runs beside, and the long tail of credential stores added
-under the same rule on 2026-11-02. **A row is kept only where the tool's vendor names that location.** Each row below
+under the same rule on 2026-11-02, and the NixOS secret places of 2026-12-09 (below). **A row is kept only where the tool's vendor names that location.** Each row below
 gives the vendor document that names it, read on 2026-10-25 (the long tail's on 2026-11-02). A location no
 vendor document names is not a row; the last section lists the ones left out. Rows added before ADR 0067 (`~/.ssh`,
 `~/.aws`, `~/.netrc`, `~/.gnupg`, `~/.npmrc`, `~/.git-credentials`, `~/.config/gh`, `~/.docker/config.json`,
@@ -36,6 +36,8 @@ hold a repository password, do too.
 | `~/.gemini/oauth_creds.json` | file | Gemini CLI | Google, the CLI's own source, [`packages/core/src/config/storage.ts`](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/config/storage.ts): `OAUTH_FILE = 'oauth_creds.json'`, joined to the global `~/.gemini` directory by `getOAuthCredsPath`. The prose docs say only that a login credential is cached; see the note below |
 | `~/.gemini/.env` | file | Gemini CLI | Google, [Gemini CLI authentication](https://geminicli.com/docs/get-started/authentication): the CLI loads variables from "your home directory's `.gemini/.env` (for example, `~/.gemini/.env`)", the documented place for `GEMINI_API_KEY` |
 | `~/.gemini/mcp-oauth-tokens.json` | file | Gemini CLI | Google, Gemini CLI MCP server docs (Token management): OAuth tokens are "Stored securely in `~/.gemini/mcp-oauth-tokens.json`" |
+| `~/.pi/agent/auth.json` | file | Pi | Earendil Works, [Providers](https://docs.earendil.com/pi/latest/providers) and [Configuration, Agent directory](https://docs.earendil.com/pi/latest/configuration): `/login` "saves the resulting credential in `auth.json`"; "`<agent-dir>/auth.json`: Saved API keys and OAuth credentials", the agent directory being `~/.pi/agent`; "`auth.json` can contain API keys and OAuth tokens. Keep it private" (read 2026-12-22, Pi 1.11.0); under `PI_CODING_AGENT_DIR` the file lives in that directory instead |
+| `~/.pi/agent/mcp-auth.json` | file | Pi | Earendil Works, [MCP Servers](https://docs.earendil.com/pi/latest/mcp), Authenticate with OAuth: Pi "stores tokens in `~/.pi/agent/mcp-auth.json`" (read 2026-12-22) |
 | `~/.copilot/config.json` | file | GitHub Copilot CLI | GitHub, [Copilot CLI configuration directory reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference): the directory is `~/.copilot`; `config.json` "Stores internal application state ... including authentication data", and tokens are kept there in plain text "when no system keychain is available" |
 | `~/.copilot/mcp-oauth-config` | directory | GitHub Copilot CLI | the same page: "Contains MCP OAuth token, registration, and PKCE fallback files when keychain-backed storage is unavailable" |
 | `~/.copilot/mcp-secrets` | directory | GitHub Copilot CLI | the same page: "Contains fallback file storage and an index for MCP secret placeholders" |
@@ -101,6 +103,59 @@ three are kept: the file is the login token in the first two cases, and the keyr
 desktop applications save through GNOME's Secret Service; leaving any of them readable would leave the most common store
 of the tool open. The departure from "the tool's documentation" is recorded in ADR 0067.
 
+## NixOS's secret places
+
+Added on 2026-12-09 (ADR 0174). One row is under the home directory, like the rows above; the others are a new kind of
+row, an absolute path outside the home, and the page's rule is the same: a row is kept only where the tool's own document
+names the place.
+
+| Row | Kind | Tool | Document naming the location |
+|---|---|---|---|
+| `~/.config/sops/age` | directory | sops (age keys) | sops-nix, README, "Generate a key for yourself": `age-keygen -o ~/.config/sops/age/keys.txt`, the place sops reads an age key from by default; the folder, since a person may keep more than one key file in it |
+| `~/.config/sops-nix/secrets` | directory of links | sops-nix, home-manager module | option `sops.defaultSymlinkPath`, default `${config.xdg.configHome}/sops-nix/secrets`, "Default place where the latest generation of decrypt secrets can be found" (the module file of the sops-nix release, read 2026-12-09) |
+| `/run/secrets` | link to a folder | sops-nix | sops-nix, README, "Deploy": "`/run/secrets` is a symlink to `/run/secrets.d/{number}`"; the secrets are decrypted into it on `nixos-rebuild switch` |
+| `/run/secrets.d` | directory | sops-nix | the same sentence; and "the parent directory `/run/secrets.d` is only owned by `root`". It has its own row because the link above is repointed at every activation: a generation made during a run is a new name inside this folder |
+| `/run/secrets-for-users`, `/run/secrets-for-users.d` | link, directory | sops-nix | sops-nix, README, "Setting a user's password": a secret marked `neededForUsers` "will be decrypted to `/run/secrets-for-users` instead of `/run/secrets` before NixOS creates users"; the `.d` folder is the same arrangement as `/run/secrets.d` |
+| `/var/lib/sops-nix` | directory | sops-nix | sops-nix, README, "Deploy": `sops.age.keyFile = "/var/lib/sops-nix/key.txt"`, an age key "expected to already be in the filesystem"; the module's own example for the key that decrypts the others |
+| `/run/agenix` | link to a folder | agenix | agenix, [module reference](https://ryantm.github.io/agenix/reference/): "`age.secretsDir` is the directory where secrets are symlinked to by default. Defaults to `/run/agenix`" |
+| `/run/agenix.d` | directory | agenix | the same page: "`age.secretsMountPoint` is the directory where the secret generations are created before they are symlinked. Defaults to `/run/agenix.d`" |
+| `/run/keys` | directory (a ramfs mount on every NixOS) | NixOS, NixOps | NixOS itself makes it: [`nixos/modules/tasks/filesystems.nix`](https://github.com/NixOS/nixpkgs/blob/c8885d2a398f/nixos/modules/tasks/filesystems.nix) at nixpkgs revision `c8885d2a398f` (the one `nixos-version` reports on the NixOS 26.11 guest, `26.11.1344.c8885d2a398f`), lines 537-538 `"d /run/keys 0750 root ${toString config.ids.gids.keys}"` and lines 543-550, under the comment "To hold secrets that shouldn't be written to disk", `"/run/keys" = { fsType = "ramfs"; options = [ "nosuid" "nodev" "mode=750" ]; }` (a mount that cannot be removed, which is why `builtin_rows` is never empty on NixOS); the group is `keys`, gid 96, [`nixos/modules/misc/ids.nix`](https://github.com/NixOS/nixpkgs/blob/c8885d2a398f/nixos/modules/misc/ids.nix) line 485 `keys = 96;`. NixOps puts a deployment's keys there: [NixOps manual, "Managing keys"](https://nixops.readthedocs.io/en/latest/overview.html#managing-keys) (read 2026-12-09): a key declared with `deployment.keys` is created at `/run/keys/<name>` with the given contents, owner and permissions, kept on a temporary file system under `/run` that "will not persist across a reboot", and the page says that "storing secret keys embedded in nix derivations is insecure" because everything in `/nix/store/` is readable by every user, which is why keys are managed apart from the configuration. |
+
+**A place outside the home is a row only where it exists when the contract is compiled.** A place that does not exist
+compiles no rule, no enumeration and no cost: the absent-row mechanism above is not used for these, because it would
+enumerate `/run` or `/var/lib` at every run of every machine, and anything made there during the run would be refused.
+On a system without these places the compiled table is the one it was before the rows existed (a test asserts it).
+The cost: a secret store first enabled during a run (by a `nixos-rebuild switch`) is not covered until the next run.
+
+**On any system `/run/secrets` is refused now**, not only on NixOS: it is where Docker Compose and Swarm mount a
+container's secrets, and where a Kubernetes service-account token can appear (`/var/run/secrets/...` where `/var/run`
+links to `/run`). A run inside a container that read such a secret before is refused unless the contract says
+otherwise (`fs.ask_read` for the folder, as for any row above, or `deny_read: []`).
+
+The per-user places of the home-manager modules are a third kind, a row below the user's runtime directory (`/run/user/<uid>`,
+and `$XDG_RUNTIME_DIR` where that names another), held in `builtInDenyRuntime` and compiled only where it exists. Their
+paths were read in the projects' own sources on 2026-12-09 (module files of the sops-nix and agenix releases, not
+a running home-manager): sops-nix's home-manager module, option `sops.defaultSecretsMountPoint`, default `%r/secrets.d`
+(`%r` is the runtime directory), the generations of decrypted secrets, so `secrets.d`; and option
+`sops.defaultSymlinkPath`, default `${config.xdg.configHome}/sops-nix/secrets`, "the latest generation of decrypt
+secrets", a home row, `~/.config/sops-nix/secrets`. agenix's home-manager module, [reference](https://ryantm.github.io/agenix/reference/):
+`age.secretsDir` "Defaults to `$XDG_RUNTIME_DIR/agenix` on Linux" and `age.secretsMountPoint` "Defaults to
+`$XDG_RUNTIME_DIR/agenix.d` on Linux", so `agenix` and `agenix.d`. The sops-nix NixOS module's own `/run/secrets.d` is a
+ramfs mount (mode 0751): a rule on a mount point applies to the mounted file system's root, and it was measured that with
+only `/run/secrets` named a generation folder on the plain root file system would not be covered, which is why the `.d`
+folders are rows of their own.
+
+A deny row, built-in or the contract's own, that resolves into `/nix/store` gets one compile warning (`store-deny-read`): the
+store is readable by every user of the machine. For a file, the row keeps this run from opening that one name and nothing
+else. For a folder, the row protects nothing, and on an optimised store every run of a dynamic program is refused at its
+start. `tego rules check` and `tego compile` print the same warning.
+
+Left out, on the page's rule: `~/.config/age` (age has no default identity folder and no document names one),
+`~/.config/nix/nix.conf` (it configures every Nix command, as Maven's `settings.xml` does; keep `access-tokens` in a file
+included from it and deny that file), `/etc/nixos` (agents are rightly asked to edit it; deny it by name where it holds a
+secret), and `/run/credentials/<unit>` (systemd.exec(5) names it as where `LoadCredential=` puts a credential, but a
+Tego service unit may pass its own sign-in the same way, so it needs a decision first).
+
 ## Tego's own saved sign-ins
 
 | Row | Kind | Tool | Why it is a row |
@@ -115,6 +170,16 @@ read-denies, so no second copy of a sign-in is ever beside it. The launcher, whi
 file. A sign-in reaches a run only as a variable, and only the variable of the agent the run starts (ADR 0067,
 amendment).
 
+| Row | Kind | Tool | Why it is a row |
+|---|---|---|---|
+| `~/.local/share/tego/codex-chatgpt`, `~/.local/share/tego/codex-api-key` | folder | Tego (`tego setup`) | The folders `tego setup` gives Codex for a login of its own (`auth.json`): the same credential as `~/.codex/auth.json`. The folder is the row, since Codex's sessions in every project are beside the login. |
+
+Added on 2026-12-25, with the login itself. These two rows are the only ones a contract can open for its own agent: a
+contract file whose own `fs.write` names the folder is that agent's rules, so the row leaves its list and Codex reads and
+renews its login there. No other contract's list changes: another agent of the same account is refused the folder, at every
+level, whether it is there when the run starts or not. A wider write entry (`~/.local/share/`) opens nothing by itself, and
+an entry in a profile the contract extends is a contradiction, since a profile cannot remove a built-in protection.
+
 ## Rows left out
 
 | Location | Why |
@@ -122,6 +187,8 @@ amendment).
 | `~/.claude/remote/.api_key`, `~/.claude/remote/.oauth_token` | Claude Code 2.1.290 was seen to probe both at start (test/poc/watch-demo/real-agents/README.md), but no Anthropic document names them or says what they hold: the `.claude` directory page and the Remote Control page list no `remote/`. To deny them, name `~/.claude/remote` in `fs.deny_read`. |
 | `~/.claude.json.backup` | A backup name older Claude Code versions are reported to write beside `~/.claude.json`; no Anthropic document names it. The documented copies are in `~/.claude/backups`, a row above. |
 | `~/.codex/config.toml`, `~/.gemini/settings.json` | Kept readable by decision (ADR 0067, Rejected), though each can hold a secret: OpenAI's [MCP page](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) says "Codex saves the secret as `mcp_servers.example.oauth.client_secret` in `config.toml`", and an MCP server's entry in either file can carry a token. Each is the harness's working configuration (model, sandbox, MCP servers), not its login: Gemini CLI reads `settings.json` in place, and the launcher copies `config.toml` into the run's `CODEX_HOME` only when no `deny_read` entry covers it (a row would leave every Codex run without the person's settings). Keep MCP secrets in variables instead (Codex: `bearer_token_env_var`, `env_http_headers`, `env_vars`, per the same page), or name the file in `fs.deny_read`, and the launcher then copies nothing from it. |
+| `~/.pi/agent/models.json`, `~/.pi/agent/settings.json`, `~/.pi/agent/mcp.json` | Kept readable for the reason `~/.codex/config.toml` is, though `models.json` can hold a provider's key as a literal (Pi's [models.json reference](https://docs.earendil.com/pi/latest/models-configuration): `apiKey` is a "Literal key, "$NAME" environment interpolation, or "!command" output") and an MCP server's entry can carry a token: each is Pi's working configuration, read in place at every start. |
+| `~/.pi/agent/oauth.json`, `~/.pi/agent/oauth.json.migrated` | The name Pi's token file had before `auth.json`; a current Pi moves its entries into `auth.json` at its first start and renames the old file. Only Pi's source names it (`src/migrations.ts` of its agent package); no page of its documentation does. Where an old install left one, name it in `fs.deny_read`. |
 | `~/.config/github-copilot` | No GitHub document names it. It is where the Copilot editor plugins (copilot.vim, the JetBrains and Neovim plugins) keep `hosts.json` or `apps.json`, by third-party accounts only; GitHub's copilot.vim help and the language server's README do not name it. GitHub's documented Copilot CLI store is `~/.copilot`, whose credential files are rows above. To deny it, name it in `fs.deny_read`. |
 | `~/.m2/settings.xml` | Kept readable by decision, for the reason `~/.codex/config.toml` is: Maven's [Settings Reference](https://maven.apache.org/settings.html) puts a server's `username` and `password` there ("This type of information should exist on the build server in the `settings.xml`"), but the file is Maven's configuration for every build (the local repository, mirrors, proxies, profiles), and Maven stops with "Non-readable settings" when it cannot read it (`DefaultSettingsBuilder`), so a row would stop every Maven build on a machine that has one. A password encrypted in it needs the master password, `~/.m2/settings-security.xml`, a row above. Keep a plain password out of it (`settings.xml` interpolates environment variables, `${env.HOME}` and the like), or name it in `fs.deny_read`. |
 | `~/.gradle/gradle.properties` | Kept readable for the same reason: Gradle's [Handling credentials](https://docs.gradle.org/current/userguide/supported_repository_protocols.html) takes repository credentials from Gradle properties ("`gradle.properties` file, command-line arguments, environment variables"), and the user's file in `GRADLE_USER_HOME` comes first ([Build Environment](https://docs.gradle.org/current/userguide/build_environment.html)), but the same file sets the daemon's JVM arguments and the build settings (`org.gradle.jvmargs`, `org.gradle.caching`) of every build. Pass credentials in environment variables instead, or name the file in `fs.deny_read`. |
@@ -141,5 +208,11 @@ tego gets its credential from a variable its contract passes and keeps its state
   plain `claude` keeps in `~/.claude/.credentials.json` is refused under tego.
 - **Codex CLI**: `codex exec` takes `CODEX_API_KEY` from the contract's environment; the interactive interface keeps
   the key typed at its login screen as `auth.json` in the run's own `CODEX_HOME`, which the launcher makes under
-  `capture: forwarder` and removes with the run (`examples/agents/codex.yaml`). `~/.codex/auth.json` is never read.
+  `capture: forwarder` and removes with the run (`examples/agents/codex.yaml`). Under the rules `tego setup` writes, the
+  login is `auth.json` in `~/.local/share/tego/codex-chatgpt` or `codex-api-key`, which those rules alone open (the table
+  above). `~/.codex/auth.json` is never read.
 - **Gemini CLI**: `GEMINI_API_KEY` passed in the contract's environment, not from `~/.gemini/.env`.
+- **Pi**: the provider's variable passed in the contract's environment (`ANTHROPIC_API_KEY`, or
+  `ANTHROPIC_OAUTH_TOKEN` for the token `claude setup-token` prints; `OPENAI_API_KEY`; Pi's providers page lists the
+  rest), and `PI_CODING_AGENT_DIR` set to a project directory for its settings and sessions
+  (`examples/agents/pi.yaml`). `~/.pi/agent/auth.json`, where `/login` saves a sign-in, is never read.

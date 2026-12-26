@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -53,26 +53,38 @@ func TestDenyReadPatternsNameWhatDidNotExistAtCompile(t *testing.T) {
 // A write alternate's built-in deny_write class is read off its names alone, wherever it lies.
 func TestWriteAlternateClassByName(t *testing.T) {
 	for p, want := range map[string]string{
-		"/w/otherrepo/.git/hooks/pre-commit":        "git hooks",
-		"/w/repo/.git/modules/sub/hooks/post-merge": "git hooks",
-		"/w/repo/.git/config":                       "git config",
-		"/w/repo/.git/worktrees/x/config.worktree":  "git config",
-		"/w/repo/.git":                              "git config",
-		"/w/repo/.husky/pre-commit":                 "git hooks",
-		"/w/elsewhere/.claude/settings.json":        "harness settings",
-		"/w/x/.mcp.json":                            "harness settings",
-		"/w/x/.vscode/tasks.json":                   "editor settings",
-		"/home/u/.bashrc":                           "shell startup",
-		"/home/u/dotfiles/.zshenv":                  "shell startup",
-		"/home/u/.config/fish/config.fish":          "shell startup",
-		"/home/u/.gitconfig":                        "git config",
-		"/home/u/.config/git/config":                "git config",
+		"/w/otherrepo/.git/hooks/pre-commit":         "git hooks",
+		"/w/repo/.git/modules/sub/hooks/post-merge":  "git hooks",
+		"/w/repo/.git/config":                        "git config",
+		"/w/repo/.git/worktrees/x/config.worktree":   "git config",
+		"/w/repo/.git":                               "git config",
+		"/w/repo/.husky/pre-commit":                  "git hooks",
+		"/w/elsewhere/.claude/settings.json":         "harness settings",
+		"/w/x/.mcp.json":                             "harness settings",
+		"/w/x/.pi/extensions/later.ts":               "harness settings",
+		"/home/u/.pi/agent/settings.json":            "harness settings",
+		"/w/x/.agents/skills/deploy/SKILL.md":        "harness settings",
+		"/home/u/.agents/skills/deploy/run.sh":       "harness settings",
+		"/w/x/AGENTS.override.md":                    "harness settings",
+		"/w/x/.vscode/tasks.json":                    "editor settings",
+		"/home/u/.bashrc":                            "shell startup",
+		"/home/u/dotfiles/.zshenv":                   "shell startup",
+		"/home/u/.config/fish/config.fish":           "shell startup",
+		"/home/u/.gitconfig":                         "git config",
+		"/home/u/.config/git/config":                 "git config",
+		"/home/u/.config/systemd/user":               "systemd user units",
+		"/home/u/.config/systemd/user/app.service":   "systemd user units",
+		"/home/u/.config/systemd/user.conf":          "systemd user manager settings",
+		"/home/u/.config/systemd/user.conf.d/x.conf": "systemd user manager settings",
+		"/home/u/.local/share/systemd/user/a.timer":  "systemd user units",
+		"/home/u/.config/environment.d/10.conf":      "environment of every user unit",
 	} {
 		if got, ok := WriteAlternateClass(p); !ok || got != want {
 			t.Errorf("WriteAlternateClass(%s) = %q %v, want %q", p, got, ok, want)
 		}
 	}
-	for _, p := range []string{"/w/repo/.git/objects/ab/cd", "/w/repo/hooks/pre-commit", "/w/out/config", "/w/out/stand-in", "/w/.gitignore"} {
+	for _, p := range []string{"/w/repo/.git/objects/ab/cd", "/w/repo/hooks/pre-commit", "/w/out/config", "/w/out/stand-in", "/w/.gitignore",
+		"/home/u/.config/systemd/network/x", "/home/u/.config/environment.dx/a", "/home/u/.config/systemd/user.conf.bak"} {
 		if got, ok := WriteAlternateClass(p); ok {
 			t.Errorf("WriteAlternateClass(%s) = %q", p, got)
 		}

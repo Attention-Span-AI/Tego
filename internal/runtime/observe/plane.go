@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package observe
 
@@ -7,6 +7,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/bpf"
 	"github.com/attention-span-ai/tego/internal/policy/decide"
+	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -72,6 +73,11 @@ func (r *Recorder) planeFS(rec *Record, op, path string) (planeLine, bool) {
 			bpf.ReasonArgvUnreadable, bpf.ReasonExecTraced:
 			// A block names none of these (a walk that failed closed carries no rule).
 		}
+	}
+	// A git directory's refusal of a symbolic link, or of something from outside, at a name in it: the rule's own name,
+	// and the operation's reason, as the supervisor names it.
+	if _, ok := bpf.PlaneGitDirLinkRow(rec.RuleIdx); ok {
+		return planeLine{rule: agent.GitDirLinkRule, reason: decide.OpReason(op)}, true
 	}
 	row := int(rec.RuleIdx)
 	if rec.RuleIdx == bpf.PlaneRuleNone {

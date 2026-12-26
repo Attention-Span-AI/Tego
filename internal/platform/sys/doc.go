@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package sys wraps the Linux syscalls the child stage and the launcher need that golang.org/x/sys/unix
 // does not cover, or covers without the argument naming the trusted computing base wants in its errors:

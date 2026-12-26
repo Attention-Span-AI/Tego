@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package enforce
 
@@ -184,6 +184,15 @@ func planeCannotHold(rt *agent.RuleTable) error {
 	return err
 }
 
+// ScriptRefusal is why a run of rt will not start over a script's interpreter, nil when it will: the Landlock Prepare's
+// own check (landlock.CheckScripts), which tiers landlock and cgroup make.
+func ScriptRefusal(rt *agent.RuleTable) error {
+	if rt.Tier == backend.TierBPFLSM || rt.Tier == backend.TierObserve {
+		return nil
+	}
+	return landlock.CheckScripts(rt)
+}
+
 // PlaneFDCap is how many descriptors this launcher can hold for a run's Landlock plan (landlock.FDBudget.Cap, 0
 // when that is 0 or less), -1 only when the budget cannot be read: the cap a table's plane keys are held to besides
 // the plane's own (§2.4 condition 6). A budget below the reserve is a cap of 0, not -1, so selection refuses what
@@ -280,6 +289,9 @@ func (o selectOptions) pinnedWhy(t backend.Tier) string {
 	why := o.why(t)
 	if o.reason == nil || Buildable(t) == nil {
 		return why
+	}
+	if !backend.RootLevelsHere() {
+		return backend.NotBuiltWhy() + "; " + backend.NotBuiltFix() // no machine fact would change the answer
 	}
 	build := fmt.Sprintf("build: tier %s %s", t, notBuiltWhy(t))
 	rest := strings.Trim(strings.ReplaceAll(strings.ReplaceAll(why, "; "+build, ""), build, ""), "; ")

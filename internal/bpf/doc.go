@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package bpf holds the bpf2go-generated Go bindings for the C programs under /bpf and the shared map and
 // event struct definitions; regenerate with go generate.

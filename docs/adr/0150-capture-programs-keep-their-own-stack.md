@@ -200,5 +200,5 @@ never bypassed. Other privilege or visibility denials remain unavailable through
 
 Full consoles, statuses, overlays and runtime samples are retained as external evidence.
 The committed fixture manifest records their source-console names and SHA256 digests.
-The [VM runbook](../../test/vm/README.md#loaded-capture-stack-invariant) gives the exact corrected stock reruns still
+The exact corrected stock reruns are still
 **owed in a guest** on RHEL 9 and Fedora 7.2. Arm64 kernel acceptance and the integrated hosted matrix remain owed.

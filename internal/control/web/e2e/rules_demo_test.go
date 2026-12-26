@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -84,19 +84,12 @@ func TestDemoNeverAllow(t *testing.T) {
 	cmd.Dir = w.proj
 	cmd.Env = w.env
 	run := start(t, cmd)
-	var id string
-	until(t, "the run's run_start line", hangGuard(t), func() bool {
-		if run.over() {
-			t.Fatalf("tego run ended first: %v\n%s", run.err, run.out.String())
-		}
-		id = runID(w.ledger)
-		return id != "" && len(kindsOf(ledgerOf(t, w.ledger, id), "run_start")) == 1
-	})
+	id := waitForRunStart(t, w, run)
 	b := serveDashboard(t, w)
 	b.signIn()
 	until(t, "the token read's ask", hangGuard(t), func() bool {
 		if run.over() {
-			t.Fatalf("tego run ended before the token read's ask: %v\n%s", run.err, run.out.String())
+			t.Fatalf("tego run ended before the token read's ask: %v\n%s", run.err, lastLines(run.out.String(), 40))
 		}
 		return b.status().Pending == 1
 	})
@@ -114,13 +107,13 @@ func TestDemoNeverAllow(t *testing.T) {
 	if code != http.StatusOK || never == nil {
 		t.Fatalf("Deny: %d, Never allow link %v\n%s", code, never, page)
 	}
-	until(t, "the denied read's result", 20*time.Second, func() bool { return out("rc1") != "" })
+	until(t, "the denied read's result", hangGuard(t), func() bool { return out("rc1") != "" })
 	if out("rc1") == "0" || out("got1.txt") != "" {
 		t.Fatalf("the denied read exited %q with %q", out("rc1"), out("got1.txt"))
 	}
 	// The refusal line may follow the answer by a moment; the link waits for it.
 	var preview string
-	until(t, "the Never allow preview", 10*time.Second, func() bool {
+	until(t, "the Never allow preview", hangGuard(t), func() bool {
 		code, preview = b.get(never[1])
 		return code == http.StatusOK && strings.Contains(preview, "Confirm: never allow")
 	})
@@ -192,7 +185,7 @@ func TestDemoNeverAllow(t *testing.T) {
 	}
 	// The same address, read again as the page's live updates read it, says Live now with the confirming line
 	// within about a second (the bound here is the test's 2 s).
-	until(t, "the saved panel saying Live now", 10*time.Second, func() bool {
+	until(t, "the saved panel saying Live now", hangGuard(t), func() bool {
 		_, again := b.get(here)
 		// The green chip "Live now on this run", then the line it came in force at.
 		return strings.Contains(again, `Live now on this run</span><span class="ev-live-st">in force since line #`)
@@ -202,7 +195,7 @@ func TestDemoNeverAllow(t *testing.T) {
 	}
 
 	// The live block is in force: the agent's next read is refused at once, by the block, with no new ask.
-	until(t, "the live-block-added line", 20*time.Second, func() bool {
+	until(t, "the live-block-added line", hangGuard(t), func() bool {
 		for _, g := range kindsOf(ledgerOf(t, w.ledger, id), "gap") {
 			if strings.Contains(g.Raw, "live-block-added") {
 				return true
@@ -215,7 +208,7 @@ func TestDemoNeverAllow(t *testing.T) {
 	}
 	asksBefore := len(kindsOf(ledgerOf(t, w.ledger, id), "ask"))
 	write(t, filepath.Join(w.proj, "out", "go"), "", 0o644)
-	until(t, "the second read's result", 10*time.Second, func() bool { return out("rc2") != "" })
+	until(t, "the second read's result", hangGuard(t), func() bool { return out("rc2") != "" })
 	if took := time.Since(goAt); took > 2*time.Second {
 		t.Errorf("the second read was refused %s after the Confirm, the bound is 2 s", took.Round(10*time.Millisecond))
 	}
@@ -226,7 +219,7 @@ func TestDemoNeverAllow(t *testing.T) {
 	// R23), so the agent's rc2 can land a moment before the refusal line: wait for the line, as the Never allow
 	// link above waits for the first one.
 	var lines []ledgerLine
-	until(t, "a read refused by live.block[read:…]", 10*time.Second, func() bool {
+	until(t, "a read refused by live.block[read:…]", hangGuard(t), func() bool {
 		lines = ledgerOf(t, w.ledger, id)
 		for _, l := range lines {
 			if strings.HasPrefix(l.Rule, "live.block[read:") && (l.Verdict == "refused" || l.Kind == "refused") {
@@ -357,7 +350,7 @@ func shoot(t *testing.T, w *world, b *browser, page string) {
 	shot := filepath.Join(dir, "never-allow-preview-1440.png")
 	c := exec.Command(chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--user-data-dir="+profile,
 		"--window-size=1440,1100", "--hide-scrollbars", "--screenshot="+shot, b.root+page+sep+"t="+tok[1])
-	c.Env = append(os.Environ(), "HOME="+filepath.Join(w.base, "chrome-home"))
+	c.Env = append(os.Environ(), "HOME="+filepath.Join(w.base, "chrome-home"), "TMPDIR="+w.base)
 	if o, err := c.CombinedOutput(); err != nil {
 		t.Logf("screenshot: %v\n%s", err, o)
 		return

@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# The public changelog says the end and exit status of a process Tego did not start are "checked by an exhaustive
+# model of the kernel's exit protocol" (procconn.Group). The model's two-task scenarios run in every unit run; its
+# three-task scenarios take longer than go test's 10-minute default, so they run only with
+# TEGO_TEST_EXIT_MODEL=full. This job is the one run that sets it, so the claim has a run behind it.
+#
+# The first run's duration is not known: read it before trusting the timeout below. If the model does not finish
+# inside it, raise the timeout or narrow the claim in docs/CHANGELOG.md and docs/adr/0055-adopt-a-running-agent.md.
+name: exit-model
+on:
+  schedule:
+    # 04:30 UTC on Sundays: weekly, since the model changes only with procconn.
+    - cron: '30 4 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The exact toolchain (ci.yml says why); a patch bump edits every workflow's GO_VERSION together.
+  GO_VERSION: '1.27.5'
+
+jobs:
+  exit-model:
+    # On its own only in the public repository; a copy of the tree, a fork or a private one, runs it by hand (README.md).
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'Attention-Span-AI/Tego'
+    runs-on: ubuntu-24.04
+    # go test's -timeout is shorter than the job's, so a model that does not finish fails with its own goroutine
+    # dump and not with the job cancelled.
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: the full exit model
+        env:
+          TEGO_TEST_EXIT_MODEL: full
+        run: go test -count=1 -v -timeout 180m -run '^TestGroupAgainstTheExitModel$' ./internal/watch/procconn/

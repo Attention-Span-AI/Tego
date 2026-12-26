@@ -109,3 +109,47 @@ their adoption metadata; both the legacy path and `bpf-toolcache` reproduced all
 49 generated files exactly. Custom cache paths can therefore change the output;
 the fixed-path reproduction check remains the authority. No generated object was
 changed for this migration.
+
+## Amendment: the toolchain runs at a fixed path too (2026-12-18)
+
+"Custom cache paths can therefore change the output" held for more than custom paths: the reproduction check
+fixed the tree's path and ran the toolchain from wherever it was kept, so the committed objects reproduced only
+on machines whose cache path was about as long as the one they were made at. On 2026-12-18 the same toolchain kept
+at a 77-character path, not the default cache's 40 characters, made `planetestfill_bpfel.o` with two BTF forward
+declarations in the other order, and the check refused the committed object. The 2026-11-21 version of that
+object fails the same experiment.
+
+Cause (`bpf/README.md` has the detail): LLVM 20.1.8's BPF backend writes forward declarations in the order of the
+memory addresses of its debug-info nodes, and those follow the length of every path string clang allocates,
+among them the `-resource-dir` the toolchain's wrapper passes and the real path of clang's executable, which clang
+reads from the kernel.
+
+Decision: `scripts/check-bpf-objects.sh` copies the toolchain from where it is kept to `pinned-bpf-toolchain`
+inside its verified scratch directory and gives `make gen` that directory. Every path of the toolchain that
+reaches clang is then the same string on every machine.
+
+Considered and not taken:
+
+- A link at the fixed path. The kernel still names the real location to clang, and in a scan of lengths that
+  location alone changed the object. `safe_output_dir` also refuses a link as the toolchain directory.
+- A link, and `-no-canonical-prefixes` in the wrapper, which takes the real location out of clang's input. It
+  changes the wrappers and so the stamp: every tree whose script expects the other stamp would empty a shared
+  cache and fetch it again, in turns. It also rests on clang having no other way to learn where it is.
+
+The copy passes the toolchain script's guards as they are: it is a real directory of the caller's that holds the
+script's marker and stamp. It costs about 350 MB in the scratch directory for the length of a run. The fixed path
+is as long as the default cache's path, where the committed objects were made, so no generated object changed.
+
+Not covered: the environment variables clang reads itself. `SOURCE_DATE_EPOCH` and `C_INCLUDE_PATH` each changed
+the object in a direct compile. The wrapper is the place to remove them, at its next version change. (Amended
+2026-12-19: `make gen` removes them, and the other include-path and driver-override variables clang reads, before it
+runs `go generate`, so the check and a developer's own `make gen` both run without them and the wrapper's version,
+which a CI cache keys on, stays as it is. `SOURCE_DATE_EPOCH` is set in every `nix develop` shell.)
+
+Not covered either: the kernel's address-space randomization, the same defect from another side. At the fixed
+paths no run has differed (fourteen runs of the check, and one with randomization off that made the same bytes),
+but at another path length one source compiled to two different objects from run to run, and to one with
+randomization off (`bpf/README.md`). LLVM's main branch and its 21 and 22 release branches still order that table
+by address, so a newer compiler does not end it. What would: writing the forward declarations in an order that
+does not come from addresses, by a step after clang, or running the generation with randomization off once that
+is shown to give the same bytes on a hosted runner.

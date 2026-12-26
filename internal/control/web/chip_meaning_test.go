@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -79,6 +79,7 @@ func TestWaitingChipMeaning(t *testing.T) {
 // TestNonRequestChipsStayQuiet exercises the actual Adjustable run, its
 // Contracts page and lift preview, plus both change-direction template states.
 func TestNonRequestChipsStayQuiet(t *testing.T) {
+	t.Parallel()
 	s, c, _ := liveFenceServer(t)
 	for _, target := range []string{"/runs/" + adjRun, "/rules?run=" + adjRun, "/runs/" + adjRun + "/lift?kind=read&value=/srv/exports&for=1h"} {
 		page := get(t, s, c, target)
@@ -88,7 +89,12 @@ func TestNonRequestChipsStayQuiet(t *testing.T) {
 		}
 	}
 	f := newRulesFix(t)
-	chipMeaning(t, get(t, f.s, f.c, "/rules?run="+rulesRunA), "Open", "b-neutral", "i-triangle-alert")
+	// finishRules opens the network (net: {mode: open}), an Open default; rulesSource has no net: section, whose
+	// default one is closed (ADR 0179).
+	open := "r-aaaaaaaa-0000000000035-chipop"
+	f.run(t, open, filepath.Join(f.proj, "dev.yaml"), finishRules, time.Now().Add(-10*time.Minute).UTC(), false,
+		`"kind":"run_end","source":"supervisor","reason":"exit","exit_code":0`)
+	chipMeaning(t, get(t, f.s, f.c, "/rules?run="+open), "Open", "b-neutral", "i-triangle-alert")
 	pages, err := parsePages()
 	if err != nil {
 		t.Fatal(err)
@@ -107,11 +113,13 @@ func TestNonRequestChipsStayQuiet(t *testing.T) {
 	s = newServer(t, root)
 	c = login(t, s)
 	chipMeaning(t, get(t, s, c, "/runs/"+harmRun+"/unused"), "Granted but never used", "b-neutral", "i-eye")
-	s = newServer(t, routesFixture(t))
-	s.cfg.Preview = true
-	c = login(t, s)
-	chipMeaning(t, get(t, s, c, "/routes?run="+harmRun), "Plaintext, this machine", "b-neutral", "i-server")
-	chipMeaning(t, get(t, s, c, "/routes/preview?run="+harmRun+"&endpoint="+routesEndpoint+"&route=local"), "Plaintext, this machine", "b-neutral", "i-server")
+	if routesTest.fixture != nil {
+		s = newServer(t, routesTest.fixture(t))
+		s.cfg.Preview = true
+		c = login(t, s)
+		chipMeaning(t, get(t, s, c, "/routes?run="+harmRun), "Plaintext, this machine", "b-neutral", "i-server")
+		chipMeaning(t, get(t, s, c, "/routes/preview?run="+harmRun+"&endpoint="+routesEndpoint+"&route=local"), "Plaintext, this machine", "b-neutral", "i-server")
+	}
 	s = newServer(t, mcpFixture(t))
 	chipMeaning(t, get(t, s, login(t, s), "/mcp?run="+harmRun), "Not relayed:", "b-neutral", "i-eye")
 }

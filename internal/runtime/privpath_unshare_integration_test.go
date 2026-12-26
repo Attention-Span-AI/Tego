@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -135,7 +135,7 @@ func TestUnshareRootIsNotRoot(t *testing.T) {
 		t.Errorf("a refused run left run directories %v", dirs)
 	}
 
-	// The whole report: the short one names no capability (tego doctor --verbose keeps every check with its reason).
+	// The whole report: the short one names no capability (tego machine check --verbose keeps every check with its reason).
 	code, out = c.exec(t, exec.Command(unshare, "-r", "--", bin, "doctor", "--verbose"), sudo)
 	if !strings.Contains(out, rootLine) {
 		t.Errorf("unshare -r tego machine check (exit %d) reports root reach; want %q:\n%s", code, rootLine, out)

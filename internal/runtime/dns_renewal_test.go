@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -71,7 +71,7 @@ func TestDNSRefreshRenewsSameAddressKernelDeadline(t *testing.T) {
 			r.rt = rt
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			done := make(chan error, 1)
-			go func() { done <- r.refreshDNS(ctx, set, interval) }()
+			go func() { done <- r.refreshDNS(ctx, r.newTierRows(set), interval) }()
 			select {
 			case <-h.called:
 			case <-ctx.Done():

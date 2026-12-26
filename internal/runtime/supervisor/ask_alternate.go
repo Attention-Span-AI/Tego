@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -169,6 +169,11 @@ func openAlternate(pin int, named string, reopen int, refuse func(string) string
 	case st.Mode&unix.S_IFMT != unix.S_IFREG:
 		return -1, "", alternateRefused("%s is not a regular file", named)
 	case st.Nlink != 1:
+		// A second name of the file could be a denied one, which the alternate would deliver (ADR 0057). The refusal
+		// stands for a store file too (ADR 0174 D5 leaves this check as it is); it only names the store's cause.
+		if r, err := readlinkRaw("/proc/self/fd/" + strconv.Itoa(pin)); err == nil && agent.UnderStore(agent.NixStore, r) {
+			return -1, "", alternateRefused("%s has %d links (an optimised Nix store links identical files); an alternate has one name only: copy the file and name the copy", named, st.Nlink)
+		}
 		return -1, "", alternateRefused("%s has %d links; an alternate has one name only", named, st.Nlink)
 	}
 	var fs unix.Statfs_t
@@ -243,6 +248,9 @@ func alternateRefusal(rt *agent.RuleTable, own []string, resolved string, write 
 		if agent.Covers(o, p) {
 			return p + " lies inside tego's own state " + o
 		}
+	}
+	if d := rt.AnotherUsersFolderAt(p); d != "" {
+		return p + " lies in " + d + ", another user's folder that Tego could not look into when the contract compiled; no alternate is one"
 	}
 	if agent.IsBuiltInEnvName(filepath.Base(p)) {
 		return p + " is named as the built-in .env list's secrets are; an alternate is never one"

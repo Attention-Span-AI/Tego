@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Bounded, regular-file-only evidence transfer. Never execute evidence."""
 import hashlib
 import json
@@ -91,6 +91,11 @@ def check_display(root):
     first = json.loads((root / 'run/events.jsonl').read_text().splitlines()[0])
     meta = json.loads((root / 'tego-ci.json').read_text())
     compiled = json.loads((root / 'compile.json').read_text())
+    # The display copy leaves out exec_path (a PATH names other projects and tools: collect.sh drops it); the copied record,
+    # the ledger, holds it, so the two are compared with it set aside, and a display copy that still has it is refused.
+    if 'exec_path' in start:
+        raise ValueError('display run_start carries the run\'s PATH')
+    first.pop('exec_path', None)
     if first != start or start.get('kind') != 'run_start':
         raise ValueError('display run_start differs from the copied record')
     for key, path in [('receipt_sha256', 'receipt.json'), ('events_sha256', 'run/events.jsonl'),

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command procscope is a workload for the process scope: it rewrites, to the values they already
 // hold, the RLIMIT_NOFILE and nice value of the process argv[2] names (outside the run) and of a child it starts

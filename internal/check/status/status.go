@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package status
 
@@ -119,7 +119,7 @@ type Snapshot struct {
 	Ended             bool
 	Resources         *record.Resources
 	ResourcesRecorded json.RawMessage
-	// LedgerBytes is the size of the run's events.jsonl and blobs when DeriveDir read them, 0 when it did not
+	// LedgerBytes is the size of the run's record (events.jsonl or its segments) and blobs when DeriveDir read them, 0 when it did not
 	// (Derive alone).
 	// LedgerCeiling is run_start.limits.ledger_bytes, the machine's record.max_run_bytes the run started under, 0 for
 	// none (record.MinorLedgerCap). LedgerLine renders both.
@@ -210,6 +210,9 @@ func WithMonoNow(fn func() uint64) Option { return func(o *options) { o.mono = f
 // Idle is measured on the monotonic clock whenever the readings are comparable, per R4
 // ("stall = now.MonoNS - LastEventMonoNS"), and falls back to the wall clock otherwise; IdleClock on the
 // snapshot says which was used. See idle for why the fallback is never the case R9 decides.
+//
+// Only the kinds whose payload the state reads are decoded in full; the others are skimmed (readsPayload), which
+// keeps the cost of a large ledger to a scan of its bytes. The result is the one a fold that decodes every line gives.
 func Derive(r *ledger.Reader, lockHeld bool, now time.Time, stallAfter time.Duration, opts ...Option) (*Snapshot, error) {
 	if r == nil {
 		return nil, fmt.Errorf("status: no reader")
@@ -219,7 +222,12 @@ func Derive(r *ledger.Reader, lockHeld bool, now time.Time, stallAfter time.Dura
 		opt(&o)
 	}
 	d := &derivation{s: &Snapshot{LockHeld: lockHeld, StallAfter: stallAfter, StallAfterSource: SourceRunStart}}
-	for e, err := range r.Iter() {
+	// The last line keeps every kind's last-line facts (Run, Agent, LastEvent), so it is the one line decoded in full
+	// whatever its kind.
+	var last, lastDecision []byte
+	var lastEvent *record.Event
+	lastDecisionSkimmed := false
+	for lk, err := range r.Skims(readsPayload) {
 		if err != nil {
 			return nil, fmt.Errorf("status: read run: %w", err)
 		}
@@ -228,9 +236,35 @@ func Derive(r *ledger.Reader, lockHeld bool, now time.Time, stallAfter time.Dura
 				return nil, err
 			}
 		}
-		if err := d.take(e); err != nil {
+		if lk.Event == nil {
+			d.skimmed(lk.Skim)
+			last, lastEvent = append(last[:0], lk.Line...), nil
+			if lk.Skim.Kind == record.KindDecision {
+				lastDecision, lastDecisionSkimmed = append(lastDecision[:0], lk.Line...), true
+			}
+			continue
+		}
+		if lk.Event.Kind == record.KindDecision {
+			lastDecisionSkimmed = false
+		}
+		if err := d.take(lk.Event); err != nil {
 			return nil, err
 		}
+		lastEvent = lk.Event
+	}
+	if lastEvent == nil && len(last) > 0 {
+		e, err := record.Decode(last)
+		if err != nil {
+			return nil, fmt.Errorf("status: read run: %w", err) // a line Skim accepted decodes
+		}
+		d.s.Run, d.s.Agent, d.s.LastEvent = e.Run, e.Agent, e
+	}
+	if lastDecisionSkimmed {
+		e, err := record.Decode(lastDecision)
+		if err != nil {
+			return nil, fmt.Errorf("status: read run: %w", err)
+		}
+		d.s.LastDecision = e
 	}
 	d.settleStallAfter()
 	d.settleSince(r)
@@ -271,35 +305,66 @@ type derivation struct {
 	approvals    pendingApprovals
 }
 
-// take counts one line of the ledger.
+// readsPayload is the kinds whose payload the fold reads in full: every other line is skimmed, a decision line
+// too, for the two facts it takes from one (record.Skim).
+func readsPayload(k record.Kind) bool {
+	switch k {
+	case record.KindRunStart, record.KindRunEnd, record.KindGap, record.KindAsk, record.KindAnswer:
+		return true
+	}
+	return false
+}
+
+// take counts one line of the ledger, decoded.
 func (d *derivation) take(e *record.Event) error {
 	s := d.s
-	s.Events++
 	if err := d.approvals.add(e); err != nil {
 		return fmt.Errorf("status: decode approvals: %w", err)
 	}
 	s.Run, s.Agent = e.Run, e.Agent
 	s.LastEvent = e
 	d.gapTally.Add(e)
-	if e.Kind != record.KindGap && e.MonoNS > d.activityMono {
-		d.activityMono, d.activityTS = e.MonoNS, e.TS
+	step := 0
+	if e.Attr != nil {
+		step = e.Attr.Step
 	}
-	if e.Attr != nil && e.Attr.Step > s.Step {
-		s.Step = e.Attr.Step
-	}
+	d.seen(e.Kind, e.MonoNS, e.TS, step)
 	switch e.Kind {
 	case record.KindRunStart:
 		return d.runStart(e)
-	case record.KindSSLRequest:
-		d.openRequest, d.toolPending = true, false
-	case record.KindSSLResponse:
-		d.openRequest = false
 	case record.KindDecision:
 		return d.decision(e)
 	case record.KindRunEnd:
 		return d.runEndLine(e)
 	}
 	return nil
+}
+
+// skimmed counts one line of a kind the fold does not read the payload of, from its common fields (readsPayload).
+func (d *derivation) skimmed(k record.Skim) {
+	d.seen(k.Kind, k.MonoNS, k.TS, k.Step)
+	if k.Kind == record.KindDecision {
+		d.s.Step = max(d.s.Step, k.DecisionStep) // R18
+		d.toolPending = k.DecisionTool
+	}
+}
+
+// seen is what the fold takes from every line's common fields.
+func (d *derivation) seen(kind record.Kind, mono uint64, ts time.Time, step int) {
+	s := d.s
+	s.Events++
+	if kind != record.KindGap && mono > d.activityMono {
+		d.activityMono, d.activityTS = mono, ts
+	}
+	if step > s.Step {
+		s.Step = step
+	}
+	switch kind {
+	case record.KindSSLRequest:
+		d.openRequest, d.toolPending = true, false
+	case record.KindSSLResponse:
+		d.openRequest = false
+	}
 }
 
 func (d *derivation) runStart(e *record.Event) error {
@@ -489,28 +554,23 @@ func DeriveAll(ctx context.Context, ledgerRoot string, now time.Time) ([]*Snapsh
 		}
 		return nil, fmt.Errorf("status: read ledger root: %w", err)
 	}
-	var (
-		out  []*Snapshot
-		errs []error
-	)
-	for _, e := range entries {
-		if !e.IsDir() || !ledger.IsRunID(e.Name()) {
-			continue
+	entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool { return !e.IsDir() || !ledger.IsRunID(e.Name()) })
+	out, errs := make([]*Snapshot, len(entries)), make([]error, len(entries))
+	ledger.ForEach(len(entries), func(i int) {
+		if ctx.Err() != nil {
+			return
 		}
-		if err := ctx.Err(); err != nil {
-			return nil, err // interrupted: the caller reports that, not a partial listing
-		}
-		dir := filepath.Join(ledgerRoot, e.Name())
-		s, err := DeriveDir(ctx, dir, now)
+		s, err := DeriveDir(ctx, filepath.Join(ledgerRoot, entries[i].Name()), now)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			errs = append(errs, fmt.Errorf("%s: %w", e.Name(), err))
-			continue
+			errs[i] = fmt.Errorf("%s: %w", entries[i].Name(), err)
+			return
 		}
-		out = append(out, s)
+		out[i] = s
+	})
+	if err := ctx.Err(); err != nil {
+		return nil, err // interrupted: the caller reports that, not a partial listing
 	}
+	out = slices.DeleteFunc(out, func(s *Snapshot) bool { return s == nil })
 	slices.SortFunc(out, func(a, b *Snapshot) int { return ledger.CompareRunIDs(a.Run, b.Run) })
 	return out, errors.Join(errs...)
 }
@@ -544,7 +604,7 @@ func DeriveDir(ctx context.Context, dir string, now time.Time) (*Snapshot, error
 	return s, nil
 }
 
-// LedgerLine is the ledger line under status's table: how large the run's events.jsonl and blobs are, and the
+// LedgerLine is the ledger line under status's table: how large the run's record (events.jsonl or its segments) and blobs are, and the
 // record.max_run_bytes ceiling that ends the run as a limit when it reaches it, or "no ceiling".
 func LedgerLine(s *Snapshot) string {
 	if s.LedgerCeiling > 0 {

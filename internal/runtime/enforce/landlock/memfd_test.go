@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -147,7 +147,7 @@ func TestMemfdArmDroppedWhereThePlaneMaps(t *testing.T) {
 			t.Fatalf("%s: Prepare: %v", tc.name, err)
 		}
 		got, _ := h.SeccompFilter()
-		want, err := assembleFilter(NativeArch(), filterOpts{abi: 6, memfd: tc.want, signals: false, procScope: true,
+		want, err := assembleFilter(NativeArch(), filterOpts{abi: 6, memfd: tc.want, signals: false, procScope: true, bpfDeny: true, traceme: true,
 			unixBinds: rt.HostSocketsRefused() || rt.Contract.Net != nil, listenControl: rt.Contract.Net != nil,
 			watches: true}) // every enforcing filter carries R11e's watch arm
 		if err != nil {
@@ -278,7 +278,7 @@ func TestPrepareMemfdArmAndCapabilityLine(t *testing.T) {
 			if !ok {
 				t.Fatal("no seccomp filter")
 			}
-			want, err := assembleFilter(NativeArch(), filterOpts{abi: 7, memfd: tc.arm, socket: SocketArmFor(rt), procScope: true,
+			want, err := assembleFilter(NativeArch(), filterOpts{abi: 7, memfd: tc.arm, socket: SocketArmFor(rt), procScope: true, bpfDeny: true, traceme: true,
 				unixBinds: rt.Contract == nil || rt.Contract.Net != nil, listenControl: rt.Contract == nil || rt.Contract.Net != nil,
 				sourceRoute: rt.Contract == nil || rt.Contract.Net != nil, frames: rt.DecidesDatagrams(),
 				watches: true}) // every enforcing filter carries R11e's watch arm

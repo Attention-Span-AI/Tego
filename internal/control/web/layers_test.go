@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -105,6 +105,9 @@ func TestLayerNavOrderAndSoon(t *testing.T) {
 	side := strings.TrimSuffix(nav, more)
 	for name, part := range map[string]string{"side nav": side, "More menu": more} {
 		early, mcp, routes, late := strings.Index(part, "Early probe"), strings.Index(part, "MCP tools"), strings.Index(part, "Model routes"), strings.Index(part, "Late probe")
+		if absentPage("/routes") {
+			routes = mcp
+		}
 		if early < 0 || mcp < early || routes < mcp || late < routes {
 			t.Errorf("%s: Early probe %d, MCP tools %d, Model routes %d, Late probe %d, want them in that order", name, early, mcp, routes, late)
 		}
@@ -130,16 +133,16 @@ func TestLayerGlossaryTermsStandAfterTheirCoreTerm(t *testing.T) {
 	t.Cleanup(func() { layers = old })
 	core := len(glossaryTerms)
 	layers = append(slices.Clone(old), layer{Glossary: []layerTerm{
-		{After: "model-route", Term: glossaryTerm{ID: "probe-a", Term: "Probe A", Means: "a"}},
+		{After: "watched", Term: glossaryTerm{ID: "probe-a", Term: "Probe A", Means: "a"}},
 		{After: "no-such-term", Term: glossaryTerm{ID: "probe-b", Term: "Probe B", Means: "b"}},
 	}})
 	var ids []string
 	for _, term := range allGlossaryTerms() {
 		ids = append(ids, term.ID)
 	}
-	at := slices.Index(ids, "model-route")
+	at := slices.Index(ids, "watched")
 	if at < 0 || ids[at+1] != "probe-a" {
-		t.Errorf("probe-a does not follow model-route: %v", ids)
+		t.Errorf("probe-a does not follow watched: %v", ids)
 	}
 	if ids[len(ids)-1] != "probe-b" {
 		t.Errorf("probe-b is not at the end: %v", ids)

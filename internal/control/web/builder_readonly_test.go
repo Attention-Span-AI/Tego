@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -95,6 +95,7 @@ func builderDiskSnapshot(t *testing.T, roots ...string) map[string]builderDiskEn
 // The registry exists before the request; missing-directory preparation is tested
 // separately by TestBuilderPreparationRequiresGuardedPost.
 func TestBuilderEveryReadRouteLeavesDiskUnchanged(t *testing.T) {
+	t.Parallel()
 	// Every case plans a draft through a compile helper, and a race build starts that helper race-instrumented (about a
 	// second, and about 5 s a case here: 393 s for the test on a quiet box), so a race run takes every fourth case, from the
 	// -shuffle seed's offset, and every other run takes all of them.
@@ -114,6 +115,7 @@ func TestBuilderEveryReadRouteLeavesDiskUnchanged(t *testing.T) {
 						continue
 					}
 					t.Run(method+path+"/"+mode, func(t *testing.T) {
+						t.Parallel()
 						f := newChangeFix(t)
 						reg := filepath.Join(f.home, ".config", "tego")
 						f.svc.Machine.Registry.Value = reg
@@ -190,6 +192,7 @@ func (s *builderReadPlans) PlanChange(ctx context.Context, req rules.ChangeReq) 
 }
 
 func TestBuilderPreparationRequiresGuardedPost(t *testing.T) {
+	t.Parallel()
 	for _, refusal := range []string{"governed", "origin", "csrf", "allowed"} {
 		t.Run(refusal, func(t *testing.T) {
 			f := newRulesFix(t)
@@ -304,6 +307,7 @@ func builderRenderedSourceForm(t *testing.T, body string) url.Values {
 // The review must compile after preparation: adding registry directories changes
 // the compiler's protected-path metadata, even when the YAML grants no writes.
 func TestBuilderPreparedPreviewUsesFinalDirectoryState(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	f.s.cfg.Setup = f.svc
 	f.svc.Machine.Registry.Value = filepath.Join(f.home, ".config", "tego")

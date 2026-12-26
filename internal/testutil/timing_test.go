@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package testutil
 
@@ -617,8 +617,9 @@ func sampleDisturbance(before, after sampleState, edge time.Duration) string {
 // 100 µs after 200 µs of work, and writing it must not block the thread: the stand-in is a memfd (schedStandIn)
 // rewritten in place with pwrite, where a file on disk rewritten with os.WriteFile blocked the thread in all five
 // tries in 53 runs of 200 while small fsync'd writes kept the filesystem's journal committing. The delay the sample
-// reads is exactly the stand-in's, and the first try that does not block is held to the figure (a try that blocked is
-// made again, with the tree's one wait ceiling, EventuallyErr).
+// reads is exactly the stand-in's. Whether the thread blocked is not left to the machine: the sample reads the
+// voluntary context switches through a reader the test sets (threadSampleSwitches), so the sample is a nonblocking one
+// on every machine and no try is made again.
 func TestOwnTimeTakesOutTheRunQueueDelay(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -627,42 +628,40 @@ func TestOwnTimeTakesOutTheRunQueueDelay(t *testing.T) {
 	defer rq.close()
 	const delay = 100 * time.Microsecond
 	before, after := []byte("100 0005000 3\n"), []byte("200 0105000 4\n")
-	// A try that blocked (a voluntary context switch the thread cannot avoid on a busy machine) says nothing about a
-	// nonblocking sample's formula and is tried again: the wait ends at the first try that did not block, up to the one
-	// ceiling of the tree's waits, not after a fixed number of tries that a loaded machine can all spend blocked.
-	try := 0
-	EventuallyErr(t, func() error {
-		try++
+	sampleOver := func(switches func() (int64, bool)) sample {
+		t.Helper()
 		if _, err := syscall.Pwrite(fd, before, 0); err != nil {
 			t.Fatal(err)
 		}
-		runtime.Gosched()
 		var werr error
-		s := threadSample(rq, func() {
+		s := threadSampleSwitches(rq, func() {
 			spinCPU(2 * delay)
 			_, werr = syscall.Pwrite(fd, after, 0)
-		})
+		}, switches)
 		if werr != nil {
 			t.Fatal(werr)
 		}
-		t.Logf("try %d: %+v", try, s)
-		if s.blocked {
-			if s.own != s.wall {
-				t.Errorf("try %d blocked and measured %+v: want its own time the wall clock", try, s)
-			}
-			return fmt.Errorf("try %d blocked: %+v", try, s)
-		}
+		t.Logf("%+v", s)
 		if s.delay != delay {
-			t.Errorf("a sample over which the stand-in moved the run-queue delay by %v read %v: %+v", delay, s.delay, s)
+			t.Fatalf("a sample over which the stand-in moved the run-queue delay by %v read %v: %+v", delay, s.delay, s)
 		}
-		want := min(max(s.wall-max(delay-s.others, 0), 0), s.cpu+s.others)
-		if s.own != want {
-			t.Errorf("a sample over which the run-queue delay moved by %v measured %+v: want its own time %v, its wall "+
-				"clock less the delay beyond the other threads' CPU time, and no more than the CPU time charged over it",
-				delay, s, want)
-		}
-		return nil
-	}, "a try of the own-time sample that did not block")
+		return s
+	}
+	// The thread's switch count stands still: a nonblocking sample on any machine.
+	still := func() (int64, bool) { return 7, true }
+	s := sampleOver(still)
+	want := min(max(s.wall-max(delay-s.others, 0), 0), s.cpu+s.others)
+	if s.blocked || s.own != want {
+		t.Errorf("a sample over which the run-queue delay moved by %v measured %+v: want it nonblocking with its own time %v, "+
+			"its wall clock less the delay beyond the other threads' CPU time, and no more than the CPU time charged over it",
+			delay, s, want)
+	}
+	// The count moves: the thread blocked, and the sample keeps its whole wall clock whatever the delay was.
+	n := int64(0)
+	moving := func() (int64, bool) { n++; return n, true }
+	if s := sampleOver(moving); !s.blocked || s.own != s.wall {
+		t.Errorf("a sample over which the thread blocked measured %+v: want its own time the wall clock", s)
+	}
 }
 
 // TestAccountedOwnBoundsByChargedCPU holds the two rules of a nonblocking sample's own time apart, on exact samples:

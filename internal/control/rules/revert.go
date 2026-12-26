@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -39,7 +39,7 @@ type Reverted struct {
 	Ref      string
 	Contract string
 	Bak      string
-	// Direction is the revert's own: the opposite of the change undone.
+	// Direction is the revert's own, computed from the two texts it moves between (Service.compareUndo).
 	Direction string
 	// Lifted is what lifting the undone change's live blocks did (RevertReq.Lift), each with Lift set; Kept is the
 	// blocks it placed that still hold on running runs because the Undo did not lift them.
@@ -70,9 +70,15 @@ func (h HistoryEntry) What() string {
 // itself under the writers' lock.
 func (h HistoryEntry) Undoable(base string) bool { return h.Current && h.UndoneBy == "" && base != "" }
 
-// UndoDirection is the direction undoing the entry moves the contract: the opposite of the entry's own (inverse), and
-// "mixed" for a free edit or an entry with no direction. Only "narrows" needs no acknowledgement.
-func (h HistoryEntry) UndoDirection() string { return inverse(h.Direction) }
+// UndoDirection is the direction undoing the entry moves the contract, as Service.compareUndo computed it from the
+// text the contract holds now and the text the undo gives back (History fills it in while the entry is Current): "mixed"
+// where it was not computed. Only "narrows" needs no acknowledgement.
+func (h HistoryEntry) UndoDirection() string {
+	if h.UndoWord == "" {
+		return string(rule.Mixed)
+	}
+	return h.UndoWord
+}
 
 // HistoryEntry is one journal entry of a contract, newest first (History).
 type HistoryEntry struct {
@@ -85,8 +91,15 @@ type HistoryEntry struct {
 	Sentences []string
 	// Words is a revert in one plain line, said from the change it undid ("Undid: Can never read ./confidential/",
 	// rulesview.UndoWords); "" for a change, whose Sentences say it. A revert's Summary is the journal's raw text.
-	Words     string
+	Words string
+	// Direction is the journal's word for the change: what the history shows. No gate reads it.
 	Direction string
+	// UndoWord is narrows, widens or mixed: which way undoing the entry moves what the next run may do, computed
+	// from the two texts (Service.compareUndo) while the entry is Current and not undone, "" otherwise.
+	// UndoCompared says a comparison made it in this call (an entry whose word is mixed because none could be made is not, and
+	// neither is one whose word the caller sent along).
+	UndoWord     string
+	UndoCompared bool
 	// Reverts is the id a revert undid; UndoneBy the revert that undid this entry, "" while it stands.
 	Reverts, UndoneBy string
 	Live              []LiveResult
@@ -101,12 +114,46 @@ type HistoryEntry struct {
 	Lift []LiftOption
 }
 
-// History is the changes and reverts of the contract ref names, newest first.
+// History is the changes and reverts of the contract ref names, newest first, with the Undo direction of the one entry
+// that can be undone (UndoWord).
 func (s *Service) History(ref string) ([]HistoryEntry, error) {
-	if s.remote() {
-		return remoteService[[]HistoryEntry](s, unclassified(), "History", struct{ Ref string }{ref})
-	}
+	return s.history(unclassified(), ref, true)
+}
 
+// HistoryList is History for a reader that lists the entries and offers no Undo of its own: no Undo direction is
+// computed (UndoWord is empty), so it costs no comparison.
+func (s *Service) HistoryList(ref string) ([]HistoryEntry, error) {
+	return s.history(unclassified(), ref, false)
+}
+
+// historyArgs is the request History sends a helper: the contract, whether to compute the Undo direction, and the
+// directions the caller already shows for entries of it (display only).
+type historyArgs struct {
+	Ref   string
+	Undo  bool
+	Known map[string]string
+}
+
+// history is History within ctx: the request's, whose cancellation bounds the comparison made for the one entry that
+// can be undone. The words a long-lived caller kept are sent along so the helper compiles nothing for them.
+func (s *Service) history(ctx context.Context, ref string, undo bool) ([]HistoryEntry, error) {
+	args := historyArgs{Ref: ref, Undo: undo, Known: s.knownUndoWords(ref)}
+	var es []HistoryEntry
+	var err error
+	if s.remote() {
+		es, err = remoteService[[]HistoryEntry](s, ctx, "History", args)
+	} else {
+		es, err = s.historyOf(ctx, args)
+	}
+	if err == nil && undo {
+		s.rememberUndoWords(ref, es)
+	}
+	return es, err
+}
+
+// historyOf reads the journal for args.Ref.
+func (s *Service) historyOf(ctx context.Context, a historyArgs) ([]HistoryEntry, error) {
+	ref := a.Ref
 	c, err := s.contract(ref)
 	if err != nil {
 		return nil, err
@@ -129,6 +176,14 @@ func (s *Service) History(ref string) ([]HistoryEntry, error) {
 		}
 		if h.Current {
 			h.Ack = s.ack(revertRef(e.ID), e.NewSHA256, e.OldSHA256)
+			if a.Undo && e.UndoneBy == "" {
+				if w, ok := a.Known[e.ID]; ok {
+					h.UndoWord = w // as it was shown; not compared now, so not kept again (rememberUndoWords)
+				} else {
+					u := s.undoDirectionOf(ctx, c.context(s), e.NewSHA256, e.OldSHA256)
+					h.UndoWord, h.UndoCompared = string(u.dir), u.made
+				}
+			}
 			h.Lift = mine(s.liftable(e, es))
 		}
 		for _, l := range e.Live {
@@ -144,8 +199,17 @@ func (s *Service) History(ref string) ([]HistoryEntry, error) {
 // holds other text than req.Base or than the entry wrote (ErrStale: a later change would be lost), and, for a revert
 // that is not a narrowing, without the Ack the Undo was offered with (ErrNeedsAck).
 func (s *Service) Revert(ctx context.Context, req RevertReq) (*Reverted, error) {
+	r, err := s.revert(ctx, req)
+	if errors.Is(err, ErrNeedsAck) {
+		s.forgetUndoWord(req.ID) // the page showed no box to tick for it: its next view compares again
+	}
+	return r, err
+}
+
+func (s *Service) revert(ctx context.Context, req RevertReq) (*Reverted, error) {
 	if s.remote() {
-		return remoteService[*Reverted](s, ctx, "Revert", struct{ Req RevertReq }{req})
+		return remoteWrite[*Reverted](s, ctx, "Revert", struct{ Req RevertReq }{req},
+			LostWrite{Undo: req.ID, Lift: req.Lift, Base: req.Base})
 	}
 	e, err := s.revertEntry(req.ID)
 	if err != nil {
@@ -172,14 +236,22 @@ func (s *Service) Revert(ctx context.Context, req RevertReq) (*Reverted, error) 
 	default:
 		return nil, fmt.Errorf("%w: %q is not a writer a revert may be journaled under", ErrRefused, req.Via)
 	}
-	dir := inverse(e.Direction)
+	cc := c.context(s)
+	u := s.compareUndo(ctx, cc, f.Text, e.OldSHA256)
+	dir := string(u.dir)
 	ackOK := s.ackOK(req.Ack, revertRef(e.ID), e.NewSHA256, e.OldSHA256)
 	if (dir != string(rule.Narrows) || req.Lift && len(live.lift) > 0) && !ackOK {
 		return nil, ackErr(req.Ack)
 	}
 	s.redoOf(e, &live)
 	chk := s.check(ctx, c.context(s))
-	r, err := s.writer().Revert(ctx, e.ID, rulefile.RevertOptions{
+	if s.undoCompared != nil {
+		s.undoCompared()
+	}
+	// The write is bound to the inherited sources the comparison was made with, as a saved change is: a profile the
+	// contract extends that changed since is refused (ErrStale) and nothing is written.
+	w := s.boundWriter(f.DirectoryIdentity, func() error { return s.verifySources(ctx, cc, u.back, f.Text, u.sources) })
+	r, err := w.Revert(ctx, e.ID, rulefile.RevertOptions{
 		// The older text that the compiler no longer accepts is a refusal (ErrNotCompiled, nothing written), not a
 		// failure of the write.
 		Check: func(text []byte) error {
@@ -298,17 +370,4 @@ func (s *Service) followLive(ctx context.Context, lift bool, out *Reverted, live
 	}
 	out.Restored = append(out.Restored, live.skipped...)
 	return err
-}
-
-// inverse is the direction of undoing a change of direction d: a narrowing undone widens, a widening undone narrows,
-// and anything else (mixed, a free edit, an entry with no direction) stays mixed.
-func inverse(d string) string {
-	switch rule.Direction(d) {
-	case rule.Narrows:
-		return string(rule.Widens)
-	case rule.Widens:
-		return string(rule.Narrows)
-	case rule.Mixed:
-	}
-	return string(rule.Mixed)
 }

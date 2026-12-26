@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -18,6 +18,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/check/askpair"
 	"github.com/attention-span-ai/tego/internal/check/mirror"
+	"github.com/attention-span-ai/tego/internal/check/syslookup"
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/liveblock"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
@@ -208,6 +209,8 @@ func eventBytes(e *Event) int64 {
 // take adds one decoded line to the summary: whether it mirrors a refused action, whether its paths name secrets
 // (markSecret), the counts, the run's start and end, and the asks still open.
 func (st *runState) take(ev Event) {
+	st.markResolver(&ev)
+	st.markLookup(&ev)
 	st.markMirror(&ev)
 	st.pairAsk(&ev)
 	markSecret(&ev)
@@ -238,7 +241,7 @@ func (st *runState) pairAsk(ev *Event) {
 	switch ev.Kind {
 	case string(record.KindAsk):
 		a := Ask{OwnerOnly: st.b.LocalApprovalAuthority != nil, Run: st.id, Agent: ev.Agent, AskID: ev.AskID, Hold: ev.Op, TS: ev.TS, Seq: ev.Seq,
-			Op: ev.askOp, Target: ev.askTarget, Rule: ev.Rule}
+			Op: ev.askOp, Target: ev.askTarget, Rule: ev.Rule, CoversCreate: ev.askCovers}
 		st.held.Fill(&a.Op, &a.Target, &a.Rule)
 		switch st.asks.Ask(ev.AskID, a, askBytes(a)) {
 		case askpair.Repeated:
@@ -290,7 +293,9 @@ func (st *runState) publish(rev uint64) {
 	for k, v := range st.b.Kinds {
 		p.Kinds[k] = v
 	}
-	p.routes = st.b.routes.clone()
+	if st.b.routes != nil {
+		p.routes = st.b.routes.clone()
+	}
 	p.Pending = st.pending()
 	p.Live = st.live && !p.Ended
 	// The launcher's mark that it puts file blocks in force in the run's plane (liveblock.PlaneName): made before the
@@ -508,7 +513,7 @@ func (st *runState) loadWindow() error {
 		return ErrLineMoved
 	}
 	tmp := newRunState(st.id, st.path)
-	tmp.b.RecordMinor, tmp.b.LocalApprovalAuthority = st.b.RecordMinor, st.b.LocalApprovalAuthority
+	tmp.b.RecordMinor, tmp.b.LocalApprovalAuthority, tmp.b.resolvers = st.b.RecordMinor, st.b.LocalApprovalAuthority, st.b.resolvers
 	br := bufio.NewReaderSize(io.NewSectionReader(rec, st.windowOff, st.off-st.windowOff), 64<<10)
 	at := st.windowOff
 	join := rec.joins()
@@ -673,4 +678,34 @@ func refusedLineHash(f io.ReaderAt, off, size int64, line []byte) ([sha256.Size]
 	var digest [sha256.Size]byte
 	copy(digest[:], h.Sum(nil))
 	return digest, nil
+}
+
+// markLookup marks a refused connect that is a name lookup's address probe, by the test the receipt counts by. The line
+// that mirrors one states no protocol and takes the mark from it (markMirror).
+func (st *runState) markLookup(ev *Event) {
+	if ev.Kind == string(record.KindNet) && ev.Refused() {
+		ev.lookup = syslookup.LookupAttempt(syslookup.Connect{Dst: ev.dst, Proto: ev.Proto, Rule: ev.Rule, Op: ev.Op,
+			Minor: st.b.RecordMinor})
+	}
+}
+
+// markResolver reads the resolvers run_start names (record revision 43, syslookup.ResolverSet) and marks a later line to
+// one of them a DNS lookup, as a line to port 53 on this machine is: a DNS query to a resolver on another machine is refused
+// with no engine word when the run's DNS mode is off or broker, and without the set it is a connect and a send beside a
+// secret. A ledger without the list keeps the rule it always had.
+func (st *runState) markResolver(ev *Event) {
+	switch {
+	case ev.Kind == string(record.KindRunStart):
+		st.b.resolvers = nil
+		var p struct {
+			Resolvers []string `json:"resolvers"`
+		}
+		start := record.Event{Kind: record.KindRunStart, Payload: json.RawMessage(ev.Raw)}
+		if minor, err := start.RunStartMinor(); err == nil && minor >= record.MinorAskResolverPath {
+			_ = json.Unmarshal([]byte(ev.Raw), &p)
+			st.b.resolvers = syslookup.NewResolverSet(p.Resolvers)
+		}
+	case ev.dst != "" && !ev.SystemLookup && st.b.resolvers.Has(ev.dst):
+		ev.dnsLookup = true
+	}
 }

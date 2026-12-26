@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -18,13 +18,14 @@ import (
 )
 
 func TestBuilderPresetGeneratedEnvironmentHTTPJourney(t *testing.T) {
+	t.Parallel()
 	for _, destination := range []string{"project", "registry"} {
 		t.Run(destination, func(t *testing.T) { builderPresetEnvironmentJourney(t, destination) })
 	}
 }
 
 func builderPresetEnvironmentJourney(t *testing.T, destination string) {
-	f := newChangeFix(t)
+	f := newReviewedFix(t)
 	observed := &builderReadPlans{Service: f.svc}
 	f.s.cfg.Setup = observed
 	f.svc.Machine.Registry.Value = filepath.Join(f.home, ".config", "tego")
@@ -103,7 +104,7 @@ func builderPresetEnvironmentJourney(t *testing.T, destination string) {
 		t.Fatal("draft token restored assignments into another draft")
 	}
 	form := builderRenderedSaveForm(t, body)
-	w = postSave(t, f.s, "/rules/new", form, own, "", f.c)
+	w = post(f.s, "/rules/new", form, own, "", f.c)
 	if w.Code != http.StatusSeeOther {
 		t.Fatalf("preset Save: %d %s", w.Code, w.Body.String())
 	}
@@ -166,6 +167,7 @@ func saveLabel(destination string) string {
 }
 
 func TestBuilderEmptyFullSaveNeverRecomposesSource(t *testing.T) {
+	t.Parallel()
 	for _, dropToken := range []bool{false, true} {
 		t.Run(map[bool]string{false: "with-token", true: "missing-token"}[dropToken], func(t *testing.T) {
 			f := newRulesFix(t)

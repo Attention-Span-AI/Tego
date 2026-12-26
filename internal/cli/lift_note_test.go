@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/liveblock"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -24,8 +25,9 @@ func TestLiftNoteIsSignedAndShown(t *testing.T) {
 	}
 	const note = "ticket 4411: nightly export <b>&amp;</b>"
 	liftWait = 3 * time.Second
+	waitCtx := testutil.Context(t) // the launcher's answer is written when the request is there, or never: the test's deadline ends the wait
 	go func() {
-		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		for ; waitCtx.Err() == nil; time.Sleep(10 * time.Millisecond) {
 			if o, err := liveblock.Read(dir, id); err == nil && o.Serial > 0 {
 				appendFenceLineNote(t, dir, id, 2, record.GapLiveRuleLifted, record.LiveOpLift, "read", "/srv/billing", o.Serial, "", note)
 				return
@@ -92,8 +94,9 @@ func TestLiftNoteOnTheLaunchersLine(t *testing.T) {
 	}
 	liftWait = 3 * time.Second
 	answer := func(note string) {
+		waitCtx := testutil.Context(t)
 		go func() {
-			for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			for ; waitCtx.Err() == nil; time.Sleep(10 * time.Millisecond) {
 				if o, err := liveblock.Read(dir, id); err == nil && o.Serial > 0 {
 					appendFenceLineNote(t, dir, id, int(o.Serial)+1, record.GapLiveRuleLifted, record.LiveOpLift, "read", "/srv/billing", o.Serial, "", note)
 					return

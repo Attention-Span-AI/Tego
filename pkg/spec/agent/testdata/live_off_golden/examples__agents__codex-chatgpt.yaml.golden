@@ -1,7 +1,21 @@
 load:
 compile:
-error: $REPO/examples/agents/codex-chatgpt.yaml:44:73: fs.write "/home/USER/.local/share/tego/codex-chatgpt/": parent /home/USER does not exist (run creates only the entry itself) [path-missing]
+error: $REPO/examples/agents/codex-chatgpt.yaml:45:73: fs.write "/home/USER/.local/share/tego/codex-chatgpt/": parent /home/USER does not exist (run creates only the entry itself) [path-missing]
   fix: mkdir -p /home/USER/.local/share/tego
-error: $REPO/examples/agents/codex-chatgpt.yaml:52:116: exec.allow "/CHANGE/codex-code-mode-host": /CHANGE/codex-code-mode-host does not exist [path-missing]
+warning: $REPO/examples/agents/codex-chatgpt.yaml:53:7: fs.deny_write "/home/USER/.local/share/tego/codex-chatgpt/AGENTS.md" lies outside every write entry, where every modification is refused already [redundant-rule]
+  fix: remove the entry, or name a place beneath a write entry
+warning: $REPO/examples/agents/codex-chatgpt.yaml:54:7: fs.deny_write "/home/USER/.local/share/tego/codex-chatgpt/AGENTS.override.md" lies outside every write entry, where every modification is refused already [redundant-rule]
+  fix: remove the entry, or name a place beneath a write entry
+warning: $REPO/examples/agents/codex-chatgpt.yaml:55:7: fs.deny_write "/home/USER/.local/share/tego/codex-chatgpt/agents/" lies outside every write entry, where every modification is refused already [redundant-rule]
+  fix: remove the entry, or name a place beneath a write entry
+warning: $REPO/examples/agents/codex-chatgpt.yaml:56:7: fs.deny_write "/home/USER/.local/share/tego/codex-chatgpt/.env" lies outside every write entry, where every modification is refused already [redundant-rule]
+  fix: remove the entry, or name a place beneath a write entry
+warning: $REPO/examples/agents/codex-chatgpt.yaml:57:7: fs.deny_write "/home/USER/.local/share/tego/codex-chatgpt/hooks.json" lies outside every write entry, where every modification is refused already [redundant-rule]
+  fix: remove the entry, or name a place beneath a write entry
+warning: $REPO/examples/agents/codex-chatgpt.yaml:58:7: fs.deny_write "/home/USER/.local/share/tego/codex-chatgpt/hooks/" lies outside every write entry, where every modification is refused already [redundant-rule]
+  fix: remove the entry, or name a place beneath a write entry
+error: $REPO/examples/agents/codex-chatgpt.yaml:62:116: exec.allow "/CHANGE/codex-code-mode-host": /CHANGE/codex-code-mode-host does not exist [path-missing]
   fix: fix the path or name the binary by basename to search PATH
-error: invalid contract: $REPO/examples/agents/codex-chatgpt.yaml:44:73: fs.write "/home/USER/.local/share/tego/codex-chatgpt/": parent /home/USER does not exist (run creates only the entry itself) [path-missing]
+note: $REPO/examples/agents/codex-chatgpt.yaml:64:11: net[unix:/var/run/nscd/socket] lets the run ask the name-service daemon, which runs outside it, about any user, group or host name; the daemon asks the sources of /etc/nsswitch.conf as of this compile: passwd: files systemd; group: files systemd; hosts: mymachines files myhostname dns; services: files. Whatever those sources reach (a directory server, multicast queries on the local network, systemd's machines and users) is reached for the run, and the record shows the connect and not the names asked [name-service]
+  fix: keep the entry only if an account or a host the run needs comes from one of those sources; without it the run looks names up itself, which works for the accounts in /etc/passwd and for DNS names
+error: invalid contract: $REPO/examples/agents/codex-chatgpt.yaml:45:73: fs.write "/home/USER/.local/share/tego/codex-chatgpt/": parent /home/USER does not exist (run creates only the entry itself) [path-missing]

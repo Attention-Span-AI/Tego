@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package contracts
 
@@ -11,11 +11,14 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/signal"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -23,6 +26,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/platform/peer"
 	"github.com/attention-span-ai/tego/internal/platform/proc"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
+	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 )
 
@@ -34,7 +38,7 @@ const maxExchangeBytes = 128 << 20
 // The kernel reservation counts active and abandoned workers across commands.
 // Thirty-two permits sixteen concurrent healthy commands with equal headroom;
 // it still caps abandoned workers when a mount never answers.
-const helperLimit = 32
+const helperLimit = agent.HelperSlots
 
 // StartTimeout bounds everything before a location is asked: waiting for a free helper slot (a closed healthy
 // worker needs only scheduling time to release its lease), starting the helper, and its report that it is alive and
@@ -53,7 +57,7 @@ var startTimeout = StartTimeout
 // personHelperReserve is how many of the helperLimit slots only a request not marked governed may take
 // (WithGovernedCaller): a governed program's requests share the rest, so a burst of them, or their workers'
 // slow exits on a busy machine, can never use up what a person's own check needs. The bound on all is unchanged.
-const personHelperReserve = 4
+const personHelperReserve = agent.KeptHelperSlots
 
 // helperReserve is the reserve of a bound of limit slots: personHelperReserve, scaled down to limit/8 for a smaller
 // bound (a test's pool of 4 reserves none). The local governed bound and the kernel names a governed request may try
@@ -126,7 +130,7 @@ func helperSlots(governed bool) []int {
 
 // Synthetic-capacity lifecycle tests use a separate kernel reservation pool.
 // Production commands always share this default within the uid and network namespace.
-var helperReservationPool = "tego.contracts-check"
+var helperReservationPool = agent.HelperSlotPool
 
 type helperCredentials struct {
 	Creds sys.TaskCreds
@@ -332,9 +336,18 @@ func launchWorker(idle bool) int {
 	return identity.ExitOK
 }
 
+// helperEnv is what a helper process is given of an environment: nothing, so that it holds nothing of its caller's.
+var helperEnv []string
+
+// SetHelperEnvForTest gives the helpers this process starts the environment env instead of an empty one, for a test
+// binary that every helper re-executes. A race-built process sleeps a second as it exits and a caller reaps its
+// launcher before it sends a request, so a test that starts many helpers under -race gives them
+// GORACE=atexit_sleep_ms=0. It is set before any helper starts and not changed while one runs.
+func SetHelperEnvForTest(env []string) { helperEnv = env }
+
 func helperProcess(mode string, input, output, lease *os.File) *proc.Cmd {
 	cmd := proc.Command("/proc/self/exe", HelperCommand, mode)
-	cmd.Env = []string{}
+	cmd.Env = append([]string{}, helperEnv...)
 	cmd.Dir = "/"
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, output, lease
 	return cmd
@@ -343,7 +356,9 @@ func helperProcess(mode string, input, output, lease *os.File) *proc.Cmd {
 // Abstract UNIX names live in the network namespace and vanish only after the
 // last socket fd closes. A worker retains its reservation on fd 2, so a fresh
 // CLI process cannot exceed the shared bound by abandoning another batch.
-// No messages are sent or read; a hostile bind can only refuse a check.
+// No messages are read but a worker's own, as it ends (releaseKeptSlot); a hostile bind can only refuse a check.
+// The slots kept for a person's checks are pathname sockets instead, in a folder in which no enforcing run can create
+// anything (keptslots.go), and abstract names only where that folder cannot be used.
 func reserveHelper(ctx context.Context, euid uint32, governed bool) (*net.UnixConn, *os.File, error) {
 	return reserveHelperWith(ctx, euid, governed, net.ListenUnixgram)
 }
@@ -361,22 +376,44 @@ func reserveHelperWith(ctx context.Context, euid uint32, governed bool, listen f
 	// budget ends, and says only how many helpers are alive.
 	//
 	// The first time every slot is found taken, the holders nothing is known about are looked at once: when each
-	// is identified and older than any helper can live (helperMaxLifetime) it is stuck by definition, and the refusal
-	// comes at once as for this process's own stuck checks. A holder that is younger, or that cannot be identified or
-	// read, keeps the wait.
+	// is identified and older than any helper can live (helperMaxLifetime), waiting frees none, and the refusal comes at
+	// once (slotsHeld). It names no location: a check stuck on one holds its slot that long, and so does any other
+	// program that holds a slot's name. A holder that is younger, or that cannot be identified or read, keeps the wait.
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
+	// A person's check takes the kept slots in their folder (keptslots.go). Where it cannot (no runtime directory of the
+	// euid's, a folder it cannot use, a kept slot that fails there), it takes them by their abstract names, as before
+	// the folder: never fewer slots than that, and the next pass looks at the folder again.
+	var kept keptFolder
+	defer kept.close()
+	slots := helperSlots(governed)
+	shared := cap(processWorkers) - helperReserve(cap(processWorkers))
 	judged := false
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, &slotsTaken{alive: cap(processWorkers), err: err}
+			return nil, nil, &slotsTaken{alive: len(slots), err: err, kept: kept.why}
 		}
-		slots := helperSlots(governed)
+		if !governed {
+			kept.open(euid)
+		}
 		taken, stuckN, diskN := 0, 0, 0
 		var unknown []string // the taken slots whose holder this process knows nothing about
 		for _, slot := range slots {
-			name := fmt.Sprintf("@%s.%d.%d", helperReservationPool, euid, slot)
-			reservation, err := listen("unixgram", &net.UnixAddr{Name: name, Net: "unixgram"})
+			var name string
+			var reservation *net.UnixConn
+			var err error
+			if slot >= shared && kept.dir != nil {
+				name = filepath.Join(kept.path, strconv.Itoa(slot))
+				reservation, err = reserveKept(listen, kept.path, kept.dir, slot)
+				if err != nil && !errors.Is(err, unix.EADDRINUSE) {
+					kept.fail(err)
+					name = ""
+				}
+			}
+			if name == "" {
+				name = fmt.Sprintf("@%s.%d.%d", helperReservationPool, euid, slot)
+				reservation, err = listen("unixgram", &net.UnixAddr{Name: name, Net: "unixgram"})
+			}
 			if errors.Is(err, unix.EADDRINUSE) {
 				taken++
 				if stuckAt(name) {
@@ -411,7 +448,7 @@ func reserveHelperWith(ctx context.Context, euid uint32, governed bool, listen f
 		if taken > 0 && taken == len(slots) && !judged {
 			judged = true
 			if holdersStuckForGood(unknown, localCheck(ctx)) {
-				return nil, nil, CheckUnavailable(&stuckHelpers{err: fmt.Errorf("%d earlier checks are still stuck on a location that does not answer, and each holds a filesystem helper slot, so no helper can start: %w", taken, context.DeadlineExceeded)})
+				return nil, nil, &slotsHeld{held: taken}
 			}
 		}
 		select {
@@ -436,8 +473,28 @@ func serveRequest(governed bool) int {
 	}
 	// Before the first frame: a caller that has read it knows the lock is taken (holdReservation).
 	holdReservation()
+	// A write to a closed pipe on descriptor 1 ends a Go process with SIGPIPE and runs no deferred function, so a caller
+	// that has closed its pipes before the worker's next frame would leave the kept slot's name behind. Watching the
+	// signal makes that write fail with EPIPE instead, and the worker ends by its own exit. Only a handler is set, not
+	// "ignored": a handler goes back to the default in what the worker starts.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	defer releaseKeptSlot(reservationAddress(), receiveOnReservation)
 	workerContext, cancelWorker := helperRequestContext(os.Stdin)
 	defer cancelWorker()
+	served := make(chan int, 1)
+	go func() { served <- answerRequests(workerContext) }()
+	select {
+	case code := <-served:
+		return code
+	case <-lifetimeOf(workerContext).abandoned:
+		// The operation may be blocked for good, so it is not waited for: the process ends under it.
+		return identity.ExitError
+	}
+}
+
+// answerRequests is the worker's request loop: it answers one request after another until the request pipe closes.
+func answerRequests(workerContext context.Context) int {
+	lifetime := lifetimeOf(workerContext)
 	// Every request starts with the worker's actual authority, on the same
 	// locked thread that will perform the filesystem operations. Reuse must not
 	// bypass the post-exec comparison or carry changed authority to a later call.
@@ -473,6 +530,9 @@ func serveRequest(governed bool) int {
 			resume: func() error { return writeFrame(os.Stdout, []byte{frameResume}) },
 		}
 		requestContext := context.WithValue(context.WithValue(workerContext, helperReadyKey{}, ready), helperPauseKey{}, pauser)
+		if !lifetime.begin() {
+			return identity.ExitError
+		}
 		body, err := handleRequestContext(requestContext, request)
 		status := byte(0)
 		if err != nil {
@@ -484,65 +544,13 @@ func serveRequest(governed bool) int {
 		if err := writeFrame(os.Stdout, append([]byte{status}, body...)); err != nil {
 			return identity.ExitError
 		}
+		// Only now: a reply nobody reads any more is a wait too.
+		lifetime.finish()
 	}
 }
-
-// The request pipe is also the worker's lifetime signal. Watching only HUP/ERR
-// preserves framing: no watcher reads or consumes request bytes. One watcher per
-// worker cancels a recovered operation before it can submit a deferred change.
-func helperRequestContext(input *os.File) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(context.Background())
-	lifetime := &helperLifetime{Context: ctx, cancel: cancel, input: input}
-	ctx = context.WithValue(lifetime, helperLifetimeKey{}, lifetime)
-	go func() {
-		defer cancel()
-		for lifetime.Context.Err() == nil {
-			if lifetime.disconnected(100) {
-				return
-			}
-		}
-	}()
-	return ctx, cancel
-}
-
-type helperLifetimeKey struct{}
 
 // helperReadyKey carries the worker's ready signal to handleRequestContext (absent in a direct call).
 type helperReadyKey struct{}
-
-type helperLifetime struct {
-	context.Context
-	cancel context.CancelFunc
-	input  *os.File
-}
-
-func (l *helperLifetime) disconnected(timeout int) bool {
-	for {
-		disconnected := false
-		err := sys.FileDo(l.input, func(fd int) error {
-			fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLHUP | unix.POLLERR}}
-			_, err := unix.Poll(fds, timeout)
-			disconnected = fds[0].Revents&(unix.POLLHUP|unix.POLLERR|unix.POLLNVAL) != 0
-			return err
-		})
-		if errors.Is(err, unix.EINTR) {
-			if l.Context.Err() != nil {
-				return true
-			}
-			continue
-		}
-		return err != nil || disconnected
-	}
-}
-
-func (l *helperLifetime) Err() error {
-	// A resumed read can reach a pre-write check before the watcher is scheduled.
-	// Check the pipe here too, without consuming any framed request bytes.
-	if l.Context.Err() == nil && l.disconnected(0) {
-		l.cancel()
-	}
-	return l.Context.Err()
-}
 
 type helperSessionKey struct{}
 
@@ -786,12 +794,16 @@ func exchange(ctx context.Context, request []byte) (body []byte, err error) {
 		return nil, err
 	}
 	if len(request) > maxExchangeBytes {
-		return nil, errors.New("filesystem helper request exceeds byte bound")
+		return nil, notAsked{errors.New("filesystem helper request exceeds byte bound")}
 	}
+	sent := false // the request was handed to a helper
 	defer func() {
 		err = refusal(err, asked)
 		if !asked && IsStartupUnavailable(err) {
 			budget.refuseStart(err)
+		}
+		if !sent && err != nil {
+			err = notAsked{err}
 		}
 	}()
 	if startLeft, asked, err = spentBudget(budget, startLeft, locationLeft); err != nil {
@@ -821,6 +833,7 @@ func exchange(ctx context.Context, request []byte) (body []byte, err error) {
 		return nil, err
 	}
 	p := startTransaction(ctx, session, as, request)
+	sent = true
 	defer close(p.stop)
 	// Until the ready frame: the start-up budget.
 	body, answered, err := p.awaitReady(startCtx)
@@ -1146,14 +1159,14 @@ func (l *locationPhase) wait(p *transaction) ([]byte, error) {
 func admitWorker(ctx context.Context, governed bool) (release func(), err error) {
 	// The pools as they are now: a release gives back to the pools it took from, even if the variables change later.
 	workers, governedPool := processWorkers, governedWorkers
-	busy := func() error {
-		return fmt.Errorf("%d filesystem helpers are still alive: %w", cap(workers), ctx.Err())
+	busy := func(alive int) error {
+		return fmt.Errorf("%d filesystem helpers are still alive: %w", alive, ctx.Err())
 	}
 	if governed {
 		select {
 		case governedPool <- struct{}{}:
 		case <-ctx.Done():
-			return nil, busy()
+			return nil, busy(cap(governedPool)) // the share a governed request may take, all of it in use
 		}
 	}
 	select {
@@ -1162,7 +1175,7 @@ func admitWorker(ctx context.Context, governed bool) (release func(), err error)
 		if governed {
 			<-governedPool
 		}
-		return nil, busy()
+		return nil, busy(cap(workers))
 	}
 	return func() {
 		<-workers

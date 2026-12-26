@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -9,8 +9,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	ebpfbindings "github.com/attention-span-ai/tego/internal/bpf"
+	"github.com/attention-span-ai/tego/internal/platform/dns"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 )
 
@@ -149,8 +151,113 @@ func TestRefreshNetFollowsARotatedHost(t *testing.T) {
 	}
 }
 
-// TestRefreshNetKeepsAddressesALookupDidNotReplace mirrors supervisor R8a: a failed lookup keeps an entry's
-// previous addresses, so a refresh that brings an entry no address must not take its rows away.
+// oneAnswer is a resolver that answers every lookup with one address.
+type oneAnswer netip.Addr
+
+func (a oneAnswer) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return []netip.Addr{netip.Addr(a)}, nil
+}
+
+// TestRefreshNetRemovesTheRowsOfAResolvedEntryHandedNoAddress: the run's set hands a host entry it has resolved with
+// no address when every address the entry holds is one the resolved-address check refuses for it. Here the entry's
+// lookups answer such an address, and the address of its compiled answer, held as an earlier one, runs out. The entry
+// admits nothing then, in the supervisor as here, so the rows it had go. A failed lookup is not this case: the set
+// hands over the addresses it keeps (R8a).
+func TestRefreshNetRemovesTheRowsOfAResolvedEntryHandedNoAddress(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	start := time.Unix(1_700_000_000, 0)
+	now := start
+	refused := netip.MustParseAddr("203.0.113.7")
+	compiled := hostTable(f, "198.51.100.4")
+	compiled.Net[0].ResolvedAt, compiled.Net[0].TTL = start, time.Minute
+	set := dns.NewSet(compiled.Net, nil, dns.Options{
+		Lookup: oneAnswer(refused),
+		Now:    func() time.Time { return now },
+		ResolvedDenied: func(_ agent.NetRule, a netip.Addr) (string, bool) {
+			return "this host's own", a == refused
+		},
+	})
+	h, err := f.backend.Prepare(context.Background(), compiled, f.run)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	defer h.Close()
+	refresh := func(at time.Duration) agent.NetRule {
+		t.Helper()
+		now = start.Add(at)
+		if err := set.Refresh(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		next := *compiled
+		next.Net = set.Refreshed(compiled.Net)
+		if err := h.RefreshNet(&next); err != nil {
+			t.Fatalf("RefreshNet: %v", err)
+		}
+		return next.Net[0]
+	}
+	rowsOf := func(addr string) (n int) {
+		t.Helper()
+		for _, proto := range []uint8{ebpfbindings.ProtoTCP, ebpfbindings.ProtoUDP} {
+			if _, ok := exactRow(t, f.kernel, h.Slot(), proto, addr, 443); ok {
+				n++
+			}
+		}
+		return n
+	}
+
+	if e := refresh(time.Minute); len(e.IPs) != 1 || e.IPs[0] != netip.MustParseAddr("198.51.100.4") {
+		t.Fatalf("the fixture needs the compiled address handed as an earlier one, got %v (denied %v)", e.IPs, e.Denied)
+	}
+	if n := rowsOf("198.51.100.4"); n != 2 {
+		t.Fatalf("%d rows of the earlier address while the set admits it, want TCP and UDP", n)
+	}
+	e := refresh(dns.KeepEarlier) // the compiled answer's time is up; the lookup answers the refused address again
+	if len(e.IPs) != 0 || e.ResolvedAt.IsZero() {
+		t.Fatalf("the fixture needs the resolved entry handed with no address, got %v resolved at %v", e.IPs, e.ResolvedAt)
+	}
+	if n := rowsOf("198.51.100.4"); n != 0 {
+		t.Errorf("%d rows of 198.51.100.4 stay for an entry the set admits nothing for", n)
+	}
+	if n := rowsOf(refused.String()); n != 0 {
+		t.Errorf("%d rows of the refused address", n)
+	}
+}
+
+// TestOneAddressOfAHostEntryCostsTheRowsADR0176States: the root tiers' cost of an earlier address, as ADR 0176
+// states it, is the exact rows one address of a host entry gives: four for an IPv4 address of a bare host:port entry
+// (TCP and UDP, the IPv4 key and its IPv6-mapped twin), two for a tcp:// entry, and half those for an IPv6 address.
+func TestOneAddressOfAHostEntryCostsTheRowsADR0176States(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	for _, tc := range []struct {
+		raw, proto, addr string
+		rows             int
+	}{
+		{"api.example:443", agent.ProtoInet, "198.51.100.4", 4},
+		{"tcp://api.example:443", agent.ProtoTCP, "198.51.100.4", 2},
+		{"api.example:443", agent.ProtoInet, "2001:db8::4", 2},
+		{"tcp://api.example:443", agent.ProtoTCP, "2001:db8::4", 1},
+	} {
+		exact := func(ips ...string) int {
+			t.Helper()
+			rt := hostTable(f, ips...)
+			rt.Net[0].Raw, rt.Net[0].Proto = tc.raw, tc.proto
+			m, err := BuildRuleMaps(rt, 0, nil, nil)
+			if err != nil {
+				t.Fatalf("BuildRuleMaps: %v", err)
+			}
+			return len(m.Exact)
+		}
+		if got := exact(tc.addr) - exact(); got != tc.rows {
+			t.Errorf("%s with %s: %d exact rows, ADR 0176 says %d", tc.raw, tc.addr, got, tc.rows)
+		}
+	}
+}
+
+// TestRefreshNetKeepsAddressesALookupDidNotReplace: an entry handed with no address and no resolution time was never
+// resolved by the run's set, so the refresh brings nothing to replace its addresses with, and its rows stay. (A
+// failed lookup of a resolved entry keeps its addresses in the set itself, which hands them over: supervisor R8a.)
 func TestRefreshNetKeepsAddressesALookupDidNotReplace(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -163,7 +270,7 @@ func TestRefreshNetKeepsAddressesALookupDidNotReplace(t *testing.T) {
 		t.Fatalf("RefreshNet: %v", err)
 	}
 	if _, ok := exactRow(t, f.kernel, h.Slot(), ebpfbindings.ProtoTCP, "198.51.100.4", 443); !ok {
-		t.Fatal("a refresh with no address for the entry removed its row; the supervisor keeps the stale set (R8a)")
+		t.Fatal("a refresh with no address and no resolution time for the entry removed its row")
 	}
 }
 

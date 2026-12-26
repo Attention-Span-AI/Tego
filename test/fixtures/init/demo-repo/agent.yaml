@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Claude Code in print mode (`claude -p`) under tego (docs/FEATURES.md I3; P0-DESIGN §12.3's `claude -p`
 # agent). Copy it next to the project and change the prompt and paths. test/e2e/kt7-two-agents.sh runs it

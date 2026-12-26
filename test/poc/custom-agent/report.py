@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """report.py -- reads one run's ledger back and checks what a scenario of run.sh claims (README.md). It trusts nothing
 the agent printed: every claim is a check against ledger events (and, for the model traffic, against the stand-in's own
 request log). Each check prints one line, "PASS  <id>  <what>" or "FAIL  <id>  <what>", and run.sh's negative mode looks

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -30,34 +30,10 @@ func (f *fanotifyListener) marked() []string {
 	return out
 }
 
-// mark adds a mount-scoped mark for every permission event this listener answers. It is markFor with the
-// whole of fanPermMask, which is what a caller that has no policy's per-mount masks asks for.
-func (f *fanotifyListener) mark(mountRoot string) error { return f.markFor(mountRoot, fanPermMask) }
-
 // stats reports what the listener counted. Only the tests read it: the ledger learns of each timeout from its
 // GapFanotifyTimeout gap and of each refusal from its own event, not from these totals.
 func (f *fanotifyListener) stats() (answered, refused, timeouts, dropped int64) {
 	return f.answered.Load(), f.refused.Load(), f.timeouts.Load(), f.dropped.Load()
-}
-
-// pinState is the state directory of an in-process test whose build is pinned under the host's bpf filesystem
-// (DefaultBPFFS): the host's own, hoststate.Path, verified and made as a root launcher makes it. A build's lock lives
-// in the state directory, and for a build under DefaultBPFFS the one in hoststate.Path is the lock every tego
-// process on the machine takes: a launcher's Prepare and its last-out removal, a reaper's build duties, the build's
-// linger timer, gc's sweep. A test with a state directory of its own held a lock no other process saw while it
-// shared their pins: once the linger timer an earlier end-to-end test's run had left (bpf.linger 5m) swept
-// the build, idle by the only lock it read, while TestNetworkReservationRowsAreBoundedOnRealKernel's Prepare was
-// pinning it, and the pin failed ENOENT. openState now refuses that pairing (TestHostPinsLockOnlyInTheHostStateDir).
-// A test whose pins lie under another root (a temporary directory, a bpffs mount of its own) keeps a directory of
-// its own.
-func pinState(t testing.TB) string {
-	t.Helper()
-	d, err := hoststate.Open()
-	if err != nil {
-		t.Fatalf("the host state directory %s: %v", hoststate.Path, err)
-	}
-	_ = d.Close()
-	return hoststate.Path
 }
 
 // acquireBuildLock takes the shared lock for a build hash. It never blocks forever: LOCK_SH contends with

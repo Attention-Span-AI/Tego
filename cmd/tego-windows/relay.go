@@ -1,13 +1,15 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 
@@ -113,9 +115,70 @@ func parseRelayState(b []byte) (relayState, error) {
 // processFacts is what Windows says about a pid: whether it could be opened, its creation time, program and user.
 type processFacts struct {
 	open  bool
+	gone  bool // Windows has no process under this number
 	start uint64
 	exe   string
 	sid   string
+}
+
+// relayEnd is what became of the recorded relay when this command set out to end it.
+type relayEnd int
+
+const (
+	relayGone    relayEnd = iota // no process has its number, or another process does: only this removes the record
+	relayEnded                   // it runs as ours, and is ended
+	relayRefused                 // it may be running, and this window may not end it
+)
+
+// judgeStop decides from what Windows says about the recorded pid; relayEnded means: end it.
+func judgeStop(rec relayState, proc processFacts, exe, sid string) relayEnd {
+	switch {
+	case proc.gone || proc.start != 0 && proc.start != rec.Start:
+		return relayGone
+	case !proc.open || sid == "":
+		return relayRefused
+	case !sameProgram(proc.exe, exe) || proc.sid != sid:
+		return relayGone // the record does not describe a relay of ours
+	}
+	return relayEnded
+}
+
+// The dashboard's own ports: its usual one and those it falls back to when another account of the PC holds that
+// (pkg/spec/agent's DashboardPort to DashboardPortLast; relay_ports_test.go holds these equal to them).
+const (
+	dashboardPort     = 8484
+	dashboardPortLast = 8499
+)
+
+// portConsent is 0 when Windows may listen on port for Tego's Linux, else the exit status to end with. The
+// dashboard's own ports are taken as they are. Any other port is the Linux side's choice alone, so a person says yes
+// to it first; where nobody can be asked (canAsk), the answer is no.
+func portConsent(port int, canAsk func() bool, in io.Reader, out io.Writer, interrupts <-chan os.Signal) int {
+	if port >= dashboardPort && port <= dashboardPortLast {
+		return 0
+	}
+	wants := fmt.Sprintf("tego: Linux wants the dashboard on port %d of this PC.", port)
+	if !canAsk() {
+		_, _ = fmt.Fprintln(out, wants+" It is not opened without your yes: run tego dashboard in a window.")
+		return 1
+	}
+	_, _ = fmt.Fprint(out, wants+" Open it? [y/N] ")
+	typed := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(in).ReadString('\n') // no line is no yes
+		typed <- line
+	}()
+	select {
+	case line := <-typed:
+		switch strings.ToLower(strings.TrimSpace(line)) {
+		case "y", "yes":
+			return 0
+		}
+		_, _ = fmt.Fprintln(out, "Nothing was opened.")
+		return 1
+	case <-interrupts:
+		return 130
+	}
 }
 
 // listenerFacts is one listener on the relay's port: its address and the pid that owns it.

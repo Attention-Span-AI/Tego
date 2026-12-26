@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package drift
 
@@ -555,6 +555,21 @@ func TestCollidingRuleNamesShareOneBucket(t *testing.T) {
 	}
 }
 
+// TestNotedRuleCountsOnItsEntry: a line whose rule carries a note (a folder that was listed, an O_PATH open) is that
+// entry's line, so the entry is neither reported unused nor given a second row.
+func TestNotedRuleCountsOnItsEntry(t *testing.T) {
+	rt := &agent.RuleTable{FS: []agent.FSRule{{Path: "/proj/private", Kind: agent.FSDenyRead, Raw: "./private"}}}
+	for _, note := range []string{record.DirNamesSuffix, agent.OPathSuffix} {
+		rep, err := Compute(readerOver(t, []byte(fsLine(1, "fs.deny_read[./private]"+note, "allow", "/proj/private"))), rt)
+		if err != nil {
+			t.Fatalf("compute: %v", err)
+		}
+		if got, ok := find(rep.FS, "fs.deny_read[./private]"); !ok || got.Allow != 1 || len(rep.FS) != 1 || len(rep.Undone) != 0 {
+			t.Errorf("%q: fs = %+v, undone %v; want one row for the entry", note, rep.FS, rep.Undone)
+		}
+	}
+}
+
 // TestBuiltInNeverDemotesTheAuthorsOwnEntry guards the ordering half of a name
 // collision. A compiler-added entry (the built-in deny_read list, an implicit
 // exec grant) is left out of a report the run never touched, but an entry the
@@ -1009,6 +1024,23 @@ net:
 			t.Fatalf("undeclared work hidden: %+v", rep)
 		}
 	})
+}
+
+// TestOwnServersAreDeclared: what the agent did with servers of its own is declared by the key, and is drift without it.
+func TestOwnServersAreDeclared(t *testing.T) {
+	line := map[string]any{"kind": "net", "source": "supervisor", "rule": agent.OwnServersRule, "verdict": "allow", "authority": "rule", "proto": "tcp", "dst": "127.0.0.1:41000", "op": "listen"}
+	for _, own := range []bool{true, false} {
+		rt := &agent.RuleTable{OwnServers: own}
+		start := runStartLine()
+		start["contract_hash"] = hex.EncodeToString(rt.Hash[:])
+		rep, err := Compute(readerOver(t, modelLedger(start, line, runEndLine())), rt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c, ok := find(rep.Net, agent.OwnServersRule); !ok || c.Declared != own || c.Allow != 1 || rep.Drifted() == own {
+			t.Errorf("own_servers %v: %+v, drifted %v", own, c, rep.Drifted())
+		}
+	}
 }
 
 // humanFSLine is an fs line a person's answer completed (authority human, verdict allow); alternateFor, when set, is

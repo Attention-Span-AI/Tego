@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package draftcompile
 
@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/attention-span-ai/tego/pkg/spec/subpath"
 )
 
 // DirectoryRequest describes the project folder and authority exclusions supplied by the service.
@@ -23,6 +25,16 @@ type DirectoryRequest struct {
 func ProjectDirectory(ctx context.Context, req DirectoryRequest) (string, error) {
 	r, err := Check(ctx, Request{Directory: &req})
 	return r.Directory, err
+}
+
+// ProjectDirectoryHere is ProjectDirectory in this process, with no child to bound it: for a service whose compiler a
+// test replaced, which starts no process at all.
+func ProjectDirectoryHere(req DirectoryRequest) (string, error) {
+	r := checkDirectory(req)
+	if r.Error != "" {
+		return "", errors.New(r.Error)
+	}
+	return r.Directory, nil
 }
 
 func checkDirectory(req DirectoryRequest) Result {
@@ -75,14 +87,9 @@ func projectDirectory(req DirectoryRequest) (dir, problem string) {
 		if e, err := filepath.EvalSymlinks(r); err == nil {
 			rr = e
 		}
-		if directoryWithin(dir, rr) {
+		if subpath.Within(dir, rr) {
 			return "", fmt.Sprintf("%s is tego's own folder (the ledger root or tego's home, %s) or inside it: an agent's rules never live there. Pick the project folder.", dir, r)
 		}
 	}
 	return dir, ""
-}
-
-func directoryWithin(path, parent string) bool {
-	rel, err := filepath.Rel(parent, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
 }

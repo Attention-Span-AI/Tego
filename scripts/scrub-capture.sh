@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # scrub-capture.sh — removes what names the machine and its account from captured text, before the text is committed
 # (an end-to-end RESULTS.md, a terminal transcript): the account's home directory (the passwd database's and $HOME,

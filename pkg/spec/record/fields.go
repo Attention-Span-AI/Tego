@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package record
 
@@ -97,7 +97,8 @@ var fieldCodes = [...]string{
 	"live-block", "live-control",
 	"credential", "mcp-tool",
 	"live-mode", "live-fence",
-	"model-route", "learn", "decision-lost", "lost-windows",
+	"model-route", "learn", "decision-lost", "lost-windows", "ask-id", "resolvers", "exec-path", "exec-bound", "link-exemptions", "derived-execs", "builtin-rows", "root-only-places", "packages", "core-tools", "standing",
+	"env-filter", "start-options", "covers-create", "bound", "absent",
 }
 
 // FieldCodes lists every FieldError code. Editing it does not change validation.
@@ -270,7 +271,284 @@ func (p *RunStartPayload) ValidateFields() error {
 			return err
 		}
 	}
+	if err := validateLinkExemptions(p.LinkExemptions); err != nil {
+		return err
+	}
+	if err := validateDerivedExecs(p.DerivedExecs); err != nil {
+		return err
+	}
+	if err := validateBuiltInRows(p.BuiltInRows); err != nil {
+		return err
+	}
+	if err := p.validateEnvFilter(); err != nil {
+		return err
+	}
+	if err := p.validateStartOptions(); err != nil {
+		return err
+	}
+	if err := validateRootOnlyPlaces(m, p.RootOnlyPlaces); err != nil {
+		return err
+	}
+	if err := validatePackages(p.Packages); err != nil {
+		return err
+	}
+	if err := p.validateAskResolverPath(); err != nil {
+		return err
+	}
+	if err := p.validateExecBound(); err != nil {
+		return err
+	}
+	if err := p.validateExecBoundElsewhere(); err != nil {
+		return err
+	}
+	if err := p.validateCoreTools(); err != nil {
+		return err
+	}
+	if p.LinkExemptionsOmitted < 0 || p.DerivedExecsOmitted < 0 || p.PackagesOmitted < 0 {
+		return fieldErr("link-exemptions", "run_start", "a negative count of omitted items")
+	}
 	return p.validateLiveMode()
+}
+
+// validateLinkExemptions holds run_start.link_exemptions to its shape: at most MaxLinkExemptions items, each of a known
+// site, a clean absolute path and at least two links.
+func validateLinkExemptions(items []LinkExemption) error {
+	if len(items) > MaxLinkExemptions {
+		return fieldErr("link-exemptions", "run_start.link_exemptions", "%d items, more than %d", len(items), MaxLinkExemptions)
+	}
+	for i, e := range items {
+		if err := e.validate(fmt.Sprintf("run_start.link_exemptions[%d]", i)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MaxBuiltInRows bounds run_start.builtin_rows: the list has eight rows outside the home and a few under the runtime directory.
+const MaxBuiltInRows = 64
+
+// validateBuiltInRows checks run_start.builtin_rows: at most MaxBuiltInRows entries, each a clean absolute path of at
+// most MaxRunHome bytes of printable UTF-8, none twice.
+func validateBuiltInRows(rows []string) error {
+	const f = "run_start.builtin_rows"
+	if len(rows) > MaxBuiltInRows {
+		return fieldErr("builtin-rows", f, "%d rows, more than %d", len(rows), MaxBuiltInRows)
+	}
+	seen := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		switch {
+		case len(r) > MaxRunHome || !utf8.ValidString(r) || strings.ContainsFunc(r, unicode.IsControl):
+			return fieldErr("builtin-rows", f, "an entry is not printable text of at most %d bytes", MaxRunHome)
+		case !path.IsAbs(r) || path.Clean(r) != r || r == "/":
+			return fieldErr("builtin-rows", f, "%q is not a clean absolute path", r)
+		case seen[r]:
+			return fieldErr("builtin-rows", f, "%q is named twice", r)
+		}
+		seen[r] = true
+	}
+	return nil
+}
+
+func (e LinkExemption) validate(at string) error {
+	switch {
+	case e.Site != LinkSiteLoader && e.Site != LinkSiteHarnessHook:
+		return fieldErr("link-exemptions", at+".site", "site %q is neither %s nor %s", e.Site, LinkSiteLoader, LinkSiteHarnessHook)
+	case !cleanAbsPath(e.Path):
+		return fieldErr("link-exemptions", at+".path", "%s is not a clean absolute path of UTF-8 with no control character", strconv.QuoteToASCII(e.Path))
+	case e.Nlink < 2:
+		return fieldErr("link-exemptions", at+".nlink", "%d links: an exemption is for a file with several", e.Nlink)
+	}
+	return nil
+}
+
+// validateDerivedExecs holds run_start.derived_execs to its shape: at most MaxDerivedExecs items, each a bare entry
+// name, a known level, a clean absolute path, and a chain of two to four such paths that ends at it.
+func validateDerivedExecs(items []DerivedExec) error {
+	if len(items) > MaxDerivedExecs {
+		return fieldErr("derived-execs", "run_start.derived_execs", "%d items, more than %d", len(items), MaxDerivedExecs)
+	}
+	for i, d := range items {
+		if err := d.validate(fmt.Sprintf("run_start.derived_execs[%d]", i)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d DerivedExec) validate(at string) error {
+	switch {
+	case d.Entry == "" || strings.ContainsAny(d.Entry, "/ \t") || !utf8.ValidString(d.Entry) || strings.ContainsFunc(d.Entry, unicode.IsControl):
+		return fieldErr("derived-execs", at+".entry", "%s is not a program name", strconv.QuoteToASCII(d.Entry))
+	case d.Level != DerivedInterpreter && d.Level != DerivedMakeWrapper && d.Level != DerivedMakeCWrapper:
+		return fieldErr("derived-execs", at+".level", "level %q is none of %q, %q, %q", d.Level, DerivedInterpreter, DerivedMakeWrapper, DerivedMakeCWrapper)
+	case !cleanAbsPath(d.Path):
+		return fieldErr("derived-execs", at+".path", "%s is not a clean absolute path of UTF-8 with no control character", strconv.QuoteToASCII(d.Path))
+	case len(d.Chain) < 2 || len(d.Chain) > 4 || d.Chain[len(d.Chain)-1] != d.Path:
+		return fieldErr("derived-execs", at+".chain", "a chain of %d files that does not end at the path", len(d.Chain))
+	}
+	for _, c := range d.Chain {
+		if !cleanAbsPath(c) {
+			return fieldErr("derived-execs", at+".chain", "%s is not a clean absolute path", strconv.QuoteToASCII(c))
+		}
+	}
+	return nil
+}
+
+// validateRootOnlyPlaces holds run_start.root_only_places to its shape: at most MaxRootOnlyPlaces items, each a clean
+// absolute path beneath a clean absolute folder, a four-digit octal mode, a clean absolute mount when named, and, when it
+// names an owner_uid (refused below MinorAskResolverPath), a uid of a real user other than root whose folder no group or
+// other bit reaches and which no group member's gid accompanies.
+func validateRootOnlyPlaces(minor int, items []RootOnlyPlace) error {
+	const f = "run_start.root_only_places"
+	if len(items) > MaxRootOnlyPlaces {
+		return fieldErr("root-only-places", f, "%d items, more than %d", len(items), MaxRootOnlyPlaces)
+	}
+	for i, r := range items {
+		at := fmt.Sprintf("%s[%d]", f, i)
+		switch {
+		case !cleanAbsPath(r.Path) || !cleanAbsPath(r.Dir) || r.Dir != r.Path && !strings.HasPrefix(r.Path, strings.TrimSuffix(r.Dir, "/")+"/"):
+			return fieldErr("root-only-places", at, "%s is not a clean absolute path beneath the clean absolute folder %s",
+				strconv.QuoteToASCII(r.Path), strconv.QuoteToASCII(r.Dir))
+		case len(r.Mode) != 4 || strings.Trim(r.Mode, "01234567") != "":
+			return fieldErr("root-only-places", at+".mode", "%q is not a four-digit octal mode", r.Mode)
+		case r.Mount != "" && !cleanAbsPath(r.Mount):
+			return fieldErr("root-only-places", at+".mount", "%s is not a clean absolute path", strconv.QuoteToASCII(r.Mount))
+		}
+		if err := validateOwnerUID(minor, at, r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateOwnerUID holds root_only_places[].owner_uid to its meaning: another user's folder, so a uid that is neither
+// root's nor the no-owner sentinel, a folder no group or other bit reaches (mode[2] and mode[3] are "0"), and no gid beside
+// it (the group branch is a root-owned folder's), and it is the whole file system of its row: the row's point is the
+// folder itself and its type tmpfs or ramfs (B1).
+func validateOwnerUID(minor int, at string, r RootOnlyPlace) error {
+	if err := belowMinor(at+".owner_uid", r.OwnerUID != nil, minor, MinorAskResolverPath); err != nil || r.OwnerUID == nil {
+		return err
+	}
+	switch {
+	case *r.OwnerUID == 0 || *r.OwnerUID == 0xffffffff:
+		return fieldErr("root-only-places", at+".owner_uid", "%d is not another user's uid", *r.OwnerUID)
+	case r.GID != nil:
+		return fieldErr("root-only-places", at+".owner_uid", "an owner and a group are not written together")
+	case r.Mode[2] != '0' || r.Mode[3] != '0':
+		return fieldErr("root-only-places", at+".owner_uid", "mode %q lets a group or others reach another user's folder", r.Mode)
+	case r.Mount != r.Dir:
+		return fieldErr("root-only-places", at+".owner_uid", "the folder is not the mount point of its row (%s)", strconv.QuoteToASCII(r.Mount))
+	case r.FSType != "tmpfs" && r.FSType != "ramfs":
+		return fieldErr("root-only-places", at+".owner_uid", "the row's type %s is not a memory file system", strconv.QuoteToASCII(r.FSType))
+	}
+	return nil
+}
+
+// packageVias are the ways a package: entry reaches the store directory it reads.
+var packageVias = map[string]bool{"orig-cc": true, "orig-bintools": true, "name": true, "wrapper target": true}
+
+// validatePackages holds run_start.packages to its shape: at most MaxPackages items, each valid (PackageUse.validate).
+func validatePackages(items []PackageUse) error {
+	const f = "run_start.packages"
+	if len(items) > MaxPackages {
+		return fieldErr("packages", f, "%d items, more than %d", len(items), MaxPackages)
+	}
+	for i, u := range items {
+		if err := u.validate(fmt.Sprintf("%s[%d]", f, i)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validate holds one run_start.packages item to its shape: a package:<name> entry whose name is a program name, a clean
+// absolute resolved file, one or two store directories with a known way, counts at least 0, a SHA-256 in lowercase hex,
+// and at most MaxPackageNotGranted valid left-out files.
+func (u PackageUse) validate(at string) error {
+	switch {
+	case u.Entry != "package:"+u.Name || u.Name == "" || strings.Trim(u.Name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-") != "":
+		return fieldErr("packages", at+".entry", "%s is not package:<name> with a program name", strconv.QuoteToASCII(u.Entry))
+	case !cleanAbsPath(u.Resolved):
+		return fieldErr("packages", at+".resolved", "%s is not a clean absolute path", strconv.QuoteToASCII(u.Resolved))
+	case len(u.Packages) == 0 || len(u.Packages) > 2:
+		return fieldErr("packages", at+".packages", "%d store directories, want one or two", len(u.Packages))
+	case u.Files < 0 || u.NotGrantedMore < 0:
+		return fieldErr("packages", at+".files", "a negative count")
+	case len(u.FilesSHA256) != 64 || strings.Trim(u.FilesSHA256, "0123456789abcdef") != "":
+		return fieldErr("packages", at+".files_sha256", "%q is not a SHA-256 in lowercase hex", u.FilesSHA256)
+	case len(u.NotGranted) > MaxPackageNotGranted:
+		return fieldErr("packages", at+".not_granted", "%d items, more than %d", len(u.NotGranted), MaxPackageNotGranted)
+	}
+	for _, d := range u.Packages {
+		if !cleanAbsPath(d.Dir) || !packageVias[d.Via] {
+			return fieldErr("packages", at+".packages", "%s by %q is not a clean absolute directory reached a known way", strconv.QuoteToASCII(d.Dir), d.Via)
+		}
+	}
+	for _, n := range u.NotGranted {
+		if !n.valid() {
+			return fieldErr("packages", at+".not_granted", "%s is not a clean absolute path with a printable reason", strconv.QuoteToASCII(n.Path))
+		}
+	}
+	return nil
+}
+
+// valid reports whether a left-out file is a clean absolute path with a printable reason of at most 512 bytes.
+func (n PackageLeftOut) valid() bool {
+	return cleanAbsPath(n.Path) && n.Why != "" && len(n.Why) <= 512 && utf8.ValidString(n.Why) && !strings.ContainsFunc(n.Why, unicode.IsControl)
+}
+
+// NewPackageUses is run_start.packages as a writer records it, so the field can never stop a run_start from being
+// written: a left-out file that is not of its shape (a name with a control character, which a package's author may
+// choose) is counted in that item's not_granted_more instead, as is any past MaxPackageNotGranted, and an item that is
+// still not valid, or past MaxPackages, is counted in omitted, which the writer records in packages_omitted. Its files
+// are granted all the same.
+func NewPackageUses(items []PackageUse) (out []PackageUse, omitted int) {
+	for _, u := range items {
+		var kept []PackageLeftOut
+		for _, n := range u.NotGranted {
+			if n.valid() && len(kept) < MaxPackageNotGranted {
+				kept = append(kept, n)
+				continue
+			}
+			u.NotGrantedMore++
+		}
+		u.NotGranted = kept
+		if len(out) < MaxPackages && u.validate("") == nil {
+			out = append(out, u)
+			continue
+		}
+		omitted++
+	}
+	return out, omitted
+}
+
+// NewDerivedExecs is run_start.derived_execs as a writer records it: the items that validate, at most MaxDerivedExecs,
+// nil for none, so the field can never stop a run_start from being written; omitted counts the others, which the
+// writer records in derived_execs_omitted, never dropping one silently.
+func NewDerivedExecs(items []DerivedExec) (out []DerivedExec, omitted int) {
+	for _, d := range items {
+		if len(out) < MaxDerivedExecs && d.validate("") == nil {
+			out = append(out, d)
+			continue
+		}
+		omitted++
+	}
+	return out, omitted
+}
+
+// NewLinkExemptions is run_start.link_exemptions as a writer records it: the items that validate, at most
+// MaxLinkExemptions, nil for none. What it returns always passes ValidateFields, so the field can never stop a
+// run_start from being written; omitted counts the others (files the run still holds), which the writer records in
+// link_exemptions_omitted.
+func NewLinkExemptions(items []LinkExemption) (out []LinkExemption, omitted int) {
+	for _, e := range items {
+		if len(out) < MaxLinkExemptions && e.validate("") == nil {
+			out = append(out, e)
+			continue
+		}
+		omitted++
+	}
+	return out, omitted
 }
 
 // MaxRunHome bounds run_start.home in bytes.
@@ -486,6 +764,14 @@ type mvpKey struct {
 	kind Kind
 }
 
+// revision43Keys are the members revision 43 added, and run_start's env_* and start_options members added within it:
+// below 43 they are no fields of any ledger written then, so a differently spelt key is one a reader ignores, as it was
+// when the ledger was written (docs/VERSIONING.md §2).
+var revision43Keys = map[string]bool{"ask_id": true, "resolvers": true, "exec_path": true, "exec_path_from": true, "exec_path_omitted": true, "exec_bound": true, "exec_bound_omitted": true,
+	"exec_bound_elsewhere": true, "exec_bound_elsewhere_omitted": true, "core_tools_protected_hardlinks": true,
+	"ask_remember": true, "standing": true, "standing_run": true, "covers_create": true, "bound": true, "absent": true,
+	"env_filter": true, "env_dropped": true, "env_dropped_more": true, "start_options": true}
+
 var mvpKeys = [...]mvpKey{
 	{"tier", KindRunStart}, {"decision_plane", KindRunStart},
 	{"principal", KindAnswer},
@@ -493,7 +779,11 @@ var mvpKeys = [...]mvpKey{
 	{"deployment", KindRunStart}, {"secrets", KindRunStart}, {"vault", KindRunStart}, {"shares", KindRunStart},
 	{"stopped_by", KindRunEnd}, {RedactionsKey, ""},
 	{"contract_source", KindRunStart}, {"live_mode", KindRunStart}, {"live_fence", KindRunStart}, {"deny_read_frozen", KindRunStart},
-	{"home", KindRunStart}, {"decision_lost", KindExec}, {"decision_unread", KindExec}, {"lost_windows", KindGap},
+	{"home", KindRunStart}, {"link_exemptions", KindRunStart}, {"derived_execs", KindRunStart}, {"builtin_rows", KindRunStart}, {"root_only_places", KindRunStart}, {"packages", KindRunStart},
+	{"link_exemptions_omitted", KindRunStart}, {"derived_execs_omitted", KindRunStart}, {"packages_omitted", KindRunStart}, {"resolvers", KindRunStart}, {"exec_path", KindRunStart}, {"exec_path_from", KindRunStart}, {"exec_path_omitted", KindRunStart}, {"exec_bound", KindRunStart}, {"exec_bound_omitted", KindRunStart}, {"exec_bound_elsewhere", KindRunStart}, {"exec_bound_elsewhere_omitted", KindRunStart}, {"core_tools_protected_hardlinks", KindRunStart}, {"ask_remember", KindRunStart},
+	{"env_filter", KindRunStart}, {"env_dropped", KindRunStart}, {"env_dropped_more", KindRunStart}, {"start_options", KindRunStart},
+	{"ask_id", KindFS}, {"ask_id", KindNet}, {"ask_id", KindExec}, {"ask_id", KindMCP}, {"ask_id", KindRefused}, {"ask_id", KindSSLRequest}, {"decision_lost", KindExec}, {"decision_unread", KindExec}, {"lost_windows", KindGap},
+	{"standing", KindRunEnd}, {"standing", KindGap}, {"standing_run", KindAnswer}, {"covers_create", KindAsk}, {"bound", KindNet}, {"absent", KindFS},
 }
 
 // IsMVPField reports whether key, a payload key of a line of kind k, is a field of a reserved revision, or a key a
@@ -618,6 +908,9 @@ func (e *Event) validateMVP(minor int, fields []field) error {
 				}
 				raw[k.key] = fl.val
 			case foldEqual(fl.key, k.key):
+				if minor < MinorAskResolverPath && revision43Keys[k.key] {
+					break // a ledger below 43 has no such field, so a spelling of it is an unknown member, as before
+				}
 				return fieldErr("field-case", string(e.Kind)+"."+k.key, "the key %q is not spelt %q", fl.key, k.key)
 			}
 		}
@@ -628,6 +921,9 @@ func (e *Event) validateMVP(minor int, fields []field) error {
 			return err
 		}
 	case KindExec:
+		if err := validateAskID(e.Kind, minor, raw); err != nil {
+			return err
+		}
 		for _, key := range []string{"decision_lost", "decision_unread"} {
 			if b, ok := raw[key]; ok {
 				if err := e.validateDecisionLost(minor, key, b); err != nil {
@@ -635,9 +931,32 @@ func (e *Event) validateMVP(minor int, fields []field) error {
 				}
 			}
 		}
+	case KindFS, KindNet, KindMCP, KindRefused, KindSSLRequest:
+		if err := validateAskID(e.Kind, minor, raw); err != nil {
+			return err
+		}
+		if b, ok := raw["bound"]; ok {
+			if err := validateBound(minor, fields, b); err != nil {
+				return err
+			}
+		}
+		if b, ok := raw["absent"]; ok {
+			if err := validateAbsent(minor, fields, b); err != nil {
+				return err
+			}
+		}
 	case KindGap:
 		if b, ok := raw["lost_windows"]; ok {
 			if err := e.validateLostWindows(minor, fields, b); err != nil {
+				return err
+			}
+		}
+		if err := e.validateGapStanding(minor, fields, raw["standing"]); err != nil {
+			return err
+		}
+	case KindAsk:
+		if b, ok := raw["covers_create"]; ok {
+			if err := validateCoversCreate(minor, fields, b); err != nil {
 				return err
 			}
 		}
@@ -647,7 +966,17 @@ func (e *Event) validateMVP(minor int, fields []field) error {
 				return err
 			}
 		}
+		if b, ok := raw["standing_run"]; ok {
+			if err := validateStandingRun(minor, b); err != nil {
+				return err
+			}
+		}
 	case KindRunEnd:
+		if b, ok := raw["standing"]; ok {
+			if err := validateStandingSummary(minor, b); err != nil {
+				return err
+			}
+		}
 		if b, ok := raw["stopped_by"]; ok {
 			p := RunEndPayload{Reason: string(e.Reason)}
 			if err := decodeField("run_end.stopped_by", b, &p.StoppedBy); err != nil {
@@ -692,7 +1021,15 @@ func validateRunStartAt(minor int, fields []field, raw map[string][]byte) error 
 		key string
 		v   any
 	}{{"deployment", &p.Deployment}, {"secrets", &p.Secrets}, {"vault", &p.Vault}, {"shares", &p.Shares},
-		{"tier", &p.Tier}, {"decision_plane", &p.DecisionPlane}, {"baseline", &p.Baseline}, {"effective_hash", &p.EffectiveHash}, {"contract_hash", &p.ContractHash}, {"contract_source", &p.ContractSource}, {"live_mode", &p.LiveMode}, {"live_fence", &p.LiveFence}, {"deny_read_frozen", &p.DenyReadFrozen}, {"home", &p.Home}} {
+		{"tier", &p.Tier}, {"decision_plane", &p.DecisionPlane}, {"baseline", &p.Baseline}, {"effective_hash", &p.EffectiveHash}, {"contract_hash", &p.ContractHash}, {"contract_source", &p.ContractSource}, {"live_mode", &p.LiveMode}, {"live_fence", &p.LiveFence}, {"deny_read_frozen", &p.DenyReadFrozen}, {"home", &p.Home},
+		{"link_exemptions", &p.LinkExemptions}, {"derived_execs", &p.DerivedExecs}, {"root_only_places", &p.RootOnlyPlaces}, {"packages", &p.Packages}, {"builtin_rows", &p.BuiltInRows},
+		{"link_exemptions_omitted", &p.LinkExemptionsOmitted}, {"derived_execs_omitted", &p.DerivedExecsOmitted}, {"packages_omitted", &p.PackagesOmitted},
+		{"resolvers", &p.Resolvers}, {"exec_path", &p.ExecPath}, {"exec_path_from", &p.ExecPathFrom}, {"exec_path_omitted", &p.ExecPathOmitted},
+		{"exec_bound", &p.ExecBound}, {"exec_bound_omitted", &p.ExecBoundOmitted},
+		{"exec_bound_elsewhere", &p.ExecBoundElsewhere}, {"exec_bound_elsewhere_omitted", &p.ExecBoundElsewhereOmitted},
+		{"core_tools_protected_hardlinks", &p.CoreToolsProtectedHardlinks},
+		{"env_filter", &p.EnvFilter}, {"env_dropped", &p.EnvDropped}, {"env_dropped_more", &p.EnvDroppedMore},
+		{"start_options", &p.StartOptions}} {
 		if v, ok := raw[b.key]; ok {
 			if b.key == "baseline" {
 				if err := baselineRequiredShape(v); err != nil {
@@ -702,6 +1039,14 @@ func validateRunStartAt(minor int, fields []field, raw map[string][]byte) error 
 			if err := decodeField("run_start."+b.key, v, b.v); err != nil {
 				return err
 			}
+		}
+	}
+	if err := validateAskResolverPathKeys(minor, raw, &p); err != nil {
+		return err
+	}
+	if b, ok := raw["ask_remember"]; ok {
+		if err := validateAskRemember(minor, b); err != nil {
+			return err
 		}
 	}
 	return p.ValidateFields()
@@ -809,6 +1154,80 @@ var fieldKeyCodes = map[string]string{
 	"gap.live_block.until":                      "live-block",
 	"gap.live_block.refused":                    "live-block",
 	"run_start.deny_read_frozen":                "deny-read-frozen",
+	"run_start.builtin_rows":                    "builtin-rows",
+	"run_start.env_filter":                      "env-filter",
+	"run_start.env_dropped":                     "env-filter",
+	"run_start.env_dropped_more":                "env-filter",
+	"run_start.start_options":                   "start-options",
+	"run_start.root_only_places":                "root-only-places",
+	"run_start.packages":                        "packages",
+	"run_start.link_exemptions_omitted":         "link-exemptions",
+	"run_start.derived_execs_omitted":           "link-exemptions",
+	"run_start.packages_omitted":                "link-exemptions",
+	"run_start.resolvers":                       "resolvers",
+	"run_start.exec_path":                       "exec-path",
+	"run_start.exec_path_from":                  "exec-path",
+	"run_start.exec_path_omitted":               "exec-path",
+	"run_start.exec_bound":                      "exec-bound",
+	"run_start.exec_bound_omitted":              "exec-bound",
+	"run_start.exec_bound_elsewhere":            "exec-bound",
+	"run_start.exec_bound_elsewhere_omitted":    "exec-bound",
+	"run_start.core_tools_protected_hardlinks":  "core-tools",
+	"run_start.ask_remember":                    "standing",
+	"answer.standing_run":                       "standing",
+	"run_end.standing":                          "standing",
+	"run_end.standing.key_v":                    "standing",
+	"run_end.standing.identity":                 "standing",
+	"run_end.standing.contract":                 "standing",
+	"run_end.standing.effective":                "standing",
+	"run_end.standing.commit":                   "standing",
+	"run_end.standing.tier":                     "standing",
+	"run_end.standing.uid":                      "standing",
+	"run_end.standing.host":                     "standing",
+	"run_end.standing.command_sha256":           "standing",
+	"run_end.standing.run_command_grant":        "standing",
+	"run_end.standing.cwd":                      "standing",
+	"run_end.standing.after_run":                "standing",
+	"run_end.standing.after_head":               "standing",
+	"run_end.standing.after_first":              "standing",
+	"run_end.standing.entries":                  "standing",
+	"run_end.standing.entries.ask_id":           "standing",
+	"run_end.standing.entries.run":              "standing",
+	"run_end.standing.entries.at":               "standing",
+	"run_end.standing.entries.approved":         "standing",
+	"run_end.standing.entries.op":               "standing",
+	"run_end.standing.entries.rule":             "standing",
+	"run_end.standing.entries.target":           "standing",
+	"run_end.standing.entries.target2":          "standing",
+	"run_end.standing.entries.covers_create":    "standing",
+	"run_end.standing.left_out":                 "standing",
+	"run_end.standing.left_out.expired":         "standing",
+	"run_end.standing.left_out.blocked":         "standing",
+	"run_end.standing.left_out.credential":      "standing",
+	"run_end.standing.left_out.too_large":       "standing",
+	"gap.standing":                              "standing",
+	"gap.standing.run":                          "standing",
+	"gap.standing.head":                         "standing",
+	"gap.standing.detail":                       "standing",
+	"gap.standing.by":                           "standing",
+	"gap.standing.entry":                        "standing",
+	"gap.standing.entry.ask_id":                 "standing",
+	"gap.standing.entry.run":                    "standing",
+	"gap.standing.entry.at":                     "standing",
+	"gap.standing.entry.approved":               "standing",
+	"gap.standing.entry.op":                     "standing",
+	"gap.standing.entry.rule":                   "standing",
+	"gap.standing.entry.target":                 "standing",
+	"gap.standing.entry.target2":                "standing",
+	"gap.standing.entry.covers_create":          "standing",
+	"ask.covers_create":                         "covers-create",
+	"net.bound":                                 "bound",
+	"fs.absent":                                 "absent",
+	"fs.ask_id":                                 "ask-id",
+	"net.ask_id":                                "ask-id",
+	"exec.ask_id":                               "ask-id",
+	"mcp.ask_id":                                "ask-id",
+	"refused.ask_id":                            "ask-id",
 	"run_start.deny_read_frozen.dirs":           "deny-read-frozen",
 	"run_start.deny_read_frozen.omitted":        "deny-read-frozen",
 	"run_start.live_mode":                       "live-mode",
@@ -908,11 +1327,18 @@ func foldEqual(a, b string) bool {
 // nextFolded is s's first rune other than '_' and '-', folded (leastFold), and the rest of s after it; -1 at the end.
 func nextFolded(s string) (rune, string) {
 	for s != "" {
-		r, n := utf8.DecodeRuneInString(s)
-		s = s[n:]
-		if r != '_' && r != '-' {
-			return leastFold(r), s
+		if c := s[0]; c < utf8.RuneSelf {
+			s = s[1:]
+			switch {
+			case c == '_' || c == '-':
+				continue
+			case 'a' <= c && c <= 'z':
+				c -= 'a' - 'A' // the least of an ASCII letter's orbit is its capital
+			}
+			return rune(c), s
 		}
+		r, n := utf8.DecodeRuneInString(s)
+		return leastFold(r), s[n:]
 	}
 	return -1, s
 }

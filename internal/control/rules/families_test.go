@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -23,6 +23,7 @@ func (f *fixture) planRaw(t *testing.T, now, next string) *ChangePlan {
 // A whole-text edit is described by what the compiled contract does differently, not by "free edit of the whole text":
 // the families it moved, each with the direction the comparison ordered it in. The journal holds this line.
 func TestAWholeTextEditSaysWhatItDoes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, now, next string
 		summary         string // what the one-line summary holds
@@ -33,8 +34,16 @@ func TestAWholeTextEditSaysWhatItDoes(t *testing.T) {
 			"free edit: filesystem narrowed", map[string]string{"filesystem": "narrows"}, "the next run may do less than before"},
 		{"widened", "fs:\n  write: [./out/]\n", "fs:\n  write: [./out/, ./docs/]\n",
 			"free edit: filesystem widened", map[string]string{"filesystem": "widens"}, "Files it may change: the next run may do more than before"},
-		{"both ways", "fs:\n  write: [./out/]\n", "fs:\n  write: [./out/, ./docs/]\nnet:\n  allow: [example.com:443]\n",
+		{"both ways", "fs:\n  write: [./out/]\nnet: {mode: open}\n", "fs:\n  write: [./out/, ./docs/]\nnet:\n  allow: [example.com:443]\n",
 			"free edit: filesystem widened, destinations narrowed", map[string]string{"filesystem": "widens", "destinations": "narrows"}, ""},
+		// exec.deny is no list the edit form offers (rule.EditKeys): a free edit of it is worded by the compiled
+		// comparison all the same, not by a sentence of the lexical model. The file had no command rule before.
+		{"a program denied", "", "  deny: [cat]\n",
+			"free edit: program arguments narrowed", map[string]string{"program arguments": "narrows"}, "the next run may do less than before"},
+		// An ask entry decides before an unlisted refusal, so beside other command rules a change of one is not ordered,
+		// and the edit says so.
+		{"a program asked about", "  deny: [git push]\n", "  deny: [git push]\n  ask: [cat]\n",
+			"free edit: program arguments changed (cannot be ordered)", map[string]string{"program arguments": "mixed"}, "Tego cannot tell"},
 		{"a comment only", "fs:\n  write: [./out/]\n", "# a note\nfs:\n  write: [./out/]\n",
 			"free edit: nothing the compiled contract allows changed", map[string]string{}, ""},
 	} {
@@ -78,10 +87,15 @@ func newRealPlan(t *testing.T, now, next string) *ChangePlan {
 }
 
 // The edit form's sentences cover the lists it changes; the preview also names every other compiled family the change
-// moves, so a command entry (which changes what a program may be run with) is not said as a program alone.
+// moves, so a command entry (which changes what a program may be run with) is not said as a program alone. The entry
+// gives git words, and a table that holds a tool to words decides every exec at least as strictly as one that does not
+// know the tool, so the arguments are said to narrow. The entry names a program of its own on every machine: where the
+// core tools are one program file (Ubuntu 25.10 and later) a contract that lists cat has a command rule already, and
+// words for a cat it also lists bare would move no family there.
 func TestThePreviewNamesEveryFamilyTheChangeMoves(t *testing.T) {
+	t.Parallel()
 	f := realFixture(t)
-	p := f.plan(t, "", Edit{"add", "exec.allow", "cat status"})
+	p := f.plan(t, "", Edit{"add", "exec.allow", "git status"})
 	if p.Err != "" {
 		t.Fatalf("refused: %s", p.Err)
 	}
@@ -106,7 +120,7 @@ func TestThePreviewNamesEveryFamilyTheChangeMoves(t *testing.T) {
 	if args == nil {
 		t.Fatalf("program arguments are not named: %+v", p.Families)
 	}
-	if args.Direction != "mixed" || !strings.Contains(args.Words, "Tego cannot tell whether the next run may do more") ||
+	if args.Direction != "narrows" || !strings.Contains(args.Words, "the next run may do less than before") ||
 		!strings.HasPrefix(args.Words, "The arguments a program may run with: ") {
 		t.Errorf("program arguments are said as %+v", *args)
 	}

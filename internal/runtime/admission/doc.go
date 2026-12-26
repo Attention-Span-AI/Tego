@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package admission owns the named checks shared by adoption preparation and final
 // migration admission (ADR 0144). Callers assemble one table in preparation stages;

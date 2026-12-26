@@ -1,12 +1,16 @@
 # Locked and Adjustable: changing a running agent's rules
 
+> **This edition runs rules at Basic (tier `landlock`), with no root.** Plus (tier `cgroup`) and Max (tier `bpflsm`), which
+> need root, are not in this edition, and neither are `tego adopt`, `tego agents` and Adjustable mode. What this page says of them
+> describes releases up to v0.2.0-rc.7 and builds made after it.
+
 This page says how an agent's rules can change while it runs, and what each of the two modes promises.
 
 Every agent runs in one of two modes, which its contract
 (`agent.yaml`) chooses under `live:`. **Locked** is the default: the contract's file, program and network rules are fixed when the run starts,
 you can tighten a running agent (block, pause), and you loosen it from its next run. **Adjustable** ("Adjustable (live
 both ways)" in the dashboard) lets you loosen and tighten it while it runs, inside a fence you name in advance.
-You choose; neither is better for every agent. The table below weighs them.
+This edition has Locked: a rules file with `live.mode: adjustable` is refused before the agent starts.
 
 ## The two modes compared
 
@@ -53,7 +57,7 @@ live:
   fence:                           # what you may grant while it runs; every entry starts refused
     read: [~/billing-exports]      # ...and you may lift that refusal while it runs
     net:  [api.stripe.com:443]     # new access you may grant
-    exec: [/usr/bin/psql]
+    exec: [/usr/bin/psql]            # the path `command -v psql` prints (on NixOS, the name: see nixos-details.md)
 ```
 
 `tego rules create --live-mode adjustable` writes a new `agent.yaml` with an empty fence to fill in, and a comment that says
@@ -78,13 +82,14 @@ There are three kinds, each one Tego can refuse without a race, or says plainly 
   and then lets the kernel send it, and another thread of the agent could rewrite an address in between. So a UDP
   destination is not something a fence can hold back, and the fence leaves UDP out. The contract needs a `net:`
   section.
-- `exec`: a program's absolute path, such as `/usr/bin/psql`. This one is **best effort**: Tego decides it on the
+- `exec`: a program's absolute path (`command -v psql` prints it). This one is **best effort**: Tego decides it on the
   program's name and file, so a copy of the program under another name runs wherever the agent can write and run
   files. If your contract's `exec.deny` names the program, the fence takes that refusal out. `exec.deny` refuses a
   name, every program called that wherever it is, so taking it out lets every one of them past the kernel: Tego's live
   layer then refuses every program of that name until you lift the entry (`tego rules check` says "refused by name"),
-  and the lift allows them all. Under an `exec.allow` list the program is added to it. The path may not be a link:
-  name the program it leads to. Some programs run a second copy of themselves from another place: git runs
+  and the lift allows them all. Where the name belongs to a tool with other names (`python3.12` is refused with `python3`'s other versions), the entry is refused instead, on every system: a fence entry holds back one name and one file, the deny a whole tool. Under an `exec.allow` list the program is added to it. The path may not be a link:
+  name the program it leads to. On a system with a Nix store (NixOS) an entry may instead be the program's name, or a path
+  through links only root can change; the run holds the store file it leads to ([nixos-details.md](nixos-details.md#the-adjustable-mode-a-fence-entry-is-a-program-name)). Some programs run a second copy of themselves from another place: git runs
   `/usr/lib/git-core/git` and helpers such as `git-remote-https`. Those files are fenced with the entry: Tego refuses
   them until you lift it, and the ledger names them after the entry.
 
@@ -127,8 +132,8 @@ The words are the same in the dashboard and at the terminal:
 
 Lift and grant ask for a confirmation: the terminal asks you to type the word or pass `--yes`. Neither works from inside a
 run, so the agent can never loosen its own rules. Unblock is refused from inside a run too. Block and restore need no
-confirmation, because they narrow. From inside a run, `tego block` and `tego restore` can name only that run, and the
-dashboard refuses every change sent from inside a run.
+confirmation, because they narrow. From inside a run, `tego block` and `tego restore` can name only that run, `tego
+rule` writes no rules file, and the dashboard refuses every change sent from inside a run.
 
 For file, program and network rules, nothing outside the fence loosens while the run runs. Such a change applies from
 the next run. MCP tool switches and model routes are the exception: on an Adjustable run they loosen live, outside the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -27,6 +27,7 @@ func denyReadContract(deny []string) string {
 // compile (a contradiction) is not a relaxation and is skipped. The entries and the actions are drawn from a
 // fixed seed over the fixture's project, home and root, so a failure reproduces.
 func TestDenyReadIsMonotonic(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	comps := []string{"out", "secrets", "config", ".env", "x", "..", ".", "node_modules", "key.pem", ".ssh", "home"}
 	roots := []string{f.project, f.home, f.root, "/etc", "/"}

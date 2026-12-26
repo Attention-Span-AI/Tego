@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
+	"github.com/attention-span-ai/tego/pkg/spec/backend"
+	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 // This file is held reads' floor in the decision core (ADR 0069 D3): what a read open the open deputy completes is
@@ -214,6 +216,72 @@ func (x *HeldReadIndex) nameRefusal(path string, dir bool, reopen int) (rule str
 		}
 	}
 	return "", false
+}
+
+// HeldMoveRefused reports whether a rename or a hard link of src to dst, the canonical ends (dir: a directory moves),
+// gives a file the table's held reads refuse a name they do not, under which the next run of the same rules could read
+// it (supervisor R15d at tier landlock). A file is asked at both names (x.Refusal), and so is a directory that lies in
+// a refused one. A directory with refused files beneath it is refused when one of them is an entry's own, which names
+// it where it is, or when they are the built-in .env names' and the move takes them out of those names' reach (ADR 0043
+// D5); a place that is refused whole takes anything. Files beneath a directory are the entries of the table, never a
+// scan: one made since the run started is not seen there. rules is Refusal's, and why the reason of the operation.
+func (ix *FSIndex) HeldMoveRefused(x *HeldReadIndex, rules *AdvisoryList, src, dst string, dir bool, why record.Reason) (rule string, reason record.Reason, refused bool) {
+	if ix == nil || ix.heldRows == nil || x == nil || src == "" || src == dst {
+		return "", "", false
+	}
+	rule, refused = x.Refusal(rules, src, dir)
+	if !refused && dir {
+		rule, why, refused = ix.heldBeneath(src, dst, why)
+	}
+	if !refused {
+		return "", "", false
+	}
+	if _, covered := x.Refusal(rules, dst, dir); covered {
+		return "", "", false
+	}
+	return rule, why, true
+}
+
+// heldBeneath is HeldMoveRefused's question of the entries beneath the directory src.
+func (ix *FSIndex) heldBeneath(src, dst string, why record.Reason) (rule string, reason record.Reason, refused bool) {
+	if ix.move.scan {
+		r, ok := ix.rt.DenyReadMoveTarget(src, true) // a spelling no index holds: any entry there refuses
+		return r.RuleName(), why, ok
+	}
+	if i := ix.heldRows.below(src); i >= 0 {
+		return ix.rt.FS[i].RuleName(), why, true
+	}
+	if ix.move.below(src) < 0 {
+		return "", "", false
+	}
+	m, refused := ix.heldNames.MoveRefused(src, dst)
+	if !refused {
+		return "", "", false
+	}
+	r := nameMoveRefusal(ix.heldNames, m)
+	return r.Rule, r.Reason, true
+}
+
+// heldByName reports whether the built-in .env names cover the file the entry r names, so they find it again wherever
+// its directory moves within their scopes.
+func (ix *FSIndex) heldByName(r *agent.FSRule) bool {
+	if !r.BuiltIn && !r.Regular {
+		return false
+	}
+	_, declared := ix.heldNames.Match(r.Path, false)
+	_, landed := ix.heldNames.Match(r.Canonical(), false)
+	return declared || landed
+}
+
+// heldMoveRefusal is HeldMoveRefused as Evaluate's answer for the rename or link a of src to dst at tier, on the
+// indexes held gives.
+func heldMoveRefusal(rt *agent.RuleTable, a agent.Action, src, dst string, tier backend.Tier, held func() (*FSIndex, *HeldReadIndex)) (agent.EvalResult, bool) {
+	if tier != backend.TierLandlock || !rt.ReadsHeldAt(tier) {
+		return agent.EvalResult{}, false
+	}
+	ix, x := held()
+	rule, why, refused := ix.HeldMoveRefused(x, nil, src, dst, a.Kind == agent.ActionFSRename && a.Dir, agent.FSReason(a.Kind))
+	return agent.EvalResult{Verdict: agent.VerdictRefused, Rule: rule, Reason: why}, refused
 }
 
 // lastSlash is the length of path[:end]'s parent: the position of the last "/" before end, 1 for a parent of "/"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Build a release-shaped integration fixture. Invoke through the resource wrapper;
 # these normal binaries are only executed inside the guest, never on the host.
 # scripts/windows-release-fixture.sh (the Windows install workflow) builds on it.
@@ -23,7 +23,7 @@ flags="-s -w -X github.com/attention-span-ai/tego/internal/buildinfo.version=$ve
 ver=${version#v}
 go build -p 2 -buildvcs=false -buildmode=exe -trimpath -ldflags "$flags" -o "$out/tego-control_${ver}_linux_amd64" ./cmd/tego-control
 pin=$(sha256sum "$out/tego-control_${ver}_linux_amd64" | cut -d' ' -f1)
-go build -p 2 -buildvcs=false -buildmode=exe -trimpath -tags tegobpf -ldflags "$flags -X github.com/attention-span-ai/tego/internal/handoff.controlSHA256=$pin" -o "$out/tego_${ver}_linux_amd64" ./cmd/tego
+go build -p 2 -buildvcs=false -buildmode=exe -trimpath -ldflags "$flags -X github.com/attention-span-ai/tego/internal/handoff.controlSHA256=$pin" -o "$out/tego_${ver}_linux_amd64" ./cmd/tego
 cp scripts/install.sh examples/systemd/tego-agent@.service "$out/"
 printf '{"fixture":true,"public_source_commit":"%s","version":"%s","signature_verified":false}\n' "$public_commit" "$version" > "$out/fixture.json"
 cd "$out"

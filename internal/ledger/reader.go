@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
@@ -45,6 +45,8 @@ type Reader struct {
 	binder *Binder
 	// verifier is the Verifier VerifyAlong attached, which the next pass of Lines takes and feeds.
 	verifier *Verifier
+	// early is the EarlyPass ReadEarly attached, which the next pass of Lines reads through.
+	early *EarlyPass
 }
 
 // SkipNewerVersions makes Iter and Entries pass over a line whose record version is newer than this binary
@@ -252,10 +254,11 @@ func scanLinesSized(f io.ReaderAt, size int) iter.Seq2[rawLine, error] {
 }
 
 func (r *Reader) scan() iter.Seq2[rawLine, error] {
+	src := r.passSource()
 	if r.scanSize > 0 {
-		return scanLinesSized(r.src, r.scanSize)
+		return scanLinesSized(src, r.scanSize)
 	}
-	return scanLines(r.src)
+	return scanLines(src)
 }
 
 // refresh makes the Reader see the segments a split run's Writer created since it last looked (Stream.Refresh); a
@@ -284,8 +287,26 @@ func readLine(br *bufio.Reader) ([]byte, error) { return chaincheck.ReadLine(br)
 // same place already failed all four. Each call rescans from byte 0; there is no follow mode.
 func (r *Reader) Lines() iter.Seq2[[]byte, error] {
 	return func(yield func([]byte, error) bool) {
+		for l, err := range r.passLines() {
+			if !yield(l.data, err) {
+				return
+			}
+		}
+	}
+}
+
+// passLine is one line of a pass: its stored bytes, and its event when the check riding the pass (Bind, VerifyAlong)
+// decoded it; nil otherwise, and the view decodes the line itself.
+type passLine struct {
+	data  []byte
+	event *record.Event
+}
+
+// passLines is Lines, with what the checks riding the pass decoded.
+func (r *Reader) passLines() iter.Seq2[passLine, error] {
+	return func(yield func(passLine, error) bool) {
 		if err := r.refreshWhole(); err != nil {
-			yield(nil, err)
+			yield(passLine{}, err)
 			return
 		}
 		bind := r.takeBinder()    // nil unless Bind asked for this pass
@@ -293,11 +314,11 @@ func (r *Reader) Lines() iter.Seq2[[]byte, error] {
 		var prev []byte           // the last complete line, decoded only when a torn tail follows it
 		offset, n := int64(0), 0
 		for l, err := range r.scan() {
-			along.feed(l, err)
+			linked, ok := along.feed(l, err)
 			if err != nil {
 				bind.fail(err)
 				along.finished()
-				yield(nil, err)
+				yield(passLine{}, err)
 				return
 			}
 			n++
@@ -306,7 +327,7 @@ func (r *Reader) Lines() iter.Seq2[[]byte, error] {
 					bind.tornTail(l.data)
 					along.finished() // a torn tail is the last thing the scan holds
 					if afterRunEnd(prev) {
-						yield(nil, fmt.Errorf("%w %d: %d bytes at byte offset %d after run_end are not a record",
+						yield(passLine{}, fmt.Errorf("%w %d: %d bytes at byte offset %d after run_end are not a record",
 							ErrCorruptLedger, n, len(l.data), offset))
 						return
 					}
@@ -314,8 +335,7 @@ func (r *Reader) Lines() iter.Seq2[[]byte, error] {
 					return // torn tail: not a line
 				}
 			}
-			bind.line(l)
-			if !yield(l.data, nil) {
+			if !yield(passLine{data: l.data, event: bind.line(l, linked, ok)}, nil) {
 				return
 			}
 			prev = l.data
@@ -428,28 +448,73 @@ func (r *Reader) Iter() iter.Seq2[*record.Event, error] {
 // hashed (events --json, I8).
 func (r *Reader) Entries() iter.Seq2[Entry, error] {
 	return func(yield func(Entry, error) bool) {
-		n := 0 // lines read, so the line in hand is n, counted from 1 as an editor and `events --json` count them
-		skipped := 0
-		defer func() { r.newer = max(r.newer, skipped) }()
-		offset := int64(0)
-		for line, err := range r.Lines() {
+		for lk, err := range r.looks(nil) {
 			if err != nil {
 				yield(Entry{}, err)
 				return
 			}
+			if !yield(Entry{Line: lk.Line, Event: lk.Event}, nil) {
+				return
+			}
+		}
+	}
+}
+
+// Look is one line of Skims: its decoded Event, or, for a line the fold has no use for in full, the Skim of its
+// common fields.
+type Look struct {
+	// Event is the line decoded; nil for a skimmed line.
+	Event *record.Event
+	// Skim is set when Event is nil.
+	Skim record.Skim
+	// Line is the stored bytes of the line, valid until the next one is read.
+	Line []byte
+}
+
+// Skims is Iter for a fold that reads the payload of some kinds only: a line whose kind decode reports false is
+// yielded as its Skim when record.SkimLine accepts it, and every other line is decoded as Iter decodes it, so a line
+// that does not decode, a newer version's line and a torn tail end or pass as they do for Iter. The pass counts
+// newer-version lines the same way (SkippedNewer).
+func (r *Reader) Skims(decode func(record.Kind) bool) iter.Seq2[Look, error] { return r.looks(decode) }
+
+// looks is Entries and Skims: decode nil decodes every line.
+func (r *Reader) looks(decode func(record.Kind) bool) iter.Seq2[Look, error] {
+	return func(yield func(Look, error) bool) {
+		n := 0 // lines read, so the line in hand is n, counted from 1 as an editor and `events --json` count them
+		skipped := 0
+		defer func() { r.newer = max(r.newer, skipped) }()
+		offset := int64(0)
+		for l, err := range r.passLines() {
+			if err != nil {
+				yield(Look{}, err)
+				return
+			}
+			line := l.data
 			n++
-			e, err := record.Decode(line)
+			if decode != nil {
+				if sk, ok := record.SkimLine(line, decode); ok {
+					offset += int64(len(line)) + 1
+					if !yield(Look{Skim: sk, Line: line}, nil) {
+						return
+					}
+					continue
+				}
+			}
+			e := l.event
+			if e == nil {
+				e, err = record.Decode(line)
+			}
 			if err != nil && r.skipNewer && errors.Is(err, record.ErrNewerVersion) {
 				skipped++
 				offset += int64(len(line)) + 1
 				continue
 			}
 			if err != nil {
-				yield(Entry{}, corruptLine(n, offset, err))
+				yield(Look{}, corruptLine(n, offset, err))
 				return
 			}
 			offset += int64(len(line)) + 1
-			if !yield(Entry{Line: line, Event: e}, nil) {
+			if !yield(Look{Event: e, Line: line}, nil) {
 				return
 			}
 		}

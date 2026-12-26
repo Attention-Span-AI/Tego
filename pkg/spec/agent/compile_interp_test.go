@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -18,6 +18,7 @@ import (
 // its symlinked spelling, or a directory entry above it), as tiers 1 and 2 match an exec by inode; a same-named
 // binary elsewhere is no cover, and a bare-name entry's basename covers it only where no run lands below tier 3.
 func TestInterpreterCoveredBySameFile(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	real, other := filepath.Join(f.root, "real"), filepath.Join(f.root, "other")
 	for _, d := range []string{real, other} {
@@ -126,7 +127,7 @@ func TestInterpreterCheckCostIsLinear(t *testing.T) {
 	}
 	// The least CPU time of three compiles of each size (processCPU), the sizes interleaved, so a change in the
 	// machine's load lands on both.
-	small, large := bestInterleaved(3, contract(100), contract(800))
+	small, large := bestInterleaved(t, 3, contract(100), contract(800))
 	t.Logf("compile: %v of CPU at 100 scripts, %v at 800", small, large)
 	if large > 20*small+100*time.Millisecond {
 		t.Errorf("compile costs %v at 800 scripts against %v at 100: it grows faster than the scripts", large, small)

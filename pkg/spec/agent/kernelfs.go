@@ -1,8 +1,12 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
-import "golang.org/x/sys/unix"
+import (
+	"slices"
+
+	"golang.org/x/sys/unix"
+)
 
 // KernelFS is a kernel filesystem whose files are interfaces to the kernel or to other processes, not stored data:
 // its statfs magic, the type /proc/self/mountinfo gives its mounts ("" for one the kernel never mounts by name), and
@@ -109,4 +113,23 @@ func kernelOrMemoryType(t string) bool {
 		}
 	}
 	return false
+}
+
+// kernelInterfaceType reports whether a mount-table type is a kernel interface file system of KernelFilesystems (an
+// entry with a type), and not a memory one (memoryFilesystemTypes, which hold real pages): ADR 0174 D16's extension.
+func kernelInterfaceType(t string) bool {
+	if t == "" || slices.Contains(memoryFilesystemTypes, t) {
+		return false
+	}
+	return slices.ContainsFunc(KernelFilesystems, func(k KernelFS) bool { return k.Type == t })
+}
+
+// kernelSkippedList is mountTable.kernelSkipped as "<point> (<type>)", sorted.
+func (t *mountTable) kernelSkippedList() []string {
+	var out []string
+	for p, ty := range t.kernelSkipped {
+		out = append(out, p+" ("+ty+")")
+	}
+	slices.Sort(out)
+	return out
 }

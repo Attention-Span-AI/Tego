@@ -1,7 +1,7 @@
 load:
 warning: $REPO/pkg/spec/agent/testdata/good/warnings-only.yaml:10:24: fs.write entry "/work/out/" repeats entry 1 [redundant-rule]
   fix: remove the duplicate
-warning: $REPO/pkg/spec/agent/testdata/good/warnings-only.yaml:11:14: deny_read: [] disables the built-in list (~/.ssh, ~/.aws, ~/.netrc, ~/.gnupg, npm/git/gh/docker/kube/gcloud credentials, browser profiles, .env files) [deny-read-disabled]
+warning: $REPO/pkg/spec/agent/testdata/good/warnings-only.yaml:11:14: deny_read: [] disables the built-in list (~/.ssh, ~/.aws, ~/.netrc, ~/.gnupg, npm/git/gh/docker/kube/gcloud credentials, browser profiles, .env files, and the places a secret manager decrypts to when they exist: /run/secrets, /run/agenix, /run/keys, /var/lib/sops-nix, their .d folders and the per-user ones under /run/user/<uid>) [deny-read-disabled]
   fix: remove deny_read: to keep the built-in list
 warning: $REPO/pkg/spec/agent/testdata/good/warnings-only.yaml:13:11: net.allow "api.anthropic.com:443" cannot grant direct access to the anthropic model when capture uses the forwarder [model-direct-bypass]
   fix: remove it from net.allow; the forwarder reaches the model host on the run's behalf
@@ -15,6 +15,8 @@ error: $REPO/pkg/spec/agent/testdata/good/warnings-only.yaml:10:11: fs.write "/w
   fix: mkdir -p /work
 error: $REPO/pkg/spec/agent/testdata/good/warnings-only.yaml:10:24: fs.write "/work/out/": parent /work does not exist (run creates only the entry itself) [path-missing]
   fix: mkdir -p /work
+warning: $REPO/pkg/spec/agent/testdata/good/warnings-only.yaml:20:3: this contract sets neither limits.pids nor limits.memory: a process tree that keeps multiplying, or a program that eats the machine's memory, is bounded only by the machine [limits-unbounded]
+  fix: add a limits: block with pids and memory (`tego setup` writes pids: 4096 and three quarters of the machine's memory), or set a ceiling in the machine config
 warning: $REPO/pkg/spec/agent/testdata/good/warnings-only.yaml:21:16: limits.stall_after counts only what the run records, and at tier landlock under record: summary a read is not recorded: an agent that does nothing but read for 2h is ended as stalled [stall-reads-unseen]
   fix: set record: full, under which every read is a line, or pin a root tier (cgroup or bpflsm) with a stall_after of at least 10s, whose recorder counts reads in aggregates it flushes every 5s; or raise stall_after past the longest stretch of reading
 error: invalid contract: $REPO/pkg/spec/agent/testdata/good/warnings-only.yaml:10:11: fs.write "/work/out": parent /work does not exist (run creates only the entry itself) [path-missing]

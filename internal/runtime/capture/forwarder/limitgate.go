@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package forwarder
 
@@ -42,7 +42,7 @@ type LimitGate func() (rule string, reason record.Reason, closed bool)
 // and finishes and is recorded as any other. So is one the pipeline had not yet counted when the budget was crossed, and a
 // request whose limit is not one this gate sees (a run with capture off, or a model host reached directly where the
 // contract allows it, goes through no forwarder).
-func (l *Listener) refuseAtLimit(w http.ResponseWriter, r *http.Request, pid int) bool {
+func (l *Listener) refuseAtLimit(w http.ResponseWriter, r *http.Request, pid int, askID string) bool {
 	gate := l.opts.LimitGate
 	if gate == nil {
 		return false
@@ -62,6 +62,9 @@ func (l *Listener) refuseAtLimit(w http.ResponseWriter, r *http.Request, pid int
 	ev.Verdict, ev.Reason = record.VerdictRefused, reason
 	_ = ev.SetPayload(record.NetPayload{Op: "http_request", Proto: "http", Dst: authority, Host: l.model.Host,
 		HTTPAuthority: authority, Method: r.Method, Path: clampPath(r.URL.EscapedPath())})
+	if askID != "" {
+		_ = ev.SetAskID(askID) // a request approved and then stopped here: the refusal is that ask's outcome (record revision 43)
+	}
 	l.emit(ev)
 	w.Header().Set("X-Should-Retry", "false")
 	http.Error(w, "Tego refused this request: the run reached its limit ("+rule+") and is being ended; nothing more is sent to the model", http.StatusForbidden)

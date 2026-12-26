@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -442,6 +442,39 @@ func TestHarnessHookAdmission(t *testing.T) {
 		}
 		if _, err := os.Lstat(filepath.Join(r.runtimeDir, hookStateName)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s: a dropped provision made hook-state", c.name)
+		}
+	}
+}
+
+// TestADroppedProvisionSaysWhichRoutesGoWithIt: a harness that takes its model route from a file of the provision (Pi)
+// loses the route when its hook is not admitted and the provision is dropped. The warning names the providers, so the
+// person is told why the agent cannot reach its model; a provision with no routes keeps the sentence it had.
+func TestADroppedProvisionSaysWhichRoutesGoWithIt(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		routes []string
+		want   string
+	}{
+		{nil, "; the agent learns of refusals through TEGO_REASON only"},
+		{[]string{"anthropic", "openai"}, "; the agent learns of refusals through TEGO_REASON only, and its anthropic and openai model calls " +
+			"have no route to the run's forwarder: an enforcing run refuses them, never passes them around it"},
+	} {
+		rt := compileTable(t, harnessContract(harness.Pi, &agent.ExecSection{Deny: []string{filepath.Base(exe)}}))
+		var warned []string
+		r := harnessRunner(t, rt, []string{"/bin/sh"}, &fakeProvisioner{fn: func(run harness.Run) harness.Provision {
+			p := claudeLike(run)
+			p.Routes = c.routes
+			return p
+		}})
+		r.deps.Warn = func(_, what string) { warned = append(warned, what) }
+		if err := r.provisionHarness(); err != nil {
+			t.Fatal(err)
+		}
+		if len(warned) != 1 || !strings.HasSuffix(warned[0], c.want) {
+			t.Errorf("routes %q: warnings %q, want one ending %q", c.routes, warned, c.want)
 		}
 	}
 }

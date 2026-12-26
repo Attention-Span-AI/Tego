@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package cireceipt checks retained CI evidence against independently supplied
 // expectations and release checksums (ADR 0143). It freezes bounded regular files

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -55,7 +55,8 @@ const codeOldLauncher = "launcher-too-old"
 // (refuseCrossRun, [governed]). It is refused for a run that has ended, for a read block on a run whose supervisor
 // does not see reads (a write block refuses changes only), and, with a time limit, for a launcher older than time
 // limits ([launcher-too-old]), all with exit 1. On a tego watch run the block is written and recorded but refuses
-// nothing: "recorded, not enforced" (exit 0). A relative path is read against the working directory. --list prints
+// nothing: the first line says "marked", not "blocked", and the next "recorded, not enforced" (exit 0). A relative
+// path is read against the working directory. --list prints
 // the run's blocks now, also for an ended run, each with its state (internal/check/livestatus).
 //
 // --for <duration> or --until <time> gives the block a time limit (ADR 0125 decision 4, internal/check/livetime): it
@@ -275,7 +276,7 @@ func (b liveBlock) check(dir string, target liveblock.Target, stderr io.Writer) 
 // update writes the change under the overlay's lock. It returns what happened (a word) and the block the overlay holds
 // after it; Kind "" when it holds none.
 func (b liveBlock) update(ctx context.Context, dir string) (word string, after liveblock.Entry, err error) {
-	by := liveblock.By("cli")
+	by := liveblock.By(blockVia())
 	_, err = liveblock.Update(ctx, dir, b.run, func(o *liveblock.Overlay) (bool, error) {
 		var ok bool
 		var err error
@@ -292,11 +293,18 @@ func (b liveBlock) update(ctx context.Context, dir string) (word string, after l
 	return word, after, err
 }
 
+// markedWords replace a block's words on a watched run's first line: nothing is refused there.
+var markedWords = map[string]string{liveblock.WordBlocked: "marked", liveblock.WordAlreadyBlocked: "already marked"}
+
 // say tells what the change did and what it does to this run. The first line keeps its form, "<run>: <word> <rule>",
 // for scripts.
 func (b liveBlock) say(stdout io.Writer, word string, facts livestatus.Facts, after liveblock.Entry, link liveblock.RealOutcome) {
 	run, kind, value := b.run, b.kind, b.value
-	fmt.Fprintf(stdout, "%s: %s %s\n", run, word, liveblock.Rule(kind, value))
+	first := word
+	if w, ok := markedWords[word]; ok && facts.Observe {
+		first = w
+	}
+	fmt.Fprintf(stdout, "%s: %s %s\n", run, first, liveblock.Rule(kind, value))
 	if !b.until.IsZero() {
 		fmt.Fprintln(stdout, limitWords(b.add, word, b.until, after))
 	}
@@ -464,8 +472,8 @@ func execWords(run, value string, r liveblock.ExecReach) string {
 	case r.Missing && filepath.IsAbs(value):
 		return fmt.Sprintf("Note: %s is not a file here now; the block still refuses it if it appears.", v)
 	case r.Missing:
-		return fmt.Sprintf("Note: no program named %s is on this PATH; the block still refuses any program by that name the "+
-			"run starts, from any folder.", v)
+		return fmt.Sprintf("Note: no program named %s is on this terminal's PATH (the run's own PATH is not recorded, so it may find one); "+
+			"the block still refuses any program by that name the run starts, from any folder.", v)
 	case r.Names > 1:
 		what := v + " is"
 		if r.File != value {
@@ -505,7 +513,7 @@ func realWords(run string, kind liveblock.Kind, value string, link liveblock.Rea
 		return fmt.Sprintf("%s leads to %s through a link, but %s was started by an older tego that does not follow it, "+
 			"so the block refuses %s as written only", v, u, run, v) + hint
 	case link.Unknown:
-		return fmt.Sprintf("Whether %s leads elsewhere through a link could not be worked out in time, so the block refuses "+
+		return fmt.Sprintf("Whether %s leads elsewhere through a link could not be worked out, its links needing more steps than a block follows, so the block refuses "+
 			"it as written only; if it does, block the path it leads to too.", v)
 	}
 	return ""

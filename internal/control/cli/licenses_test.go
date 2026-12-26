@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -12,7 +12,7 @@ import (
 )
 
 // TestControlLicensesPrintsWhatTheBinaryCarries (docs/GAPS.md B12): `tego-control licenses` prints every licence file
-// of the tree whole under its name, the Apache-2.0 text and every module of THIRD_PARTY_NOTICES.txt among them, as
+// of the tree whole under its name, the AGPL-3.0 text and every module of THIRD_PARTY_NOTICES.txt among them, as
 // the user and with exit 0; an argument or an unknown flag is a usage error. It was an unknown command, and an
 // installed tego-control carried no notice at all.
 func TestControlLicensesPrintsWhatTheBinaryCarries(t *testing.T) {
@@ -52,8 +52,8 @@ func TestControlLicensesPrintsWhatTheBinaryCarries(t *testing.T) {
 	if modules < 2 {
 		t.Fatalf("THIRD_PARTY_NOTICES.txt names %d modules; the test read the wrong file", modules)
 	}
-	if !strings.Contains(out, "Apache License") || !strings.Contains(out, "Version 2.0, January 2004") {
-		t.Fatalf("tego-control licenses prints no Apache-2.0 text:\n%.300s", out)
+	if !strings.Contains(out, "GNU AFFERO GENERAL PUBLIC LICENSE") || !strings.Contains(out, "Version 3, 19 November 2007") {
+		t.Fatalf("tego-control licenses prints no AGPL-3.0 text:\n%.300s", out)
 	}
 	for _, argv := range [][]string{{"licenses", "extra"}, {"licenses", "--json"}} {
 		if code, out, errs := run(t, user, argv...); code != identity.ExitUsage || out != "" || errs == "" {

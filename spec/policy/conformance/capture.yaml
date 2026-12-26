@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # capture: the capture forwarder's loopback listener (ADR 0017 space (3), the cell exec.yaml deferred). A contract
 # with a models: entry and capture: forwarder runs the forwarder, which binds a loopback listener when the run starts
 # and hands the agent its base URL (ANTHROPIC_BASE_URL). The runtime grants a connect to that listener on its own

@@ -2,9 +2,7 @@
 
 ## 1. Binary
 - Semver `0.y.z` until 1.0. The first release is `v0.1.0`. `tego` and `tego-control` are built for linux on
-  amd64 and arm64 with `-tags tegobpf` (`.goreleaser.yaml`), so `tego` carries the BPF objects and the root tiers (cgroup
-  and bpflsm) are in the binary. They still need root and a kernel that offers them, which no build changes (`tego
-  doctor` says what a machine gives). PATCH = fixes; MINOR = features or a new supported record/contract version; a MAJOR
+  amd64 and arm64 (`.goreleaser.yaml`), with no build tag: the root tiers (cgroup and bpflsm) are not in this edition. PATCH = fixes; MINOR = features or a new supported record/contract version; a MAJOR
   bump is required to drop a ledger reader or a contract reader.
 - `tego version` prints `tego`, `commit`, `date`, `go`, `contract_schema`, `record_v`, `record_readers`, `bpf_hash`,
   `parsers`, `control_sha256`, `guide`, one `key=value` per line and `--json`. `guide` is the name of the guide
@@ -15,10 +13,10 @@
   is the pin.
 - Version source, the same for both binaries (`internal/buildinfo`): goreleaser's ldflags on tags
   (`-X github.com/attention-span-ai/tego/internal/buildinfo.version=...`, `commit`, `date`); otherwise `debug.ReadBuildInfo()` (`Main.Version` from the VCS tag,
-  `+dirty` when modified; `dev` when none). `go.mod` declares `go 1.27` and `toolchain go1.27.4` (ADR 0029 step 1);
-  CI, the fuzzers and the release build with exactly Go 1.27.4 (`GO_VERSION` in each workflow), the same patch
+  `+dirty` when modified; `dev` when none). `go.mod` declares `go 1.27` and `toolchain go1.27.5` (ADR 0029 step 1);
+  CI, the fuzzers and the release build with exactly Go 1.27.5 (`GO_VERSION` in each workflow), the same patch
   release, so no job downloads another toolchain, pinned so that two builds of one commit are byte-identical (§5).
-  A packager's older Go with the default `GOTOOLCHAIN=auto` downloads go1.27.4, and fails offline; with
+  A packager's older Go with the default `GOTOOLCHAIN=auto` downloads go1.27.5, and fails offline; with
   `GOTOOLCHAIN=local` it refuses the module. 1.26 was never tested: under 1.26.8 the tree built and vetted, but
   `compress/flate` wrote other bytes and httpstream's `TestGoldenEncodings` (gzip, deflate) failed, and the
   goroutine leak gate (internal/testutil) has no profile to read there and now fails rather than pass.
@@ -39,7 +37,7 @@ contract alone does not link the core, and external modules cannot import `inter
   rewrite command: rewriting would change every `id` and break the `chain.log` anchor.
 - A narrowing of what an optional field says, where every value written under the new meaning is still true under the old,
   takes a new record revision (the next free number) and not a new `v` (2026-11-27, revision 42: `exec.decision_lost` names the
-  attempt's losses where 41 named the run's). A build keeps reading the older revision with its older meaning and says so
+  attempt's losses where 41 named the run's; 2026-12-10, revision 43 adds optional fields only: `ask_id` on an action line, `ask.covers_create`, `run_start.resolvers`, `run_start.exec_path`, `run_start.exec_bound`, `run_start.exec_bound_elsewhere`, `run_start.core_tools_protected_hardlinks`, `run_start.root_only_places[].owner_uid`, `net.bound` and `fs.absent`). A build keeps reading the older revision with its older meaning and says so
   where it words the figure; an older build that holds a table of revisions refuses the new one as unsupported.
 - CI runs every view in `internal/check` against every readable `spec/record/v<N>/fixtures/`.
 - `run_start` records `tego_version`, `commit`, `contract_hash`, `bpf_hash`, `tier`, `kernel`, `parsers`; a live run
@@ -64,22 +62,17 @@ No historical line is rewritten.
   only added; a removed or re-meant field is `version: 1`, `compile` warns on the old field for one MINOR release, and
   `compile --upgrade` rewrites the file and prints the diff.
 
-## 4. BPF objects
-- Pinned under `/sys/fs/bpf/tego/<bpf_hash>/`, not `<version>`: two binaries with the same object share one attached
-  copy, and a binary with a different map layout can never attach to old maps.
-- The bpf2go output, objects included, is committed; CI's `bpf-gen` job regenerates it with the pinned clang (LLVM
-  20.1.8, `bpf/README.md`) and fails on any difference, so one commit always yields one `bpf_hash` and a release
-  build needs no clang.
-
 ## 5. Releases
 - Two Linux binaries per target (*added 2026-10-24*, ADR 0100 (1a)): `tego` and `tego-control`, raw, side by side. The
   tego build's pre hook (`scripts/control-pin.sh`) builds tego-control with the tego-control build's own flags and
   links its SHA-256 into tego (`internal/handoff.controlSHA256`); release.yml fails the draft unless each tego pins
   the tego-control it ships (`scripts/check-control-pin.sh --static`), its `reproduce` job rebuilds and compares
   both binaries, and CI's `reproducible` job runs the same check. `make build` writes the pair the same way.
-- `.goreleaser.yaml`: `CGO_ENABLED=0`, `-trimpath`, `-tags tegobpf`, `-buildmode=exe` (static and not PIE, a
-  release choice for portability: since ADR 0021 (4) tier 2 runs a dynamically linked or PIE build too, and the guest
-  run of a PIE build is that ADR's open condition), `tego` and `tego-control` for `linux` only, `amd64` and
+- No shipped binary is a test build: release.yml fails the draft when `go version -m` shows the `tegotesthooks` tag
+  in a binary goreleaser built (`scripts/check-release-tags.sh`), and CI's `reproducible` job runs the same check on
+  a full snapshot. A command-line `-tags` replaces one in `GOFLAGS`, and tego-control and the Windows build pass none.
+- `.goreleaser.yaml`: `CGO_ENABLED=0`, `-trimpath`, `-buildmode=exe` (static and not PIE, a
+  release choice for portability), `tego` and `tego-control` for `linux` only, `amd64` and
   `arm64`, sha256 checksums, raw binaries, one SPDX SBOM per binary. `make release` stays the snapshot build (no SBOM, nothing
   signed or published); `.github/workflows/release.yml` runs on `v*` tags only.
 - Every release also includes `tego_<version>_licenses.tar.gz`, covered by those checksums and the release
@@ -122,7 +115,7 @@ No historical line is rewritten.
   stage. This avoids a second compiler invocation with potentially different VCS metadata. Local image builds
   still compile from source by default. The binary reproducibility checks above are unchanged; the complete image
   is **not claimed reproducible**, since Debian package repositories and image layer metadata can change.
-  OCI labels and index annotations record source, revision, version, Apache-2.0 and description. The image's index
+  OCI labels and index annotations record source, revision, version, the licence (AGPL-3.0-only) and description. The image's index
   digest is signed keylessly by `release.yml@refs/tags/<tag>` with issuer `https://token.actions.githubusercontent.com`,
   and has build provenance in GitHub and GHCR. The digest is in the signing job summary and the release notes; use it
   to pin pulls. A dedicated `sign` job alone holds `id-token: write` and `attestations: write`. It downloads all
@@ -146,7 +139,17 @@ No historical line is rewritten.
 - `install.sh` is a release asset, and is in the checksums file (`checksum.extra_files` in
   `.goreleaser.yaml`), so the signature and the attestations cover it. That helps someone who downloads, verifies and
   only then runs it (docs/INSTALL.md). It does nothing for a script piped into `sh`, which runs before anything can
-  check it (docs/GAPS.md B11); `reproduce` does not compare it, since it is the tag's own file and no build makes it.
+  check it (docs/GAPS.md B11). The published copy is the tag's own file with one line stamped (below); `reproduce`
+  compares the binaries and not it.
+- A published installer belongs to its release (*added 2026-12-25*, ADR 0204). In the repository `install.sh`,
+  `install.ps1` and the Lima template have an empty own release; goreleaser's before hook
+  (`scripts/stamp-installers.sh`) writes the tag into the copies it publishes, checksums and signs, and nothing else
+  differs (`scripts/release_test.sh`). With no `TEGO_VERSION` a published copy installs the newer of its own release
+  and the latest one, and its own when the latest cannot be learned. So the install line of a release candidate is one
+  line with nothing in front of `sh`:
+  `curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/download/<tag>/install.sh | sh`
+  (on Windows, `irm https://github.com/Attention-Span-AI/Tego/releases/download/<tag>/install.ps1 | iex`). Candidates
+  published before this need `TEGO_VERSION` in front, as their pages say.
 - `scripts/install.sh` downloads one tag (`TEGO_VERSION=v0.y.z` to pin), checks who published it when it can
   (`TEGO_VERIFY`: cosign against the signature bundle, or `gh attestation verify` against the provenance; with
   neither on the machine it says that the checksum alone proves integrity, not authenticity), verifies the
@@ -169,20 +172,22 @@ No historical line is rewritten.
   installed binaries carry the same files themselves and print them with `licenses` (amended 2026-11-02, above).
 - Dependencies: `.github/dependabot.yml` proposes Go module and GitHub Actions updates weekly; every action is
   pinned by commit SHA, and CI runs `govulncheck` on every push.
-- A release requires kill tests 1–6 green on the `test/vm` matrix, kill test 7 (docs/FEATURES.md) run by hand on one
+- A release requires kill tests 1, 2 and 5 to 6 green at tier landlock, kill test 7 (docs/FEATURES.md) run by hand on one
   kernel, and the packet capture of kill test 8 (docs/OPERATIONS.md) run by hand once before beta. "No kill test regressed across two releases" means two consecutive `v0.y` tags.
 - `docs/CHANGELOG.md`, one section per tag: Added / Changed / Removed / Record `v` / Contract schema / Kernel minimums.
+- A release's own words (*added 2026-12-25*): the text of its page on GitHub and of its tag is `docs/releases/vX.Y.Z.md` where there is
+  one, else its changelog section. A release with a long section gets such a page: what a person reads in a few minutes, with links to the
+  section, ending in the same three lines. GitHub takes 125,000 bytes there; `release.sh` refuses more before it tags.
 - Built-in presets (*added 2026-10-25*, ADR 0068 D3): every preset revision a tag carries is released and frozen
   from that tag on, so `pkg/spec/presets`' `released` table must list each with the sha256 of its bytes before the
   tag is cut. `make preset-freeze VERSION=vX.Y.Z` fails while one is missing and prints the line to add;
   `scripts/release.sh tag` runs it before the gate, and `release.yml` runs it again before it builds, for a tag
   pushed by hand. From then on `TestReleasedRevisionsAreFrozen` fails if a listed revision's bytes change.
 
-## 6. Licence (ADR 0012)
-Apache-2.0 for everything except `bpf/`, which is dual `GPL-2.0-only OR BSD-2-Clause` with
-`SEC("license") = "Dual BSD/GPL"` in every program (the kernel refuses non-GPL-compatible LSM programs and GPL-only
-helpers at load); the BSD option lets bpf2go embed the objects in the Apache-2.0 binary, as Tetragon and Cilium do.
-SPDX header on every source file, checked in CI; `vmlinux.h` and bpf2go output exempt; DCO sign-off.
+## 6. Licence (ADR 0184, ADR 0012)
+AGPL-3.0-only for everything.
+Releases up to and including v0.2.0-rc.7 were published under Apache-2.0, and copies of them keep that licence (ADR 0184).
+SPDX header on every source file, checked in CI (the old `Apache-2.0` header on a file of ours fails the check); DCO sign-off.
 
 ## 7. Release runbook
 `scripts/release.sh` (scripts/README.md: plain POSIX sh, reviewed like code) automates the mechanical, safe half
@@ -191,15 +196,14 @@ of this; retraction is deliberately not automated (§7.4).
 ### 7.1 What must be green before tagging
 - `scripts/release.sh check`, which is `make lint` (the Makefile's `lint` target lists its steps: format, the four
   vets, spdx, both golangci-lint runs, skiplists, exits, rulecheck), `make vuln`, `make test` and `make integration`
-  — the local half of the gate CI runs. CI alone adds the race detector, `root-suites`, `bpf-gen`, the privileged
-  `bpf-load` job, the arm64 job, the reproducible build and `bench-gate`, so the commit being tagged must also be
+  — the local half of the gate CI runs. CI alone adds the race detector, the arm64 job, the reproducible build and `bench-gate`, so the commit being tagged must also be
   green there.
-- §5's kill tests 1–6 green on the `test/vm` matrix, kill test 7 by hand on one kernel, the packet capture of kill
+- §5's kill tests green, kill test 7 by hand on one kernel, the packet capture of kill
   test 8 by hand once before beta; "no kill test regressed across two releases" means two consecutive `v0.y` tags, so check the previous
   tag's results, not just this run's.
 - `docs/CHANGELOG.md` has a `## vX.Y.Z` (or `## vX.Y.Z - date`) section for the exact version being tagged — not still folded into
   `## Unreleased` — ending in its Record `v` / Contract schema / Kernel minimums lines (§5). `release.sh tag`
-  refuses to run without one; it becomes the annotated tag's message.
+  refuses to run without one. The release notes (§5: `docs/releases/vX.Y.Z.md`, else this section) become the annotated tag's message.
 - For a stable tag, the public README's release badge names it. The badge is fixed text, so it does not move by
   itself; the maintainers' export tests fail once the changelog has a newer `## vX.Y.Z` section than the badge names.
 - Every built-in preset revision listed in `pkg/spec/presets`' `released` with its sha256 (§5, `make preset-freeze
@@ -207,9 +211,11 @@ of this; retraction is deliberately not automated (§7.4).
 - A clean working tree, on `main`, at the commit that passed CI. `release.sh push` refuses another branch, a
   lightweight tag and a tag off main's history, and pushes the tag only once `gh` shows a successful `ci` run for its
   commit (main goes first; rerun `push` when ci is green); `release.yml`'s `gate` job refuses, for a tag pushed by hand, the
-  same and a commit with no successful `ci` run (it does not wait for vm-matrix: read that result before tagging).
+  same and a commit with no successful `ci` run.
   Both refuse first a tag not named `vX.Y.Z` or `vX.Y.Z-pre` (`pre` of letters, digits, `.` and `-`), since git lets a tag
-  name hold shell syntax; the Makefile and the workflow pass the name as data whatever it holds.
+  name hold shell syntax; the Makefile and the workflow pass the name as data whatever it holds. Both also refuse a stable
+  version lower than the newest one: a release becomes the latest one when it is published, whatever its number, and the
+  install line and the image's `latest` would then give everybody the older version.
 
 - The repository the release is built in is the one `scripts/install.sh` names (`repo_owner`/`repo_name`, today
   `Attention-Span-AI/Tego`): `release.yml` runs `scripts/check-installer-repo.sh` first and stops otherwise, since the
@@ -219,11 +225,10 @@ of this; retraction is deliberately not automated (§7.4).
 
 ### 7.2 How the tag is made
 1. `scripts/release.sh tag vX.Y.Z` — checks the above, runs the gate, and creates an **annotated** tag (`git
-   tag -a`, not lightweight: goreleaser and `git describe` both need the tag object's own date and message).
+   tag -a`, not lightweight: goreleaser and `git describe` both need the tag object's own date and message) on the commit
+   the gate ran on; it tags nothing when the checkout changed meanwhile.
 2. `scripts/release.sh push vX.Y.Z` — pushes `main`, then the tag once ci is green for it, to `origin`. The tag push is the trigger: a
-   `v*` tag on `origin` is what `.github/workflows/release.yml` builds and publishes from (§5). The tier-2
-   objects are committed (§4) and `.goreleaser.yaml` builds with `-tags tegobpf`, so the published binary
-   carries them with no clang and no `make gen`.
+   `v*` tag on `origin` is what `.github/workflows/release.yml` builds and publishes from (§5).
 3. `release.yml` takes it from there: a draft release described by the tag's CHANGELOG section (`release.sh notes`),
    `reproduce` rebuilding, comparing and scanning the binaries, then `container` building and pushing the two-platform
    image. The isolated `sign` job verifies the downloaded release assets and pushed index before signing and attesting

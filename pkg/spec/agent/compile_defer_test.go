@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -10,6 +10,7 @@ import (
 // TestDeferMissingPrograms: a program not on the run's PATH is an error unless DeferMissingPrograms is passed, and
 // Offline alone never defers it, so tego run --offline still refuses.
 func TestDeferMissingPrograms(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name    string
 		opts    []CompileOption

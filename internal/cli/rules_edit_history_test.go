@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -24,7 +24,7 @@ func editWith(t *testing.T, line string) {
 
 // TestRulesEditIsInTheChangeHistory: a saved `tego rules edit` is one journal entry, written through the writer
 // the dashboard uses (rulefile.Replace): the same journal that tego rules history and the dashboard read, in the
-// dashboard's own wording for a whole-text edit, direction mixed (so an undo of it asks for the word), via "cli", with
+// dashboard's own wording for a whole-text edit, the direction the compiled comparison gives (a comment changes nothing the run may do: narrows), via "cli", with
 // the old text kept as <file>.bak. The output says so, and says where the history lists it.
 func TestRulesEditIsInTheChangeHistory(t *testing.T) {
 	w := newRegistryWorld(t)
@@ -44,7 +44,7 @@ func TestRulesEditIsInTheChangeHistory(t *testing.T) {
 		t.Fatalf("journal %+v (%v): want one entry", es, err)
 	}
 	e := es[0]
-	if e.Op != rulefile.OpChange || e.Via != "cli" || e.Direction != "mixed" || e.Summary != "free edit of the whole text" ||
+	if e.Op != rulefile.OpChange || e.Via != "cli" || e.Direction != "narrows" || e.Summary != "free edit of the whole text" ||
 		e.OldSHA256 != rulefile.Sum([]byte(good)) || !strings.Contains(out, e.ID) {
 		t.Errorf("entry %+v", e)
 	}

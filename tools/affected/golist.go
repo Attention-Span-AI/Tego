@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -18,11 +18,11 @@ import (
 	"sync"
 )
 
-// tagSets are the builds precommit vets (the first four) and tests (default, integration, tegotesthooks).
-var tagSets = []string{"", "integration", "tegobpf", "integration,tegobpf", "tegotesthooks"}
+// tagSets are the builds precommit vets (the first two) and tests (default, integration, tegotesthooks).
+var tagSets = []string{"", "integration", "tegotesthooks"}
 
 // vetTagSets are the builds precommit vets.
-var vetTagSets = tagSets[:4]
+var vetTagSets = tagSets[:2]
 
 // testTagSets are the builds whose tests precommit runs.
 var testTagSets = []string{"", "integration", "tegotesthooks"}

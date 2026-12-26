@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -86,6 +86,28 @@ func TestOverviewRefusalsListWhatMattersFirst(t *testing.T) {
 	for _, label := range []string{"Files", "Programs", "Network", "All"} {
 		if !strings.Contains(body, `<td class="num" data-label="`+label+`">`) {
 			t.Errorf("the Overview's grid has no %s label", label)
+		}
+	}
+}
+
+// TestEmptyStatesKeepTheHeadingOrder: an empty page's own heading is an h2 under the page's h1, never an h3 with no
+// h2 above it (accessibility review A12).
+func TestEmptyStatesKeepTheHeadingOrder(t *testing.T) {
+	s := newServer(t, t.TempDir())
+	c := login(t, s)
+	first := regexp.MustCompile(`(?s)class="empty[^"]*">.*?<h([1-6])`)
+	for _, path := range []string{"/runs", "/logs", "/approvals", "/compare"} {
+		b := get(t, s, c, path)
+		m := first.FindStringSubmatch(b)
+		if m == nil {
+			t.Errorf("%s: an empty ledger's page has no empty state with a heading", path)
+			continue
+		}
+		if m[1] != "2" {
+			t.Errorf("%s: the empty state's heading is an h%s under the page's h1, want an h2", path, m[1])
+		}
+		if h3 := strings.Index(b, "<h3"); h3 >= 0 && !strings.Contains(b[:h3], "<h2") {
+			t.Errorf("%s: an h3 stands with no h2 before it", path)
 		}
 	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package learn
 
@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/attention-span-ai/tego/internal/check/syslookup"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -140,6 +141,27 @@ func TestRouteProbesAreNotProposed(t *testing.T) {
 	}
 	if strings.Contains(c, `"udp://10.0.0.9:3478"  # seen once;`) {
 		t.Errorf("a UDP destination with no TCP twin carries the note\n%s", c)
+	}
+	load(t, c)
+}
+
+// TestLookupProbesOfEveryLibraryAreNotProposed: Go's probe port (9) and glibc's (0) are left out like musl's, from a run
+// that recorded them and from one whose rules made them (net.lookup-probe), there on a service's port too; a datagram's
+// own line to such a port is something the agent sent, and is proposed.
+func TestLookupProbesOfEveryLibraryAreNotProposed(t *testing.T) {
+	r := newRun(t, ws)
+	r.net("tcp", "104.18.32.47:443")
+	r.net("udp", "104.18.32.47:9")
+	r.net("udp", "104.18.32.47:0")
+	r.netLine(r.t0, "udp", "104.18.32.48:9", syslookup.LookupProbeRule, "", record.VerdictAllow)
+	r.netLine(r.t0, "udp", "104.18.32.47:443", syslookup.LookupProbeRule, "", record.VerdictAllow)
+	r.add(record.KindNet, record.VerdictObserved, record.NetPayload{Proto: "udp", Dst: "10.0.0.255:9", Op: record.NetOpSend})
+	c := r.propose(Options{}).Contract()
+	if got, want := entries(c, "net"), []string{"tcp://104.18.32.47:443", "udp://10.0.0.255:9"}; !slices.Equal(got, want) {
+		t.Errorf("net.allow = %q, want %q\n%s", got, want, c)
+	}
+	if !strings.Contains(c, "observed, not allowed: udp ports 0, 9 and 443 of 2 addresses (seen 4 times): a route probe") {
+		t.Errorf("the probes are not one line\n%s", c)
 	}
 	load(t, c)
 }

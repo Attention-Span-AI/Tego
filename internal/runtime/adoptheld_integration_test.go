@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -332,6 +333,7 @@ func TestHeldFileHolderHelper(t *testing.T) {
 	if how == "" {
 		t.Skip("helper process only")
 	}
+	closeInheritedFiles(t, how)
 	if how == "mapping" {
 		m, err := syscall.Mmap(3, 0, 4096, syscall.PROT_READ, syscall.MAP_SHARED)
 		if err != nil {
@@ -346,4 +348,30 @@ func TestHeldFileHolderHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+// closeInheritedFiles closes the files this process inherited that the test did not hand it: a wrapper that runs the
+// tests (our own heavy passes its slot's lock file down) leaves such a descriptor open in every child, and the count
+// under test counts every file the adopted process holds, so one more file made "2 held across a rule, want 1". What
+// the test hands the helper is fd 3 (the file held, unless how is "nothing") and standard input and output; the
+// runtime's own descriptors (epoll, pipes) name no path and stay.
+func closeInheritedFiles(t *testing.T, how string) {
+	t.Helper()
+	keep := 2
+	if how != "nothing" {
+		keep = 3
+	}
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		fd, err := strconv.Atoi(e.Name())
+		if err != nil || fd <= keep {
+			continue
+		}
+		if target, err := os.Readlink("/proc/self/fd/" + e.Name()); err == nil && strings.HasPrefix(target, "/") {
+			_ = unix.Close(fd) // the descriptor the directory listing itself used reads as a closed link by now
+		}
+	}
 }

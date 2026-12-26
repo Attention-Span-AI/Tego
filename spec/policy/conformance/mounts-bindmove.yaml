@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # mounts-bindmove: ADR 0017 space 5, a detached part of a denied tree beneath a writable parent. A root tier refuses
 # to start: the plane cannot hold detached parts and the listener cannot hold another name of a denied tree. The
 # rename and read cells must never run at those tiers. compile --test answers names and sees no mount.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package hoststate
 
@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/attention-span-ai/tego/internal/platform/nixos"
 )
 
 // TestVerifyHost is ADR 0034 item 2's table as ADR 0042 (3)(b) narrowed it: only root 0700 is trusted. The
@@ -241,6 +243,26 @@ func TestStatLooksRelativeToTheVerifiedDescriptor(t *testing.T) {
 	for _, name := range []string{"", ".", "..", "a/b"} {
 		if _, err := d.Stat(name); !errors.Is(err, ErrHostState) {
 			t.Errorf("Stat(%q) = %v, want ErrHostState", name, err)
+		}
+	}
+}
+
+// TestFixNamesTheNixOSTmpfilesOption: the refusal tells a person to remove a tego tmpfiles.d line; on NixOS that file is
+// generated, and the line is an entry of systemd.tmpfiles.rules.
+func TestFixNamesTheNixOSTmpfilesOption(t *testing.T) {
+	for _, id := range []string{"nixos", "debian"} {
+		f := filepath.Join(t.TempDir(), "os-release")
+		if err := os.WriteFile(f, []byte("ID="+id+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		restore := nixos.UseOSRelease(f)
+		err := (&Dir{path: "/run/tego"}).verifyHost(unix.Stat_t{Mode: unix.S_IFDIR | 0o755})
+		restore()
+		if err == nil || !strings.Contains(err.Error(), Fix) {
+			t.Fatalf("%s: %v does not carry the fix", id, err)
+		}
+		if has := strings.Contains(err.Error(), "systemd.tmpfiles.rules"); has != (id == "nixos") {
+			t.Errorf("%s: %v", id, err)
 		}
 	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rule
 
@@ -55,10 +55,16 @@ func TestLevelNamesTheAncestorPicked(t *testing.T) {
 	if _, err := scoped(t, base, read, Block, func(r *Request) { r.Level = 4 }); !errors.Is(err, ErrRefused) {
 		t.Fatalf("level past the working directory: %v", err)
 	}
-	// A write at level 2 adds deny_write for that folder.
+	// A write at level 2 names the folder of the fs.write entry that allowed it: a deny_write there is a contradiction
+	// the compiler refuses, so the entry goes (TestBlockNextTimeOnAnAllowedWriteFolderCompiles). One level below it
+	// (level 1, ./out/x/) adds a deny_write beneath the grant.
 	write := ev(t, record.KindFS, record.VerdictAllow, "fs.write[./out/]", "", record.FSPayload{Op: "open", Path: "/p/proj/out/x/y.txt", Flags: 0o1101})
-	if res, err = scoped(t, base, write, Block, func(r *Request) { r.Level = 2 }); err != nil || !strings.Contains(string(res.Text), "deny_write:\n    - ./out/") {
+	if res, err = scoped(t, base, write, Block, func(r *Request) { r.Level = 2 }); err != nil || strings.Contains(string(res.Text), "deny_write") ||
+		!strings.Contains(string(res.Text), "write: []") || !strings.Contains(res.Effect, "fs.write[./out/] that allowed them goes") {
 		t.Fatalf("write level 2: %v\n%v", err, res)
+	}
+	if res, err = scoped(t, base, write, Block, func(r *Request) { r.Level = 1 }); err != nil || !strings.Contains(string(res.Text), "deny_write:\n    - ./out/x/") {
+		t.Fatalf("write level 1: %v\n%v", err, res)
 	}
 	// Never widen: the refusal came from ./a/b/; allowing ./a/ (level 2) would lift more than the entry... and the
 	// entry covers less than the folder picked, so removing it is refused; at level 1 it is the exact entry.

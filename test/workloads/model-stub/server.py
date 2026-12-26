@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """A local stand-in for the Anthropic Messages API, over TLS, for the kill tests that need model traffic
 without a key or spend (kill test 2, and kill test 7's two halves: Claude Code through the forwarder, and a
 system-Python agent through uprobes).
@@ -38,6 +38,35 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODEL = "claude-stub-1"
+
+# A handshake that has not finished in this long is given up on (the connection's own thread ends; nothing else waits).
+HANDSHAKE_SECONDS = 20
+
+
+class TLSServer(ThreadingHTTPServer):
+    """A threaded HTTP server whose connections are wrapped in TLS after they are accepted, without a handshake.
+
+    Wrapping the listening socket (ctx.wrap_socket(srv.socket)) made accept() do each client's handshake in the one
+    thread that accepts, so a client that stalled its handshake (a connect that sends nothing, a slow or starved one)
+    held every other connection behind it: the forwarder's 10 s connect bound then answered 504 under load. Here accept()
+    returns the raw connection and Handler.setup() does the handshake in the connection's own thread.
+    """
+
+    daemon_threads = True
+
+    def __init__(self, addr, handler, ctx):
+        super().__init__(addr, handler)
+        self.ctx = ctx
+
+    def get_request(self):
+        sock, addr = self.socket.accept()
+        return self.ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False), addr
+
+    def handle_error(self, request, client_address):
+        # A failed or abandoned handshake is the client's, not an error of the stub's; anything else is reported.
+        if isinstance(sys.exc_info()[1], (ssl.SSLError, OSError)):
+            return
+        super().handle_error(request, client_address)
 
 
 def reply_blocks(script, turn):
@@ -142,6 +171,14 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # the request log below is the record; stderr stays quiet
         pass
 
+    def setup(self):
+        # The TLS handshake of this connection runs here, in the connection's own thread, never in the accept loop (see
+        # TLSServer): a client that opens a connection and stalls its handshake holds that thread, and no one else.
+        self.request.settimeout(HANDSHAKE_SECONDS)
+        self.request.do_handshake()
+        self.request.settimeout(None)
+        super().setup()
+
     def reply(self, code, body, ctype="application/json"):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -206,13 +243,12 @@ def main():
             Handler.script = json.load(f)
     Handler.log = a.log
     Handler.log_content = a.log_content
-    srv = ThreadingHTTPServer((a.host, a.port), Handler)
-    srv.served = 0
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(a.cert, a.key)
     # HTTP/1.1 only: an h2 connection is a deliberate capture gap (R17), not what these tests measure.
     ctx.set_alpn_protocols(["http/1.1"])
-    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    srv = TLSServer((a.host, a.port), Handler, ctx)
+    srv.served = 0
     tmp = a.ready + ".part"
     with open(tmp, "w") as f:
         f.write(str(srv.server_address[1]))

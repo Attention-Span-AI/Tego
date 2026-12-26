@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package budgetwindow reads what an agent's earlier runs spent, for a contract whose limits.window makes tokens and
 // cost_usd a total over a span across restarts (ADR 0165).

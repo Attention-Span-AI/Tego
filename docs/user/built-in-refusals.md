@@ -7,7 +7,7 @@ the record name the responsible rule in `rule`.
 | Rule | What it refuses |
 | --- | --- |
 | `builtin.host_ipc` | The session bus, systemd user manager, non-SSH GnuPG agents and other sockets under the invoking user's runtime directory; system D-Bus, X11, the listed tmux, screen and editor server directories, `/run/WSL`, WSLg X11/Wayland directories and `/mnt/wslg/PulseServer`. It also protects those directories from writes and refuses existing FIFOs there. |
-| `builtin.tego_surface` | Tego's control sockets, other runs' runtime sockets, ledger ask/operator sockets, and local TCP connects/binds on configured `serve.port` (default 7433) and legacy dashboard port 8484. |
+| `builtin.tego_surface` | Tego's control sockets, other runs' runtime sockets, ledger ask/operator sockets, and local TCP connects/binds on configured `serve.port` (default 7433) and the dashboards' ports 8484 to 8499 (8484 is the usual one; a second account's dashboard takes the first free port after it). Writes in Tego's runtime folder, `/run/user/<uid>/tego`, where the checker slots kept for your own checks are (`slots/`). |
 | `builtin.other_tty` | Opening another numeric pty slave or virtual console for reading or writing, and importing descriptors with `pidfd_getfd`. The run can reopen its inherited controlling terminal and use ptys it creates through the supervisor's master-based relay. |
 
 The fixed SSH-agent sockets remain available to the ordinary contract: `gnupg/S.gpg-agent.ssh`
@@ -17,6 +17,12 @@ unlocked keys. This exception does not allow gpg-agent's main, extra or browser 
 daemons are refused by default; an exact `unix:` allow is their explicit exception and produces
 `container-socket-escape`, since a daemon can start containers outside the run. The run's own validated
 runtime directory remains available. The interactive Claude contracts set `env.set.XDG_RUNTIME_DIR: "%R"`: Tego resolves it at launch to the run's private writable `hook-state` directory using the existing `fs.harness-state` grant. This requires an unprivileged run with a provisioned Claude harness. The invoking shell keeps its host runtime unchanged and should use a short base, normally `/run/user/<uid>`. Launch checks the complete `cc-socks/9999999.sock` path is at most 103 bytes. An overlong path refuses launch with a fix; Claude's shared `/tmp/cc-socks-<uid>` fallback receives no grant. Long project paths do not affect this socket path.
+
+The name-service daemon's socket (`/var/run/nscd/socket`, NixOS's nsncd) is refused like the others, and a refused line says what it is
+("the name-service cache (nscd) ... a program refused it falls back to its own resolver"), in a contract with a `net:` section as well.
+A contract may admit it with a `unix:` entry in `net.allow`; the entry then lets the run ask the daemon about any user, group or host, and the
+daemon asks every source in `/etc/nsswitch.conf`, so `tego rules check` names them, and the entry beside `net.dns.mode: off` or `broker`
+is an error. SSSD's sockets (`/var/lib/sss/pipes/nss` and its siblings) are named host sockets too.
 
 A socket symlink, a socket with multiple hard links, a protected directory moved after preparation,
 a relative path or a `/proc/<pid>/root` spelling does not create a socket exception. At Landlock ABI 6
@@ -173,7 +179,7 @@ For unnamed backing, keep the folder that stores the encrypted or mirrored files
 A single-file mount gets no backing warning only for absent or relative overlay backing, when a live check ties
 its regular-file type and size to the snapshot's mount ID and it differs from every affected protected
 regular file. This permits Docker's `/etc/hosts`, `/etc/hostname` and `/etc/resolv.conf` binds when the checks pass;
-their runtime checks are owed in a guest. FUSE/eCryptfs file binds keep the warning because their stored bytes
+this has not been tried in a running container. FUSE/eCryptfs file binds keep the warning because their stored bytes
 can differ from visible bytes. A nonempty byte-identical protected-file alias refuses, executable or not. Two empty
 files prove neither identity nor difference and warn without a byte-alias refusal. Unreadable protected files and
 unidentified or changed mount points get no exception. An ordinary project grant in the captured Podman FUSE
@@ -202,13 +208,12 @@ or a nonregular protected target needs no comparison; an identity read error, fa
 mount-ID mismatch or missing identity refuses the reaching grant. The former unlinked name is never used to
 infer a path alias.
 A protected path whose walk crosses an unlinked-root mount has unplaced backing and the conditional warning
-described above. Running this branch in nspawn and the two chroot layouts is owed in a guest.
+described above. It has not been tried in systemd-nspawn or in the two chroot layouts.
 The runtime fixtures also replay Docker 29.1.3, containerd 2.2.1 and rootless Podman 4.9.3 captures from Ubuntu
 24.04 with kernel `6.8.0-147-generic` on 2026-11-12. They include Docker overlay2's relative layer names, the
 containerd store's relative lowers with absolute upper/work, and Podman's real `fuse.fuse-overlayfs` type from
 fuse-overlayfs 1.13. The alternative `fuse.overlayfs` spelling remains synthetic. These checks model compilation.
-The capture guest ran older head `69541c0706dd39125a004cc60f7ec046898e63be`; this branch's container reruns are
-owed in a guest.
+The captures were made with an older build, and the containers have not been run again with this version.
 
 Mount coverage and its limits are exactly the
 [compile-time mount boundary](../adr/0059-no-run-writes-what-a-later-run-loads.md#compile-time-mount-boundary), also
@@ -230,3 +235,46 @@ shell as outside every run, and its commands refuse there with that reason. On W
 launcher either: a `unix:` allow or ask, an `fs.write` or `fs.ask` grant that names `/run/WSL`, a path beneath it or
 one of its sockets by another name, is a compile error that says "a run cannot be given WSL's Windows launcher: a
 program started through it runs outside the run and its rules" and names the entry (ADR 0113, amended 2026-11-19).
+
+## Places that run code later
+
+Besides these three rules, every write grant carries the built-in `deny_write` set ([SEMANTICS §2](../../spec/policy/SEMANTICS.md)):
+git's hooks and config, the harness and editor settings at a repository's root and in the folder the run starts in
+(`.claude`, `.mcp.json`, `.cursor`, `.codex`, `.gemini`, `.pi`, `.agents`, `AGENTS.override.md`, `.vscode`), shell startup files, the user's systemd unit
+folders and settings, and `~/.config/environment.d`. Beneath a folder the contract grants, a write to one is refused,
+and so is making one that is not there yet, or removing or replacing a link on the way to one, such as a dotfiles folder
+linked into `~/.config` ([ADR 0177](../adr/0177-the-built-in-write-set-holds-the-names-on-the-way.md)); the folder's
+other files stay writable. Unlike the three rules above, a place of the set is lifted by naming that place itself in
+`fs.write`; a folder above it, or a file inside it, lifts nothing. `tego compile` notes the places held while they are
+not there, once per write entry (`[held-not-there]`). The set is
+blocked for ordinary commands; not race-free at the no-root tier: tier landlock, which needs no root, refuses, best
+effort, and the run's `run_start` line lists `deny_write/default` in `best_effort` when it does. The root tiers, cgroup
+and bpflsm, which need `tego run` started as root, hold it in the kernel, but tier cgroup on its fanotify listener (where
+the decision plane does not load) refuses, best effort, as tier landlock does; `run_start`'s `decision_plane`
+says which. The refusal's line names the place, `fs.deny_write[<place>]`.
+
+A git directory beneath a folder the contract grants (a repository's `.git`, a submodule's or a bare repository's) also
+takes no symbolic link: a run may not make one there, rename or hard-link one in, or move in a file or folder from
+outside it, so a tool that moves a file it made into a git directory cannot do so in a run. The git commands measured
+in a run (commit, branch, checkout, cherry-pick, merge, rebase, fetch, tag, reset, stash, pack-refs, gc, `worktree add`
+and `list`) are not affected, except that a submodule the repository's config already names, cloned for the first time in
+a run, is set up with `core.symlinks` false. `git worktree prune` and `repair` were measured with nothing to do, and
+then end as before; where one has work to do, its change to a file the set holds is refused. For a worktree whose
+checkout was there when the run started, the set holds, of the files that link it to its repository: the checkout's
+`.git` file and the worktree's `commondir` where the checkout lies in a folder the contract grants, and the worktree's
+whole folder under the repository's `worktrees/` where it lies outside every such folder. A refusal by the git
+directories' rule names `git-dir-link`.
+A bare repository that keeps the checkout of a linked worktree inside itself (`git worktree add main` in it) holds that
+checkout in its git directory: with only the repository in `fs.write`, a link made in the checkout, by a tool such as
+`npm install` or by git's own checkout of a tracked link, is refused, and `tego compile` warns (`git-dir-checkout`),
+naming the checkout. Name the checkout in `fs.write` too: a write entry inside a git directory decides beneath itself, so
+the checkout takes links and the rest of the git directory keeps the rule (an entry on a folder git keeps its own files
+in, such as `logs` or `refs`, lets the run make links there too). Naming the git directory itself lifts nothing. A link
+that was there before the run stays.
+
+A linked worktree whose checkout lies outside every folder the contract grants has its folder under the repository's
+`worktrees/` held whole. git then cannot expire that worktree's reflog in a run, and says so when it tidies up: `git gc`
+prints `error: failed to run reflog` and goes on, and while an automatic gc has work each `git commit` prints that and
+`error: task 'gc' failed`; the commit succeeds and the objects are packed all the same. `git gc --auto` run by itself
+ends there with status 128 and packs nothing, unless `gc.autoDetach` is false (measured with git 2.51.0). `git gc` run
+outside the run is not affected.

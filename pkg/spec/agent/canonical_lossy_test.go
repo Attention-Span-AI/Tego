@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -72,7 +72,7 @@ func TestCanonicalBlockLossyStringLoadsBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "version: 0\nname: a\ncommand:\n  - \"\\t0\\n\"\n  - |2\n     y\n"; string(b) != want {
+	if want := "version: 0\nname: a\ncommand:\n  - \"\\t0\\n\"\n  - |2\n     y\nnet: {}\n"; string(b) != want {
 		t.Errorf("Canonical = %q, want %q", b, want)
 	}
 }
@@ -84,6 +84,7 @@ func TestCanonicalBlockLossyStringLoadsBack(t *testing.T) {
 // space or neither, kept and stripped, in sequences and mapping values, under sections whose MarshalYAML
 // re-encodes through a node.
 func TestCanonicalNodeIsTheEncoders(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join("..", "..", "..")
 	sources := []ProfileSource{dirSource{root: filepath.Join(root, "examples", "profiles")}, testProfiles()}
 	var contracts []*Contract
@@ -154,6 +155,7 @@ func TestCanonicalNodeIsTheEncoders(t *testing.T) {
 // double-quoted; and one blockLossy names that the encoder already writes faithfully, it writes exactly as the
 // double-quoted node, so naming it changes no byte. A yaml.v3 that writes these differently fails here.
 func TestBlockLossyNamesEveryBlockYAMLCannotReadBack(t *testing.T) {
+	t.Parallel()
 	type item struct {
 		Name     string   `yaml:"name"`
 		Command  []string `yaml:"command"`

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -75,6 +75,7 @@ func TestBaselineMaterializerDetachesChangedFields(t *testing.T) {
 }
 
 func TestBaselineReplaySnapshotDetachedAndSourceBound(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	c := f.load("version: 0\nname: sealed-replay\ncommand: [python]\n")
 	m := baselineMachine(t, f, "  exec: {deny: ['git push']}\n")

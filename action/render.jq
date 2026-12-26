@@ -1,10 +1,12 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # All record strings are untrusted. Code spans neutralise Markdown and controls.
 def clean: tostring | gsub("[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]"; "?");
 def prose: clean | gsub("`"; "'") | "`" + . + "`";
 def code: clean | gsub("`"; "'") | (if length > 200 then .[0:96] + "..." + .[-96:] else . end) | "`" + . + "`";
 def cell: code | gsub("\\|"; "\\|");
 def rel: tostring | if $ws != "" and startswith($ws + "/") then ltrimstr($ws + "/") else . end;
+# The record's rule "unmatched" is no rule's name: no entry of the contract names the action (receipt.ruleText's words).
+def rulewords: if . == "unmatched" then "no rule allows it" else . end;
 def capname: if . == "containers.namespace_sandbox" then "nested container isolation" else gsub("[._]"; " ") end;
 def bullets($xs; $max; f):
   [($xs // [])[0:$max][] | "- " + (f)] +
@@ -14,6 +16,8 @@ def countpaths($xs; $f):
   else (if $f.truncated then "at least " else "" end) + (($xs // [] | length) | tostring) end;
 $r[0] as $R | $v[0] as $V | $s[0] as $S | ($c[0] // null) as $C | $m[0] as $M
 | ($S.tier // $R.tier // "unknown") as $tier
+# The rule of receipt.ReadsUnrecordedBy, and its words (receipt.RefusedSentence): a refused read left no line.
+| (($S.reads_notified // null) as $rn | $rn != null and $rn.notified != true and $rn.why != "kernel" and $rn.why != "records-only") as $unrec
 | [
   $marker,
   (if $R.coverage.complete != true then "### Incomplete: Tego receipt" else "### Tego receipt" end),
@@ -85,13 +89,15 @@ $r[0] as $R | $v[0] as $V | $s[0] as $S | ($c[0] // null) as $C | $m[0] as $M
   (bullets($R.connections; 10; (.destination | code) + " count " + (.count | code))),
   "",
   "#### Refused actions", "",
-  (if $R.refusals.total == 0 then "No refusals recorded. See the limits above."
+  (if $R.refusals.total == 0 and $unrec then "No recorded action was refused; this run does not record refused reads (see Sensitive files read)."
+   elif $R.refusals.total == 0 then "No refusals recorded. See the limits above."
    else "Recorded refusals: \($R.refusals.total | code)." end),
+  (if $R.refusals.total != 0 and $unrec then "This run does not record refused reads, so a read it refused is not counted (see Sensitive files read)." else empty end),
   (($R.execs_decision_lost // 0) as $L
    | if $L > 0 then "\($L | tostring | code) \(if $L == 1 then "command failed" else "commands failed" end) with permission denied; the record of what decided \(if $L == 1 then "it was" else "them was" end) lost, so \(if $L == 1 then "it is" else "they are" end) not counted as refusals." else empty end),
-  (bullets($R.refusals.by_rule; 10; (.rule | code) + " (" + (.reason | code) + ") count " + (.count | code))),
+  (bullets($R.refusals.by_rule; 10; (.rule | rulewords | code) + " (" + (.reason | code) + ") count " + (.count | code))),
   "| Time (UTC) | Operation | Target | Rule |", "|---|---|---|---|",
-  ([$R.refusals.list[0:25][]? | "| \(.ts[11:19] | cell) | \(.op | cell) | \(.target | rel | cell) | \(.rule | cell) |"] | join("\n")),
+  ([$R.refusals.list[0:25][]? | "| \(.ts[11:19] | cell) | \(.op | cell) | \(.target | rel | cell) | \(.rule | rulewords | cell) |"] | join("\n")),
   (if $R.refusals.list_truncated then "- The refusal list was truncated in receipt.json." else empty end),
   (if ($R.refusals.total // 0) > 25 then "- This display shows at most 25 refusals; see receipt.json for the retained list." else empty end),
   "Protected or secret-looking files opened or tried (at most 10):",

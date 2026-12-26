@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command strictimport is a workload for ADR 0128's descriptor-import guard under net.assurance: kernel. It connects a
 // SOCK_SEQPACKET socket to the unix socket its first argument names, which an outside process (the test) listens on and

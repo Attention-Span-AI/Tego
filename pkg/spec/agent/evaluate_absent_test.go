@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -13,8 +13,9 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
-// TestEvaluateNetWithNoNetSection pins SEMANTICS §1's "no `net:` — deny nothing" against "`net: {}` —
-// all connects refused". The Landlock builder leaves the net rights unhandled for the first
+// TestEvaluateNetWithNoNetSection pins SEMANTICS §1's "`net: {mode: open}` — deny nothing" against "`net: {}` —
+// all connects refused", and a contract with no net: section, whose default section refuses as `net: {}` does (ADR
+// 0179). The Landlock builder leaves the net rights unhandled for the first
 // (netRestricted) and the supervisor leaves such a connect to the kernel; Evaluate refusing an
 // undeclared host made `compile --test` certify as impossible a connect the run performs.
 //
@@ -25,9 +26,9 @@ import (
 // An empty policy denies no connect.
 func TestEvaluateNetWithNoNetSection(t *testing.T) {
 	f := newFixture(t)
-	rt, _ := f.compile(f.load("version: 0\nname: a\ncommand: [python]\n"))
+	rt, _ := f.compile(f.load("version: 0\nname: a\ncommand: [python]\nnet: {mode: open}\n"))
 	if !rt.NetUnrestricted() {
-		t.Fatal("a contract with no net: section compiled as restricted")
+		t.Fatal("net: {mode: open} compiled as restricted")
 	}
 	hostSockets := []Action{
 		{Kind: ActionNetConnect, Path: "/run/user/1000/bus"},
@@ -58,7 +59,7 @@ func TestEvaluateNetWithNoNetSection(t *testing.T) {
 			t.Errorf("observe: %+v = %+v, want allow", a, got)
 		}
 	}
-	opened, _ := f.compile(f.load("version: 0\nname: a\ncommand: [python]\nhost_sockets: true\n"))
+	opened, _ := f.compile(f.load("version: 0\nname: a\ncommand: [python]\nnet: {mode: open}\nhost_sockets: true\n"))
 	for _, a := range hostSockets {
 		for _, tier := range enforcingTiers() {
 			if got := opened.Evaluate(a, tier); got.Verdict != VerdictAllow || got.Rule != UnmatchedRule {
@@ -75,12 +76,16 @@ func TestEvaluateNetWithNoNetSection(t *testing.T) {
 		}
 	}
 
-	// The other arm of the tri-state keeps its restrictive default.
-	rt, _ = f.compile(f.load("version: 0\nname: a\ncommand: [python]\nnet: {}\n"))
-	for _, tier := range enforcingTiers() {
-		got := rt.Evaluate(Action{Kind: ActionNetConnect, Host: "203.0.113.9", Port: 443}, tier)
-		if got.Verdict != VerdictRefused || got.Reason != record.ReasonNetNotAllowed {
-			t.Errorf("tier %s: net: {} = %+v, want refused/%s", tier, got, record.ReasonNetNotAllowed)
+	// The other arm of the tri-state keeps its restrictive default, and a contract with no net: section is that arm.
+	for _, src := range []string{"net: {}\n", ""} {
+		rt, _ = f.compile(f.load("version: 0\nname: a\ncommand: [python]\n" + src))
+		for _, tier := range enforcingTiers() {
+			for _, a := range append([]Action{{Kind: ActionNetConnect, Host: "203.0.113.9", Port: 443}}, hostSockets...) {
+				got := rt.Evaluate(a, tier)
+				if got.Verdict != VerdictRefused || got.Reason != record.ReasonNetNotAllowed {
+					t.Errorf("tier %s: %q: %+v = %+v, want refused/%s", tier, src, a, got, record.ReasonNetNotAllowed)
+				}
+			}
 		}
 	}
 
@@ -256,16 +261,17 @@ func TestCompileWarnsAboutANamespaceSandbox(t *testing.T) {
 	}
 }
 
-// TestEvaluateRunBoundSocketWithNoNetSection is ADR 0070's admit: in the unix-only state a socket a process of the run
+// TestEvaluateRunBoundSocketWithNoNetSection is ADR 0070's admit: in the unix-only state (net: {mode: open} since
+// ADR 0179) a socket a process of the run
 // bound is reachable. Compile --test answers the run's own case where the run can bind one, beneath a write entry
 // (Landlock grants MAKE_SOCK only there), as the run's implicit admit names it, by the write entry; the same name
 // outside every write entry, and a relative or abstract one, is refused host-sockets; and tego's own endpoint, a
 // runtime unix: grant the DNS broker adds, stays reachable by its rule.
 func TestEvaluateRunBoundSocketWithNoNetSection(t *testing.T) {
 	f := newFixture(t)
-	rt, _ := f.compile(f.load("version: 0\nname: a\ncommand: [python]\nfs:\n  write: [\"./out/\"]\n"))
+	rt, _ := f.compile(f.load("version: 0\nname: a\ncommand: [python]\nfs:\n  write: [\"./out/\"]\nnet: {mode: open}\n"))
 	if !rt.HostSocketsRefused() {
-		t.Fatal("a contract with no net: section is in the unix-only state")
+		t.Fatal("a contract with net: {mode: open} is not in the unix-only state")
 	}
 	sock := filepath.Join(f.project, "out", "app.sock")
 	for _, a := range []Action{{Kind: ActionNetConnect, Path: sock}, {Kind: ActionNetSend, Path: sock}} {

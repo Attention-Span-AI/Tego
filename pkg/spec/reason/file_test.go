@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package reason
 
@@ -57,12 +57,12 @@ func jsonKeys(typ reflect.Type) (all, required []string) {
 func TestEntryFieldsAreTheListedOnes(t *testing.T) {
 	entry, _ := jsonKeys(reflect.TypeFor[Entry]())
 	if want := []string{"seq", "ts", "pid", "op", "target", "reason", "rule", "text", "mechanism", "command_rule",
-		"command_match", "owners"}; !slices.Equal(entry, want) {
+		"command_match", "what", "owners"}; !slices.Equal(entry, want) {
 		t.Errorf("Entry's keys %v, want %v", entry, want)
 	}
 	file, _ := jsonKeys(reflect.TypeFor[File]())
 	if want := []string{"v", "run", "seq", "ts", "pid", "op", "target", "reason", "rule", "mechanism", "decision_plane",
-		"command_rule", "command_match", "text", "refusals", "recent"}; !slices.Equal(file, want) {
+		"command_rule", "command_match", "what", "text", "refusals", "recent"}; !slices.Equal(file, want) {
 		t.Errorf("File's keys %v, want %v", file, want)
 	}
 }

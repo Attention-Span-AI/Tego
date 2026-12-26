@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Put allowed values in execve's environment, never in an env(1) argv."""
 import os
 from pathlib import Path

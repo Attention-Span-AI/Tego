@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -102,7 +102,7 @@ func (k runCacheKey) machine() runCacheKey {
 
 // machineWriter is who kept a machine answer, for doctor's line; never authority.
 type machineWriter struct {
-	// Cmd is "run" (a root run's probe) or "doctor" (tego doctor and tego machine check).
+	// Cmd is "run" (a root run's probe) or "doctor" (tego doctor, tego machine check and tego machine warm).
 	Cmd string `json:"cmd"`
 	UID int    `json:"uid"`
 	PID int    `json:"pid"`
@@ -557,17 +557,30 @@ func (a MachineAnswer) Line() string {
 	case !a.Shared:
 		return "machine answer: not shared (" + a.Why + ")"
 	case !a.Present:
-		return "machine answer: " + a.Why + "; a root tego run keeps it, and so does tego machine check as root"
+		return "machine answer: " + a.Why + "; a root tego run keeps it, and so does tego machine check as root; tego machine warm as root does only that"
 	}
 	who := a.Writer
 	switch a.Writer {
 	case "run":
 		who = "tego run"
 	case "doctor":
-		who = "tego doctor or tego machine check"
+		who = "tego doctor, tego machine check or tego machine warm"
 	}
 	return fmt.Sprintf("machine answer: kept %s ago by %s (uid %d, pid %d); a root run of this binary with every "+
 		"capability in these namespaces skips the machine part of the kernel check on this boot", (time.Duration(a.AgeSeconds) * time.Second).String(), who, a.WriterUID, a.WriterPID)
+}
+
+// LineBefore is the machine answer as it stood before this check, in one line: whether the machine was warm when tego
+// doctor began, so a person who set up the boot unit sees that it worked.
+func (a MachineAnswer) LineBefore() string {
+	switch {
+	case !a.Readable || !a.Shared:
+		return a.Line()
+	case a.Present:
+		return "machine answer before this check: " + strings.TrimPrefix(a.Line(), "machine answer: ")
+	}
+	return "machine answer before this check: none kept, so a root tego run would have checked the kernel first (10 seconds or " +
+		"more at tiers cgroup and bpflsm); tego machine warm, or the unit tego-warm.service at boot, does that ahead"
 }
 
 // publishMachine keeps the machine half for what a root doctor probe found: write only, never read. Doctor probes

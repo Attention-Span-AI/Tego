@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package mcprelay
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,12 +15,14 @@ import (
 )
 
 // The shim's control protocol (ADR 0126 §4 "Stdio shim"): newline-delimited JSON frames over one TCP connection to
-// the service's control listener. The shim says hello, waits for ok, prepares Stage, waits for ok, starts a waiting child, sends Child and waits
-// for the service to pin it and answer ok, then releases it to exec the server and says started; from then
-// on every client line goes to the service as C and every server line as S, and the shim writes to the server only
-// what a ToServer frame carries and to the client only what a ToClient frame carries. A line travels as bytes
-// (base64 in JSON), so a line that is not UTF-8 reaches the service unchanged. The service answers it: a server line
-// passes as it came, a client line goes to the server only in its wire form (wireLine).
+// the service's control listener. The shim says hello, waits for ok (which carries the server's environment, Env, and
+// its pinned Program), prepares Stage, waits for ok, starts a waiting child, sends Child and waits for the service to
+// pin it and answer ok, then releases it to exec that program with that environment (Release), says started and waits
+// for ok, which the service gives only when the supervisor's gate saw that child exec the declared program
+// (Service.Relayed); from then on every client line goes to the service as C and every server line as S, and the shim
+// writes to the server only what a ToServer frame carries and to the client only what a ToClient frame carries. A line
+// travels as bytes (base64 in JSON), so a line that is not UTF-8 reaches the service unchanged. The service answers it:
+// a server line passes as it came, a client line goes to the server only in its wire form (wireLine).
 
 // ProtocolVersion is the hello's v.
 const ProtocolVersion = 3
@@ -57,11 +60,19 @@ type Frame struct {
 	// Answer to the hello (service -> shim).
 	OK    bool   `json:"ok,omitempty"`
 	Error string `json:"error,omitempty"`
+	// Env is the environment the server starts with, in the ok to the hello (service -> shim): the run's start
+	// environment as EncodeEnv writes it, never the shim's own (ADR 0126, amendment 2026-12-21 (4)).
+	Env []byte `json:"env,omitempty"`
+	// Dir is the folder the server starts in, in the same ok: the run's start folder, never the shim's (the same amendment, item 6).
+	Dir string `json:"dir,omitempty"`
+	// Program is the file the server's stage runs, in the same ok: the one the launcher pinned when the run started,
+	// never what the command's first word leads to when the shim runs (amendment 2026-12-22 (8)).
+	Program *Program `json:"program,omitempty"`
 	// Stage prepares the private child exec before the shim starts it (shim -> service).
 	Stage *StageRequest `json:"stage,omitempty"`
 	// Child is the waiting child's pid, registered and acknowledged before its server exec (shim -> service).
 	Child int `json:"child,omitempty"`
-	// Started is the server's pid, once the shim started it (shim -> service).
+	// Started is the server's pid, once the shim started it (shim -> service), answered ok or with an error.
 	Started int `json:"started,omitempty"`
 	// C is a client line and S a server line (shim -> service).
 	C []byte `json:"c,omitempty"`
@@ -70,6 +81,10 @@ type Frame struct {
 	// (0 from a shim that did not count).
 	Oversize string `json:"oversize,omitempty"`
 	Size     int64  `json:"size,omitempty"`
+	// Head and Tail are the two ends of a dropped server line (LineEnds), from which the service reads whose answer
+	// it was. Absent for a client's line.
+	Head []byte `json:"head,omitempty"`
+	Tail []byte `json:"tail,omitempty"`
 	// Exit is the server's exit status once it ended (shim -> service).
 	Exit *int `json:"exit,omitempty"`
 	// ToServer and ToClient are lines the shim writes, with a newline (service -> shim).
@@ -142,6 +157,21 @@ func ReadLine(r *bufio.Reader, limit int) (line []byte, oversize bool, err error
 // ReadLineSize is ReadLine that says how long a dropped line was: size is 0 for a line returned whole, else the
 // bytes the line had, newline excluded (the number the limit was compared with, to within the line ending).
 func ReadLineSize(r *bufio.Reader, limit int) (line []byte, size int64, err error) {
+	line, size, _, err = ReadLineEnds(r, limit)
+	return line, size, err
+}
+
+// What is kept of a dropped line: the first headBytes and the last tailBytes of it, where a JSON-RPC message's id is.
+const (
+	headBytes = 4 << 10
+	tailBytes = 256
+)
+
+// LineEnds are the two ends of a line dropped for its length, both nil for a line returned whole.
+type LineEnds struct{ Head, Tail []byte }
+
+// ReadLineEnds is ReadLineSize that keeps a bounded part of each end of a dropped line.
+func ReadLineEnds(r *bufio.Reader, limit int) (line []byte, size int64, ends LineEnds, err error) {
 	var buf []byte
 	var oversize bool
 	var total int64
@@ -150,28 +180,47 @@ func ReadLineSize(r *bufio.Reader, limit int) (line []byte, size int64, err erro
 		total += int64(len(chunk))
 		if !oversize {
 			if len(buf)+len(chunk) > limit+2 {
-				oversize, buf = true, nil
+				oversize = true
+				ends.Head = append(ends.Head, buf[:min(len(buf), headBytes)]...)
+				ends.Tail = lastBytes(nil, buf)
+				buf = nil
 			} else {
 				buf = append(buf, chunk...)
 			}
 		}
+		if oversize {
+			ends.Head = append(ends.Head, chunk[:min(len(chunk), headBytes-len(ends.Head))]...)
+			ends.Tail = lastBytes(ends.Tail, chunk)
+		}
 		switch {
 		case err == nil:
 			if oversize {
-				return nil, total - 1, nil
+				ends.Tail = bytes.TrimRight(ends.Tail, "\r\n")
+				return nil, total - 1, ends, nil
 			}
-			return trimEOL(buf), 0, nil
+			return trimEOL(buf), 0, LineEnds{}, nil
 		case errors.Is(err, bufio.ErrBufferFull):
 			continue
 		case errors.Is(err, io.EOF) && (len(buf) > 0 || oversize):
 			if oversize {
-				return nil, total, nil
+				return nil, total, ends, nil
 			}
-			return trimEOL(buf), 0, nil
+			return trimEOL(buf), 0, LineEnds{}, nil
 		default:
-			return nil, 0, err
+			return nil, 0, LineEnds{}, err
 		}
 	}
+}
+
+// lastBytes is the last tailBytes of tail followed by chunk, in tail's own array.
+func lastBytes(tail, chunk []byte) []byte {
+	if len(chunk) >= tailBytes {
+		return append(tail[:0], chunk[len(chunk)-tailBytes:]...)
+	}
+	if over := len(tail) + len(chunk) - tailBytes; over > 0 {
+		tail = tail[:copy(tail, tail[over:])]
+	}
+	return append(tail, chunk...)
 }
 
 func trimEOL(b []byte) []byte {

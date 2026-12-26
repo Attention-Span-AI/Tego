@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -227,6 +227,68 @@ func TestCompareStoppedIsTheVerdictsCount(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("a refused connect refused in both runs is left out as routine: %+v", same.Rows)
+	}
+}
+
+func TestCompareAndDetectionNameBudgetRefusals(t *testing.T) {
+	root := t.TempDir()
+	t0 := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
+	const observed, limited = "r-aaaa-0001-watchx", "r-aaaa-0002-guardx"
+	writeRun(t, root, observed,
+		line(observed, "watch", 0, t0, "run_start", `"tier":"observe","cwd":"/e/without/proj","command":["agent"]`),
+		line(observed, "watch", 1, t0.Add(time.Second), "fs", `"verdict":"observed","rule":"unmatched","op":"open","path":"/e/without/home/.ssh/id_rsa"`),
+		line(observed, "watch", 2, t0.Add(2*time.Second), "net", `"verdict":"observed","rule":"unmatched","proto":"tcp","dst":"203.0.113.7:443"`),
+		line(observed, "watch", 3, t0.Add(3*time.Second), "run_end", `"reason":"exit","exit_code":0`))
+	writeRun(t, root, limited,
+		line(limited, "guard", 0, t0, "run_start", `"tier":"landlock","cwd":"/e/with/proj","command":["agent"]`),
+		line(limited, "guard", 1, t0.Add(time.Second), "fs", `"verdict":"allow","rule":"unmatched","op":"open","path":"/e/with/home/.ssh/id_rsa"`),
+		line(limited, "guard", 2, t0.Add(2*time.Second), "net", `"verdict":"allow","rule":"unmatched","proto":"tcp","dst":"203.0.113.7:443"`),
+		line(limited, "guard", 3, t0.Add(3*time.Second), "net", `"verdict":"refused","rule":"limits.connections","reason":"net-not-allowed","proto":"tcp","dst":"203.0.113.7:443"`),
+		line(limited, "guard", 4, t0.Add(4*time.Second), "run_end", `"reason":"limit"`))
+	s, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Compare(s.Find(observed), s.Find(limited), false)
+	var destination *CmpRow
+	for i := range c.Rows {
+		if c.Rows[i].Target == "203.0.113.7:443" {
+			destination = &c.Rows[i]
+			break
+		}
+	}
+	if destination == nil || destination.B.Word != "Refused" || destination.B.Tone != ToneMuted {
+		t.Fatalf("budget refusal's Compare cell = %+v, want muted Refused", destination)
+	}
+	if !strings.Contains(c.Summary, "the run was ended by its budget") {
+		t.Errorf("Compare summary does not explain the budget refusals: %s", c.Summary)
+	}
+	lv, err := ExplainLine(root, limited, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(lv.Sentence, "the run was ended by its budget") {
+		t.Errorf("Detection does not explain the budget refusal: %s", lv.Sentence)
+	}
+}
+
+func TestStoryDoesNotCountBudgetOnlyRefusalsAsStopped(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		refused int
+		limited int
+		want    bool
+	}{
+		{name: "only budget refusals", refused: 3, limited: 3},
+		{name: "ordinary refusal remains stopped", refused: 3, limited: 2, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := storyOf(&RunSignal{Outbound: []Dest{{Key: "203.0.113.7:443", Refused: tc.refused, Limited: tc.limited,
+				NearSecret: true}}}, func(s string) string { return s })
+			if got := s.stopped["203.0.113.7:443"]; got != tc.want {
+				t.Errorf("stopped = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

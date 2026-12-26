@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -76,6 +76,7 @@ func TestLogsProtectedReadChipIsAnActualRead(t *testing.T) {
 }
 
 func TestLogGroupSummaryRecoversItsExactFacts(t *testing.T) {
+	t.Parallel()
 	s := newServer(t, fixture(t))
 	c := login(t, s)
 	body := get(t, s, c, "/logs?group=target")

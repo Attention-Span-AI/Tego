@@ -1,11 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package registry resolves agent names and owns contract file publication.
 //
-// OpenDirectory walks every absolute directory component, including agents, with
-// O_NOFOLLOW beneath the previous descriptor. Ancestors are opened O_PATH, which
-// needs search permission and never read; only the destination is opened for
-// reading. The destination descriptor remains open through Write. WriteFileAt is
+// OpenDirectoryContext walks every absolute directory component, including agents, beneath the previous
+// descriptor with no link followed (internal/platform/beneath, whose fallback serves a run's seccomp filter and
+// whose move check fails a call whose held folder was moved while a component was made). Ancestors are opened
+// O_PATH, which needs search permission and never read; only the destination is opened for reading. The destination descriptor remains open through Write. WriteFileAt is
 // the single publisher used by Save and by rulefile's guarded create and replace
 // paths. It writes a random exclusive 0600 temporary file beneath that descriptor
 // after checking the reviewed directory identity. It sets the requested final
@@ -31,7 +31,7 @@
 // contracts likewise belong to the writer, which rulefile restricts to the old
 // file's owner. Neither path changes owner with chown.
 //
-// Imports: internal/platform/sys, pkg/spec/agent, pkg/spec/config, pkg/spec/identity, golang.org/x/sys/unix,
+// Imports: internal/platform/beneath, internal/platform/sys, pkg/spec/agent, pkg/spec/config, pkg/spec/identity, golang.org/x/sys/unix,
 // yaml.v3 and the standard library.
 // Must not import: internal/control, internal/rulefile, internal/runtime, internal/policy.
 package registry

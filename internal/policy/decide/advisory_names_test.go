@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -40,6 +40,7 @@ var advisoryNameOps = []struct {
 // in the advisory verdict is a refusal Evaluate makes with the same rule and reason. A directory is never decided by
 // a name. Run on the table's index and on the scans.
 func TestAdvisoryFSNameMatchesEvaluateAtCgroup(t *testing.T) {
+	t.Parallel()
 	bad, decided := 0, 0
 	genNameTables(sampledNames(func(desc string, rt, bare *agent.RuleTable) {
 		rt.Tier, bare.Tier = backend.TierCgroup, backend.TierCgroup

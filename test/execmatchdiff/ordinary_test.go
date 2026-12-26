@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package execmatchdiff_test
 
@@ -113,8 +113,8 @@ func catalogEntriesAt(t *testing.T, list, tree string) map[string][]string {
 		}
 		walk(&n)
 	}
-	for _, root := range []string{"examples", "pkg/spec/presets", "spec/policy/conformance", "test/conformance", "test/fixtures", "docs", "tools/oss/testdata/overlay/docs", "tools/oss/testdata/overlay/README.md", "README.md", "CONTRIBUTING.md", "spec/policy"} {
-		if strings.HasPrefix(root, "tools/oss/") {
+	for _, root := range []string{"examples", "pkg/spec/presets", "spec/policy/conformance", "test/conformance", "test/fixtures", "docs", "changes", "tools/oss/testdata/overlay/docs", "tools/oss/testdata/overlay/README.md", "README.md", "CONTRIBUTING.md", "spec/policy"} {
+		if strings.HasPrefix(root, "tools/oss/") || root == "changes" {
 			if _, err := os.Stat(filepath.Join(tree, root)); os.IsNotExist(err) {
 				continue // public cuts retain these inputs in source-catalog.json
 			}
@@ -127,6 +127,9 @@ func catalogEntriesAt(t *testing.T, list, tree string) map[string][]string {
 				return nil
 			}
 			ext := filepath.Ext(path)
+			if root == "changes" && ext == ".frag" {
+				ext = ".md" // an entry of the private changelog (tools/oss/fragments.py): its text is the page's
+			}
 			if ext != ".yaml" && ext != ".yml" && ext != ".md" && ext != ".go" && ext != ".sh" {
 				return nil
 			}
@@ -139,6 +142,9 @@ func catalogEntriesAt(t *testing.T, list, tree string) map[string][]string {
 				return err
 			}
 			source := filepath.ToSlash(rel)
+			if root == "changes" {
+				source = "docs/CHANGELOG.md"
+			}
 			switch ext {
 			case ".yaml", ".yml":
 				parseYAML(data, source)
@@ -272,8 +278,7 @@ func instantiateEntry(entry string) (string, error) {
 	if strings.Join(strings.Fields(entry), " ") == "<the git on the run's PATH, by path>" {
 		return "/usr/bin/git", nil
 	}
-	// Fixture roles are fixed by examples/live-modes-demo/demo.sh:106,135 and
-	// examples/supply-chain-demo/demo.sh:247-259. Representative stable paths
+	// Fixture roles are fixed by examples/supply-chain-demo/demo.sh:247-259. Representative stable paths
 	// preserve those tool basenames and therefore their actual matcher rows.
 	result := strings.NewReplacer(
 		"{{P}}", "/fixture",

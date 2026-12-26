@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -1054,12 +1054,13 @@ func (p *bpfPlane) putNameEntries(req planeFillRequest) error {
 // then the config row, then each name row with BPF_NOEXIST. Prepare (putNameEntries) and doctor's known answers
 // (ProbeRows.Fill) write through it, before the header that makes the rows decide.
 func writeNameEntries(inner *ebpf.Map, slot, gen uint32, rows *decide.PlaneRows) error {
+	masks := rows.NameEntryMasks()
 	if err := deleteNameRows(inner, slot); err != nil {
 		return err
 	}
-	cfg, ok := ebpfbindings.NewPlaneNameConfig(gen, rows.NameEntryMasks(), agent.EnvSkipDirs)
+	cfg, ok := ebpfbindings.NewPlaneNameConfig(gen, masks, agent.EnvSkipDirs)
 	if !ok {
-		return fmt.Errorf("cgroup: slot %d's name config row cannot carry %d entries", slot, len(rows.NameEntryMasks()))
+		return fmt.Errorf("cgroup: slot %d's name config row cannot carry %d entries", slot, len(masks))
 	}
 	if err := inner.Update(uint64(0), &cfg, ebpf.UpdateAny); err != nil {
 		return fmt.Errorf("cgroup: write slot %d's name config row: %w", slot, err)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulesview
 
@@ -16,7 +16,7 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
-// proposalText is learn.Proposal.Contract for a run that wrote one file in its folder and connected
+// proposalText is learn.Proposal.Text for a run that wrote one file in its folder and connected
 // to each of dsts over TCP (the first twice), so Withhold reads the very text the dashboard serves.
 func proposalText(t *testing.T, dsts ...string) string {
 	t.Helper()
@@ -43,11 +43,38 @@ func proposalText(t *testing.T, dsts ...string) string {
 			add(record.KindNet, record.VerdictObserved, record.NetPayload{Proto: "tcp", Dst: d})
 		}
 	}
+	return learnedText(t, l)
+}
+
+// learnedText is the text of what l proposes.
+func learnedText(t *testing.T, l *learn.Learner) string {
+	t.Helper()
 	p, err := l.Proposal()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return p.Contract()
+	text, err := p.Text()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return text
+}
+
+// The warning is one line, and the file's rules are the proposal's without the withheld address.
+func TestWithholdWarningIsOneLine(t *testing.T) {
+	const api, odd = "198.51.100.7:443", "[fe80::1%a\nb]:443"
+	in := proposalText(t, odd, api)
+	out, held := Withhold(in, []string{odd})
+	if len(held) != 1 {
+		t.Fatalf("withheld %q from:\n%s", held, in)
+	}
+	first, _, _ := strings.Cut(out, "\n")
+	if !strings.HasPrefix(first, "# WARNING: ") || !strings.HasSuffix(first, "Review every entry before you use it.") {
+		t.Errorf("the warning is not one line:\n%s", out)
+	}
+	if net, fs, _ := netAllow(t, out); !slices.Equal(net, []string{"tcp://" + api}) || !slices.Equal(fs, []string{"/work/proj/out/"}) {
+		t.Errorf("net.allow %q, fs.write %q\n%s", net, fs, out)
+	}
 }
 
 // netAllow parses text as YAML and returns net.allow, failing when it does not parse.
@@ -179,6 +206,22 @@ func TestWithholdLeakDest(t *testing.T) {
 	})
 }
 
+// TestWithholdLeavesWhatTheProgramListensOn: the items of net.listen are ports and sockets the program opens, never a
+// place it sent to, so none is withheld, also when a destination has the same address; and the allow list above them is
+// closed as before (`allow: []` when nothing is left in it).
+func TestWithholdLeavesWhatTheProgramListensOn(t *testing.T) {
+	const text = "net:\n  # a note\n  allow:\n    - \"tcp://10.0.0.9:8080\"\n  listen:\n    - \"tcp://10.0.0.9:8080\"\n    - \"tcp://127.0.0.1:9090\"\nexec:\n  allow:\n    - cat\n"
+	got, held := Withhold(text, []string{"10.0.0.9:8080", "127.0.0.1:9090"})
+	if !slices.Equal(held, []string{"10.0.0.9:8080"}) {
+		t.Errorf("withheld %q, want the one destination", held)
+	}
+	for _, want := range []string{"  allow: []\n", "  listen:\n    - \"tcp://10.0.0.9:8080\"\n    - \"tcp://127.0.0.1:9090\"\nexec:"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the text lacks %q:\n%s", want, got)
+		}
+	}
+}
+
 // TestWithholdCostGrowsWithItsDests: a leak's host name can stand for an address per DNS answer, NeverAllow names each,
 // and learn proposes each. Parsing every dest for every item took 16 s at 20,000 addresses, on each request for the
 // leak run's least-privilege page, its download and each new agent made from it.
@@ -227,8 +270,8 @@ func TestWithholdKeepsTheAddressWordTrue(t *testing.T) {
 	}
 }
 
-// TestWithholdPutsTheResolverBack: learn leaves the machine's resolver out beside a TCP or UDP entry, since Landlock
-// grants port 53 beside one (learn keepResolvers). When Withhold comments out the last such entry, the resolver goes
+// TestWithholdPutsTheResolverBack: learn leaves the machine's resolver out beside a TCP or UDP entry, since the Landlock
+// rules of an older Tego grant port 53 beside one (learn keepResolvers). When Withhold comments out the last such entry, the resolver goes
 // back in as learn would have kept it; while one is left, it stays out.
 func TestWithholdPutsTheResolverBack(t *testing.T) {
 	const sink, api, resolver = "203.0.113.66:443", "203.0.113.9:443", "udp://10.0.2.3:53"
@@ -258,11 +301,7 @@ func TestWithholdPutsTheResolverBack(t *testing.T) {
 		for _, d := range dsts {
 			add(record.KindNet, "unmatched", record.NetPayload{Proto: "tcp", Dst: d})
 		}
-		p, err := l.Proposal()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return p.Contract()
+		return learnedText(t, l)
 	}
 	in := text(sink)
 	if got, _, _ := netAllow(t, in); slices.Contains(got, resolver) {
@@ -270,8 +309,9 @@ func TestWithholdPutsTheResolverBack(t *testing.T) {
 	}
 	out, held := Withhold(in, []string{sink})
 	got, _, _ := netAllow(t, out)
-	if !slices.Equal(held, []string{sink}) || !slices.Equal(got, []string{resolver, "unix:/var/run/nscd/socket"}) && !slices.Equal(got, []string{"unix:/var/run/nscd/socket", resolver}) {
-		t.Errorf("withheld %q, net.allow = %q, want the resolver back beside the socket:\n%s", held, got, out)
+	// The name-service socket is no longer proposed (ADR 0174 D13), so the resolver comes back alone.
+	if !slices.Equal(held, []string{sink}) || !slices.Equal(got, []string{resolver}) {
+		t.Errorf("withheld %q, net.allow = %q, want the resolver back:\n%s", held, got, out)
 	}
 	if strings.Contains(out, "# left out: "+resolver) {
 		t.Errorf("the resolver is back and still called left out:\n%s", out)

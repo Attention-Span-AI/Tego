@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -17,6 +17,7 @@ import (
 // Every proposal source uses held bytes at Save; the seam counts construction,
 // while the unchanged compiler still revalidates the held candidate.
 func TestBuilderSaveNeverBuildsProposalAgain(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"blank", "raw-new", "preset", "run", "raw-edit", "structured", "blank-registry", "raw-new-registry", "preset-registry", "run-registry"} {
 		t.Run(mode, func(t *testing.T) {
 			registry := strings.HasSuffix(mode, "-registry")
@@ -95,6 +96,7 @@ func TestBuilderSaveNeverBuildsProposalAgain(t *testing.T) {
 }
 
 func TestBuilderLostReviewedDraftRefuses(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"new", "raw", "structured"} {
 		for _, loss := range []string{"restart", "expiry", "session"} {
 			t.Run(mode+"/"+loss, func(t *testing.T) {
@@ -220,6 +222,7 @@ func TestBuilderReviewedDraftBoundsAndCopies(t *testing.T) {
 
 // Retention does not turn compilation into a preview-only guard.
 func TestBuilderHeldBytesStillCompileAtSave(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	req := NewReq{Dir: f.newProject(t, "recompile"), Name: "recompile", Blank: true}
 	p, _ := f.s.PlanNew(t.Context(), req)

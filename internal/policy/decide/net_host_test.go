@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
 import (
 	"net/netip"
+	"strconv"
 	"testing"
 
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
@@ -42,5 +43,25 @@ func TestEvaluateNetCanonicalHost(t *testing.T) {
 				t.Errorf("tier %v connect %s:%d = %v %s, want allow=%v", tier, c.host, c.port, res.Verdict, res.Rule, c.allow)
 			}
 		}
+	}
+}
+
+// TestRefusedConnectAllocatesNoMoreForMoreHosts: a connect no entry admits asks every host entry whether its addresses
+// were all dropped. That question parsed each entry's name as an address first, an allocation for every host.
+func TestRefusedConnectAllocatesNoMoreForMoreHosts(t *testing.T) {
+	allocs := func(hosts int) float64 {
+		rt := &agent.RuleTable{Tier: backend.TierLandlock, Contract: &agent.Contract{Net: &agent.NetSection{}}}
+		for i := range hosts {
+			rt.Net = append(rt.Net, agent.NetRule{Proto: agent.ProtoInet, Host: "h" + strconv.Itoa(i) + ".example", Port: 443,
+				Verdict: agent.VerdictAllow, IPs: []netip.Addr{netip.AddrFrom4([4]byte{10, 0, byte(i >> 8), byte(i)})}})
+		}
+		return testing.AllocsPerRun(10, func() {
+			if res := Evaluate(rt, agent.Action{Kind: agent.ActionNetConnect, Host: "203.0.113.9", Port: 443}, backend.TierLandlock); res.Verdict != agent.VerdictRefused {
+				t.Fatalf("%v %s, want refused", res.Verdict, res.Rule)
+			}
+		})
+	}
+	if few, many := allocs(10), allocs(2000); many != few {
+		t.Errorf("%v allocations with 2,000 hosts, %v with 10", many, few)
 	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/attention-span-ai/tego/internal/check/rule"
 	"github.com/attention-span-ai/tego/internal/control/draftcompile"
 	"github.com/attention-span-ai/tego/internal/nextrun"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
@@ -14,7 +15,7 @@ import (
 
 // CheckContext is what a contract is compiled for: the run it will next govern, as the newest run of it recorded.
 // A write is refused when the compiler refuses the new text in this context, so
-// it must be the context tego rules checks in, or the dashboard refuses what tego runs (F2, F3, F17) or writes what tego
+// it must be the context tego rules checks in, or the dashboard refuses what tego runs (a profile the contract extends, an auto tier compiled at the run's tier, a program found only on the run's own exec directories) or writes what tego
 // then refuses.
 type CheckContext struct {
 	// Contract is the contract file's absolute path: where relative profile and fs entries are placed from.
@@ -52,22 +53,23 @@ func (s *Service) check(ctx context.Context, cc CheckContext) func([]byte) error
 	}
 }
 
-// relaxes is rule.EditRequest.Relaxes: the compiled count of built-in deny_read entries the text's fs.ask_read
-// entries relax, which sees through a symlink the lexical model cannot.
-func (s *Service) relaxes(ctx context.Context, cc CheckContext) func([]byte) (int, error) {
-	return func(text []byte) (int, error) {
-		if s.Compile == nil && s.Check == nil {
-			result, err := draftcompile.Check(ctx, draftcompile.Request{Machine: s.Machine, Context: s.nextrunContext(cc), Text: text})
-			return result.Relaxes, err
-		}
-		rt, err := s.compile(ctx, cc, text)
+// checkHeld is check for a "never allow" of the path t names: besides compiling the text it reads the refusal back
+// from the compiled table (agentdiff.RefusalHeld) and fails, in notHeldWords, when the table does not hold it. A test
+// compiler returns no table, so nothing is read there.
+func (s *Service) checkHeld(ctx context.Context, cc CheckContext, t rule.Target) func([]byte) error {
+	if s.noRealCompiler() {
+		return s.check(ctx, cc)
+	}
+	return func(text []byte) error {
+		result, err := draftcompile.Check(ctx, draftcompile.Request{Machine: s.Machine, Context: s.nextrunContext(cc), Text: text,
+			Probe: &draftcompile.Probe{Path: t.Path, Write: t.Kind == rule.KindWrite}})
 		if err != nil {
-			return 0, err
+			return err
 		}
-		if rt == nil {
-			return 0, nil
+		if result.Probed && !result.ProbeHeld {
+			return errors.New(notHeldWords(t, result.ProbeBy))
 		}
-		return len(rt.AskReadRelaxes), nil
+		return nil
 	}
 }
 
@@ -116,3 +118,6 @@ func (s *Service) callerContext() *config.CallerContext {
 // testCompiler says a test replaced the compiler (Service.Compile, Service.Check): it answers yes or no and returns no
 // table, so nothing can be compared.
 func (s *Service) testCompiler() bool { return s.Compile != nil || s.Check != nil }
+
+// noRealCompiler says nothing can ask the draft-compile helper: a test replaced the compiler, or there is no machine.
+func (s *Service) noRealCompiler() bool { return s.testCompiler() || s.Machine == nil }

@@ -54,7 +54,8 @@ the same race plants the file with a rename.
    its places refuses nothing that is not refused already: `redundant-rule` from the top-level
    file, silent from a profile, which cannot know its users' write entries. An entry that does not exist has no inode
    for any tier to hold, and the agent could create it: `path-missing` from the top-level file, an `unenforced` warning
-   from a profile (a preset names CI files a repository may not have). An entry each of whose places beneath a write
+   from a profile (a preset names CI files a repository may not have). *Amended 2026-12-24 (ADR 0177's note of that
+   day):* such an entry is held by the names on its way, and that finding is left for one no name can hold. An entry each of whose places beneath a write
    entry lies beneath another entry with no write entry between is `redundant-rule` from the top-level file (a link
    whose own name lies outside that entry is not). An entry at a built-in target's place never removes the target:
   both are rules, the entry's just before the target's, so a refusal the entry reaches names it as
@@ -79,7 +80,8 @@ the same race plants the file with a rename.
    is seen). There the cell is `fs.deny_write` in run_start's `best_effort`, apart from `deny_write/default`, and
    `fs.assurance: kernel` refuses such a run as it does for the built-in set (a compile error at a pinned or held tier
    landlock, exit 125 otherwise). Compile warns once per entry, "best effort at tier landlock", and prints the entry so
-   marked. Every user-facing sentence about the list says: **blocked for ordinary commands; not race-free at the
+   marked; *amended 2026-12-24:* of more than eight it prints three and a count (the note of that day). Every
+   user-facing sentence about the list says: **blocked for ordinary commands; not race-free at the
    no-root tier** (`agent.UserDenyWriteLabel`; `tools/rulecheck` holds docs/user to it).
 
 ## Rejected
@@ -97,7 +99,8 @@ the same race plants the file with a rename.
   today, which R20's tests and every tier refuse; the declared list is new, so its semantics can be the nearest-wins
   ones authors expect.
 - **Accepting a missing entry silently, or refusing creation in its parent.** The first protects nothing the agent can
-  create; the second refuses the write entry itself.
+  create; the second refuses the write entry itself. (Since 2026-12-24 the one name is refused in its parent, which the
+  held names of ADR 0177 made possible, and the parent's other names stay the write entry's.)
 
 ## Implementation notes
 
@@ -124,7 +127,7 @@ the same race plants the file with a rename.
   the set (`userDeclares`), and the entry that replaced it could be reopened by a write entry inside the place, did not
   carry the target's link spelling, and, from a profile at a dangling-symlink target, was itself dropped, so adding an
   entry loosened R20 (out/.claude/projects/x written at tier landlock and in every plane cell). The target now stays
-  (`beforeBuiltInAt` puts the entry just before it). `TestUserDenyWriteKeepsBuiltInTarget` holds each of the three
+  (`besideBuiltIns` puts the entry just before it). `TestUserDenyWriteKeepsBuiltInTarget` holds each of the three
   shapes to the refusals of the contract without the entry, `TestUserDenyWriteBesideBuiltInTarget` the indexes and plane
   rows, and `TestPlaneUserDenyWrite`'s `write-builtin-reopened` the kernel.
 - 2026-10-25: an entry was placed by where it leads alone, so `out/ci -> ../ext/ci`
@@ -203,3 +206,14 @@ the same race plants the file with a rename.
   so run_start named the plane mode and the bpflsm run exited 0, where measured `decision_plane`
   fanotify and exit 125; `TestConformanceKernel` passed on both boots (475 and 285 subtests), denywrite-alias and its
   held and kernel variants at every axis among them.
+- 2026-12-24, many entries. **Old:** each question about an entry (the write entry above it, another entry that covers
+  it, a write entry between) read every entry, so 4,000 entries cost some 24 million looks, and each had a warning of its
+  own, so a check printed 4,000 times the same three lines. **New:** the places are read once into indexes
+  (`placeIndex`, `declaredDenyWrites`) and a question walks the path's own folders, at most four looks an entry; the rows,
+  their order and the findings are the same. Of more than eight such warnings with one reason, best effort or a plane
+  needed, the writer (`WriteDiagnostics`) prints the first three, how many more there are, and their one fix. **Why:** a
+  finding no one reads past the third line hides the ones after it. The list of findings keeps every entry with its line,
+  for the dashboard's own marks, and an error is always printed. A script that counted these lines reads the contract
+  instead, or the count. `TestDenyWriteWorkGrowsWithTheEntries` counts the looks,
+  `TestThePlaceIndexesAnswerAsAScan` holds the order to the old scan on random contracts, and
+  `TestManyAlikeWarningsArePrintedInShort` the printed form.

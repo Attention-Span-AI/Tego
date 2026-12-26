@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -14,6 +14,7 @@ func TestRuleNameLabels(t *testing.T) {
 		"":                               "",
 		"unmatched":                      "Not in contract",
 		"net.resolver":                   "DNS lookup",
+		"net.lookup-probe":               "Address lookup, cannot send",
 		"held-unsupported":               "Cannot hold",
 		"host-sockets":                   "Host socket",
 		"fs.write[./out/]":               "Write: ./out/",

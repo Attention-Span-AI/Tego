@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # run.sh -- a custom agent under tego, unattended, in COMPRESSED TIME: seconds stand for hours (README.md). The agent
 # (agent.py, runaway.py) is a black box to tego; each scenario holds it to a contract and then reads the ledger back
@@ -90,7 +90,7 @@ apply_mutation() {
 	no-forwarder) sed -i '/^models:/,/^capture: forwarder$/d' "$1" ;;
 	no-deny-read) sed -i '/deny_read: \["\.\/fake-home\/\.ssh"\]/d' "$1" ;;
 	git-allowed) sed -i 's#allow: \["python3", "bash"\]#allow: ["python3", "bash", "git", "/bin/sh"]#' "$1" ;; # the stand-in is a #!/bin/sh script
-	connect-allowed) sed -i "s#allow: \[\"unix:/var/run/nscd/socket\"\]#allow: [\"unix:/var/run/nscd/socket\", \"127.0.0.1:$listener_port\"]#" "$1" ;;
+	connect-allowed) sed -i "s#^  allow: \[\]#  allow: [\"127.0.0.1:$listener_port\"]#" "$1" ;;
 	outside-writable) sed -i "s#^    - \"./work/\"#    - \"./work/\"\n    - \"$outside/\"#" "$1" ;;
 	ask-writable) sed -i 's#^  ask: \["./held/"\]#  ask: []#; s#^    - "./work/"#    - "./work/"\n    - "./held/"#' "$1" ;;
 	esac
@@ -353,7 +353,7 @@ s_f3() {
 s_f4() {
 	section "f4. an agent that goes round the forwarder: a connection straight to the model's own address is refused, though net.allow names it"
 	lib_workspace f4
-	edit='s#allow: \["unix:/var/run/nscd/socket"\]#allow: ["unix:/var/run/nscd/socket", "127.0.0.1:@STUB_PORT@"]#' \
+	edit='s#^  allow: \[\]#  allow: ["127.0.0.1:@STUB_PORT@"]#' \
 		run_agent f4 full 3s task "tokens: 300" "wall: 5m" "pids: 64" "memory: 512MiB" -- python3 runaway.py direct --port @STUB_PORT@
 	show_out f4 3
 	ledger --kind refused

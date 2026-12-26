@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -47,6 +47,7 @@ var logsLede = regexp.MustCompile(`([\d,]+) lines? · <span class="n-refused">([
 // TestLogsCountsOncePerAction: two refused connects are two refusals, not four lines: Logs says "2 refused" from one
 // run, the run page counts 2 and shows one row each, and the line page's Similar counts 2.
 func TestLogsCountsOncePerAction(t *testing.T) {
+	t.Parallel()
 	s := newServer(t, pairFixture(t))
 	c := login(t, s)
 	b := do(s, "GET", "/logs?q=43437", "127.0.0.1:8484", c).Body.String()
@@ -84,6 +85,7 @@ func TestOverviewTileMatchesLogs(t *testing.T) {
 // TestLostRunAskIsNotWaiting: an ask of a run that crashed (no run_end, not live) is not waiting: no banner, no
 // count, not on Approvals as a card, and status.json counts none; Approvals lists it as never answered.
 func TestLostRunAskIsNotWaiting(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	if err := os.Remove(filepath.Join(root, ".live", harmRun)); err != nil {
 		t.Fatal(err)

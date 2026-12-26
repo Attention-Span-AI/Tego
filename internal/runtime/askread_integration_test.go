@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,10 @@ type askReadScene struct {
 	run     *exec.Cmd
 	ended   chan struct{}
 	waitErr error
+	// skip are runs of the scene's agent that ran before: start does not take one of them for the run it started.
+	skip []string
+	// startPoll is how often start looks for the run it launched; 0 is sceneStartPoll.
+	startPoll time.Duration
 }
 
 // sceneOutputGrace is how long a scene reads `tego run`'s output after it exits (exec.Cmd.WaitDelay). A run's processes
@@ -141,14 +146,24 @@ func anchored(t *testing.T, dir string) {
 	}
 }
 
+// sceneStartPoll is how often start looks for the run it launched while that run has not ended.
+const sceneStartPoll = 10 * time.Millisecond
+
 // start launches `tego run` on the scene's contract and returns the command and the run's directory. The scene waits
 // for the command itself, once (ended): finish reads how it ended, and a test that ends with it still running has the
 // whole run killed (kill).
+//
+// A run whose agent asks for nothing can start and end between two looks: in the root suites of 12-19 a remembered
+// answer's run started in 51 ms and its agent was done a few milliseconds later, and start, which took only a live run
+// (its lock held) for the one it launched, failed with "tego run ended before its run started" on a run that had
+// started and exited 0. So once tego run has ended, start takes the run directory with a run_start line that appeared
+// under the root since the launch, and fails only when there is none.
 func (s *askReadScene) start(t *testing.T) (*exec.Cmd, string) {
 	t.Helper()
 	if s.run != nil {
 		t.Fatal("a scene starts one run")
 	}
+	before := runNamesIn(t, s.f.root)
 	run := s.tego(t, "run", filepath.Join(s.f.dir, "agent.yaml"), "--", "/bin/sh", "agent.sh")
 	run.Dir = s.f.dir
 	out := &strings.Builder{}
@@ -178,19 +193,89 @@ func (s *askReadScene) start(t *testing.T) (*exec.Cmd, string) {
 	})
 	wait := askSceneStartWait()
 	begun := time.Now()
-	for deadline := begun.Add(wait); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if dir = liveRun(t, s.f.root, true); dir != "" {
+	poll := s.startPoll
+	if poll == 0 {
+		poll = sceneStartPoll
+	}
+	look := time.NewTicker(poll)
+	defer look.Stop()
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+	for {
+		if dir = liveRunExcept(t, s.f.root, true, s.skip); dir != "" {
 			t.Logf("tego run started its run in %v", time.Since(begun).Round(time.Millisecond))
 			return run, dir
 		}
 		select {
 		case <-ended:
+			if dir = startedSince(t, s.f.root, before, s.skip); dir != "" {
+				t.Logf("tego run started and ended its run between two looks, %v after the launch (%v)",
+					time.Since(begun).Round(time.Millisecond), s.waitErr)
+				return run, dir
+			}
 			t.Fatalf("tego run ended before its run started under %s (%v)", s.f.root, s.waitErr)
-		default:
+		case <-deadline.C:
+			t.Fatalf("no live run appeared under %s within %s", s.f.root, wait)
+		case <-look.C:
 		}
 	}
-	t.Fatalf("no live run appeared under %s within %s", s.f.root, wait)
-	return nil, ""
+}
+
+// runNamesIn is the run directories under root by name; a root that does not exist yet has none.
+func runNamesIn(t *testing.T, root string) map[string]bool {
+	t.Helper()
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("read ledger root: %v", err)
+	}
+	names := map[string]bool{}
+	for _, e := range entries {
+		if e.IsDir() && ledger.IsRunID(e.Name()) {
+			names[e.Name()] = true
+		}
+	}
+	return names
+}
+
+// startedSince is the one run directory under root with a run_start line that is not in before and not in skip, or ""
+// when there is none. Two of them mean the scene cannot tell which run it launched, which fails the test.
+func startedSince(t *testing.T, root string, before map[string]bool, skip []string) string {
+	t.Helper()
+	var found []string
+	for name := range runNamesIn(t, root) {
+		dir := filepath.Join(root, name)
+		if before[name] || slices.Contains(skip, name) || !hasRunStart(dir) {
+			continue
+		}
+		found = append(found, dir)
+	}
+	if len(found) > 1 {
+		t.Fatalf("tego run ended and %d new runs with a run_start are under %s: %v", len(found), root, found)
+	}
+	if len(found) == 0 {
+		return ""
+	}
+	return found[0]
+}
+
+// liveRunExcept is liveRun that passes over the runs named in skip.
+func liveRunExcept(t *testing.T, root string, started bool, skip []string) string {
+	t.Helper()
+	for _, dir := range runDirs(t, root) {
+		if slices.Contains(skip, filepath.Base(dir)) {
+			continue
+		}
+		if held, _, err := ProbeLock(dir); err != nil || !held {
+			continue
+		}
+		if !started || hasRunStart(dir) {
+			return dir
+		}
+	}
+	return ""
 }
 
 // kill ends for good the run of a test that ended with it still running: SIGKILL to the run's own cgroup, found as
@@ -365,6 +450,11 @@ func runStartPayload(t *testing.T, evs []*record.Event) record.RunStartPayload {
 	return p
 }
 
+// sceneEndWait is how long finish waits for the run to end after its agent stopped. `tego run` reads the whole record to
+// build its summary before it exits and gives up on that after 60 s: a cycles test's record is hundreds of megabytes
+// (364 MiB after 1,000 cycles, 60 s not enough on a 2-vCPU guest), so the run ends after more than a minute.
+const sceneEndWait = 150 * time.Second
+
 // finish waits for the run, the one start returned, and returns its ledger.
 func (s *askReadScene) finish(t *testing.T, run *exec.Cmd, dir string) []*record.Event {
 	t.Helper()
@@ -380,7 +470,7 @@ func (s *askReadScene) finish(t *testing.T, run *exec.Cmd, dir string) []*record
 		if code := exitCodeOf(t, s.waitErr); code != 0 {
 			t.Fatalf("tego run exited %d\n%s", code, s.diagnose(t, dir))
 		}
-	case <-time.After(60 * time.Second):
+	case <-time.After(sceneEndWait):
 		t.Fatalf("the run did not end\n%s", s.diagnose(t, dir))
 	}
 	anchored(t, dir)
@@ -470,6 +560,24 @@ func (s *askReadScene) heldAndPaused(t *testing.T, req map[string]any) {
 	time.Sleep(300 * time.Millisecond)
 	if s.out("rc1") != "" {
 		t.Fatalf("the agent was not paused: it wrote its status %q while the read was held", s.out("rc1"))
+	}
+}
+
+// TestIntegrationSceneStartTakesARunThatEndedBetweenTwoLooks is start's own case of a run whose agent asks for
+// nothing: with its looks an hour apart, tego run starts the run and ends it after the first look, and start must
+// take that run rather than fail with "ended before its run started" (the remembered-answers scene's flake of 12-19).
+func TestIntegrationSceneStartTakesARunThatEndedBetweenTwoLooks(t *testing.T) {
+	s := newScene(t, "10s", "", "#!/bin/sh\nexit 0\n")
+	s.startPoll = time.Hour
+	run, dir := s.start(t)
+	select {
+	case <-s.ended:
+	default:
+		t.Fatal("start returned a live run: the run was live at the first look, so this run proves nothing")
+	}
+	evs := s.finish(t, run, dir)
+	if len(evs) == 0 || evs[0].Kind != record.KindRunStart {
+		t.Fatalf("the run start returned does not begin with run_start: %d lines", len(evs))
 	}
 }
 

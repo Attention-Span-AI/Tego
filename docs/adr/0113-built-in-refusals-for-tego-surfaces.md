@@ -186,17 +186,18 @@ dated Changes entry, lists the refusals of (1) to (3) as this record states them
 
 The implementation is exercised by `TestIntegrationBuiltinRefusals` at tier landlock and
 `TestRootBuiltinRefusals` at cgroup and bpflsm in the KVM root suite.
-`TestRootBuiltinRefusalsPeer` exercises native datagram decisions without the supervisor.
-The following design-level cases describe the intended coverage; the executable matrices combine them:
-TestNetlessRunCannotReachSessionBus, TestNetlessRunCannotReachX11 (pathname; abstract at ABI 6 and later, expecting the connect
-line `refused` with `builtin.host_ipc` and `net.unix_abstract_scope` true), TestNetlessRunCannotReachTmuxServer, TestNetlessRunCannotReachScreenServer,
-TestNetlessRunCannotReachRuntimeDirSocket (by connect and by datagram send), TestNetlessRunCannotReachLinkedHostSocket (with
-`/tmp` writable: a symbolic link, a hard link and a moved directory each refused at connect; the move, link and unlink
-themselves refused, and at tier landlock recorded as best effort), TestEnvironmentAddsNoException,
-TestCredentialAgentSocketStillReachable (the SSH-agent sockets), TestGpgAgentMainSocketRefused, TestAgentCannotConnectControlSocket,
-TestAgentCannotReadOtherPty, TestOwnTerminalStillWorks, TestRunOwnPtyStillWorks (`TIOCGPTPEER`, an `O_NOCTTY` open by path,
-`posix_openpt` with `/dev/ptmx` a link to `pts/ptmx`, and a race: the master closed while the open is pending gives a refusal,
-never another pty), TestSerialDeviceNotRefusedAsTerminal, TestContainerSocketNeedsExplicitAllow.
+a root test of the other tiers exercises native datagram decisions without the supervisor.
+`TestAgentCannotReadOtherPty`, `TestIntegrationBuiltinControllingTTY`, `TestIntegrationBuiltinPTYPolicy` and
+`TestIntegrationPtyPeerPreservesSession` hold the terminal rule.
+
+The decision tables and compile are held by unit tests: `TestBuiltinUnixDecisionTable` (the runtime directory's
+sockets, the X11, tmux, screen, emacs and nvim server folders, gpg-agent's sockets and the SSH-agent names, Tego's own
+sockets, container sockets with and without an exact entry), `TestBuiltinOtherTTYDecisionTable` (the numeric ptys and
+consoles refused; `/dev/pts/ptmx`, `/dev/tty` and serial devices not), `TestBuiltinBindDecisionTable`,
+`TestBuiltinSurfaceStopsAtTheDashboardRange`, `TestBuiltinRelativeEnvironmentAddsResolvedRefusals` and
+`TestBuiltinUnplaceableEnvironmentFailsClosed` (the environment adds refusals and removes none),
+`TestBuiltinRefusedAllowIsAContradiction` (an exact container-socket entry and the `container-socket-escape` warning),
+`TestBuiltinWriteRowsHaveNoOptOutOrOverlapRequirement`, `TestPtyDeliveryPolicy`.
 
 
 ## Implementation note (2026-11-03, including Round 2 review on 2026-11-04)

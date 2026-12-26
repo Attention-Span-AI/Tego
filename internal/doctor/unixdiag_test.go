@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -69,5 +69,24 @@ func TestUnixDiagAskedByDoctorOnly(t *testing.T) {
 		if want := reach == ""; (asked == 1) != want || (st.unixDiag != nil) != want {
 			t.Fatalf("reach %q: asked %d times, state %v; want asked only by doctor", reach, asked, st.unixDiag)
 		}
+	}
+}
+
+// TestUnixDiagNoteOnNixOSNamesTheModule: the note that says unix sockets are refused had no remedy; on NixOS it names
+// the module to load and the option that keeps it across boots (boot.kernelModules, with unix_diag in it).
+func TestUnixDiagNoteOnNixOSNamesTheModule(t *testing.T) {
+	no := false
+	for _, id := range []string{"nixos", "debian"} {
+		t.Run(id, func(t *testing.T) {
+			onNixOS(t, id)
+			_, notes := state(func(st *probeState) { st.unixDiag = &no }).machineMatrix(backend.TierCgroup)
+			got := notes[backend.CapUnixSockets]
+			if has := strings.Contains(got, "boot.kernelModules") && strings.Contains(got, `"unix_diag"`) && strings.Contains(got, "modprobe unix_diag"); has != (id == "nixos") {
+				t.Errorf("%s: note %q", id, got)
+			}
+			if id != "nixos" && strings.Contains(got, "nixos") {
+				t.Errorf("a machine that is not NixOS got NixOS words: %q", got)
+			}
+		})
 	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -21,10 +21,11 @@ import (
 // Native Save forms must refuse without calling any proposal planner, even when
 // the posted source could still compile.
 func TestBuilderLostReviewRefusesWithoutPlanning(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"new", "raw", "structured"} {
 		for _, condition := range []string{"lost", "changed"} {
 			t.Run(kind+"/"+condition, func(t *testing.T) {
-				f := newChangeFix(t)
+				f := newReviewedFix(t)
 				f.s.cfg.Setup = f.svc
 				var form url.Values
 				var editFile string
@@ -76,7 +77,7 @@ func TestBuilderLostReviewRefusesWithoutPlanning(t *testing.T) {
 				if condition == "lost" {
 					// Keep the dashboard session, but replace the rule service as after
 					// a restart. No retained review or composition survives.
-					service = &rules.Service{Ledger: f.root, Home: f.home, Machine: f.svc.Machine, Now: f.svc.Now}
+					service = &rules.Service{Ledger: f.root, Home: f.home, Machine: f.svc.Machine, Now: f.svc.Now, Compile: checked}
 				} else {
 					if kind == "new" {
 						editFile = filepath.Join(form.Get("dir"), "agent.yaml")

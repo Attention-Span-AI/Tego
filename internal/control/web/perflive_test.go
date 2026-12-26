@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -83,6 +83,7 @@ func TestHashRegionClock(t *testing.T) {
 // the page the layout renders when it executes every region again, from the same handler snapshot. Two requests
 // can differ even with cfg.Now fixed: a live receipt reads CLOCK_MONOTONIC for its duration and quiet tail.
 func TestLayoutTwinSamePage(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	s := newServer(t, root)
 	// Every clock read advances: two requests cannot stand in for one render snapshot.
@@ -192,6 +193,7 @@ func regionBody(b, name string) string {
 // TestRunsPaging (PF-4): Runs lists the running runs first, in their own region, then 100 others newest first, with
 // an Older runs link that pages by run id; the counts stay the whole ledger's, and the state filter keeps paging.
 func TestRunsPaging(t *testing.T) {
+	t.Parallel()
 	root := pagingFixture(t, 205)
 	s := newServer(t, root)
 	c := login(t, s)

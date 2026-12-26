@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package contracts
 
@@ -30,6 +30,10 @@ var lifecycleTestCommand func() (int, bool)
 const hangGuard = 60 * time.Second
 
 func TestMain(m *testing.M) {
+	// A race-built process sleeps one second as it exits (the race runtime's atexit_sleep_ms), and a caller waits for the
+	// exit of a helper's launcher; a helper starts with an empty environment, so the helpers are given the setting here,
+	// in every process of this binary, the helpers included.
+	helperEnv = []string{"GORACE=atexit_sleep_ms=0"}
 	if len(os.Args) > 1 && os.Args[1] == HelperCommand {
 		if executable, err := os.Executable(); err == nil {
 			if _, err := os.Stat(executable + ".traced"); err == nil {
@@ -47,6 +51,12 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(HelperMain(os.Args[2:]))
 	}
+	if os.Getenv(keptRootProbeEnv) != "" { // where this build keeps the kept slots before any test moves them
+		fmt.Printf("kept-root=%q\n", keptSlotRoot)
+		os.Exit(0)
+	}
+	// The tests' own helpers leave the user's pool, which the person's dashboard and every other test binary share.
+	OwnHelperPool()
 	if lifecycleTestCommand != nil {
 		if code, ok := lifecycleTestCommand(); ok {
 			os.Exit(code)
@@ -236,6 +246,7 @@ func TestHelperReservationSurvivesListenerClose(t *testing.T) {
 			closePipe(lease)
 		}
 	})
+	// The made-up uid has no runtime directory: its kept slots are taken by their abstract names, so all of them count.
 	for range cap(processWorkers) {
 		listener, lease, err := reserveHelper(admissionCtx(t), uid, false)
 		if err != nil {
@@ -404,6 +415,12 @@ func TestHelperChangedAuthorityRefusesBeforeRequest(t *testing.T) {
 
 func init() {
 	RegisterHelperOperation("test-wait-operation-cancel", func(ctx context.Context, payload []byte) ([]byte, error) {
+		// Kept: its worker would otherwise end at the cancellation, before it could write what it saw.
+		done, err := KeepWorker(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer done()
 		if err := os.WriteFile(string(payload)+".ready", nil, 0o600); err != nil {
 			return nil, err
 		}

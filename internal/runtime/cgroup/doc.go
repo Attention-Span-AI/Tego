@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package cgroup is the cgroup v2 manager of a run: it finds
 // the subtree this process may write (the systemd user delegation under

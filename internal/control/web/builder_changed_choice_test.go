@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -12,6 +12,7 @@ import (
 // Simple choices changed after Check must not save the previous hidden text.
 // The response asks for another Check without building a proposal on Save.
 func TestBuilderRawSimpleChangedChoiceRequiresCheck(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	c := f.ref(t, f.other)
 	_, body := f.get(t, "/rules/change?c="+c.Ref+"&view=simple")

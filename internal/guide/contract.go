@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package guide
 
@@ -24,6 +24,9 @@ type contract struct {
 	// linked is the newest run that ran this file (run_start.contract_source.path), nil for none; the compile is
 	// made in that run's context, as tego rule makes it (internal/nextrun).
 	linked *run
+	// project is the folder tego setup linked the agent to (registry.ProjectOf), "" for none: with no linked run the
+	// compile is made there, where tego run <name> runs it.
+	project string
 }
 
 // maxContracts is how many registry names the contract step compiles: registry.Places.Names' bound, after which
@@ -45,9 +48,11 @@ type contracts struct {
 
 // readContracts lists the agents the registries hold (registry.Places.Names, at most maxContracts) and compiles each
 // one as tego would compile its next run (nextrun.Compile): offline, through the machine's profile sources, in the
-// context of the newest run that ran the same file when there is one, else from the contract's own folder with no
-// tiers named, so an auto contract resolves to the machine's ceiling, as the dashboard compiles it. Nothing tego
-// setup stores reaches the compile.
+// context of the newest run that ran the same file when there is one, else in the project tego setup linked the agent
+// to, resolved there as tego run <name> resolves it (enterProject in internal/cli), else from the contract's own folder,
+// with no tiers named, so an auto contract resolves to the machine's ceiling, as the dashboard compiles it. Of what tego
+// setup stores, only the project link reaches the compile, a registry file ProjectOf reads as trusted; check.json never
+// does.
 func readContracts(ctx context.Context, in *Inputs, rs *runs) *contracts {
 	out := &contracts{}
 	m := in.Machine
@@ -78,13 +83,18 @@ func readContracts(ctx context.Context, in *Inputs, rs *runs) *contracts {
 		}
 		c := &contract{name: name}
 		out.all = append(out.all, c)
-		e, err := p.Resolve(name)
+		project, err := p.ProjectOf(name)
 		if err != nil {
-			c.err = err
-			var re *registry.Error
-			if errors.As(err, &re) {
-				c.path = re.Path
-			}
+			c.err, c.path = err, errPath(err)
+			continue
+		}
+		places := p
+		if project != "" {
+			c.project, places.Dir = project, project
+		}
+		e, err := places.Resolve(name)
+		if err != nil {
+			c.err, c.path = err, errPath(err)
 			continue
 		}
 		c.path = e.Path
@@ -93,10 +103,21 @@ func readContracts(ctx context.Context, in *Inputs, rs *runs) *contracts {
 			RuntimeDirs: in.RuntimeDirs, Exe: in.Exe}
 		if r := c.linked; r != nil {
 			cc.Cwd, cc.Tier, cc.RunCommandGrant, cc.RunDir = r.start.Cwd, r.start.Tier, r.start.RunCommandGrant, r.dir
+		} else {
+			cc.Cwd, cc.Unplaced = places.Dir, c.project == "" && e.Registry == registry.User
 		}
 		_, c.err = nextrun.Compile(ctx, m, cc, e.Data)
 	}
 	return out
+}
+
+// errPath is the file a registry error names, "" for another error.
+func errPath(err error) string {
+	var re *registry.Error
+	if errors.As(err, &re) {
+		return re.Path
+	}
+	return ""
 }
 
 // compiling is the first contract that compiles now, nil for none.

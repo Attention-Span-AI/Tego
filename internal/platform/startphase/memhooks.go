@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build tegotesthooks
 
@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"runtime/pprof"
 	"strconv"
 	"strings"
@@ -21,7 +22,8 @@ import (
 // EnvTestPhaseMem names the directory a binary built with -tags tegotesthooks writes its memory samples to: an
 // absolute path of a directory that exists. Every process of the build, the launcher and its helpers, appends one
 // line per sample to <dir>/<pid>-<role>.mem and writes a heap profile at the agent's release and a little after it
-// (<dir>/<pid>-<role>.<mark>.heap). A test build ignores it under AT_SECURE, like every TEGO_TEST_ variable.
+// (<dir>/<pid>-<role>.<mark>.heap). The sample "held" follows "steady" once the runtime has returned every freed page
+// (debug.FreeOSMemory). A test build ignores it under AT_SECURE, like every TEGO_TEST_ variable.
 const EnvTestPhaseMem = "TEGO_TEST_PHASE_MEM"
 
 // memSteadyAfter is how long after the agent's release the steady-state sample is taken: long enough for the release
@@ -63,6 +65,10 @@ func init() {
 			time.AfterFunc(memSteadyAfter, func() {
 				m.sample("steady")
 				m.profile("steady")
+				// held is what the process holds: steady less the freed pages the runtime's background
+				// scavenger had not returned yet, which depends on how busy the CPUs were.
+				debug.FreeOSMemory()
+				m.sample("held")
 			})
 		}
 	}

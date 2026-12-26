@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package claudecode
 
@@ -25,14 +25,28 @@ type fixture struct {
 	xdg, dir, reasonFile string
 }
 
+// newFixture makes the runtime directory in a short-named folder directly under TMPDIR, not in t.TempDir's folder,
+// whose name carries the subtest's: the hook shows the reason file's path cut past reason.MaxShownBytes, and the
+// goldens hold it whole, so with a long test name under a long TMPDIR (a 119-byte one in a scratch checkout) the
+// SessionStart goldens failed with the product as it is. A TMPDIR too long even for the short folder fails here,
+// saying so.
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	xdg := t.TempDir()
+	xdg, err := os.MkdirTemp("", "cc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(xdg) })
 	dir := filepath.Join(xdg, runtimeDirName, testRun)
 	if err := os.MkdirAll(filepath.Join(dir, StateDirName), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return &fixture{xdg: xdg, dir: dir, reasonFile: filepath.Join(dir, reason.FileName)}
+	f := &fixture{xdg: xdg, dir: dir, reasonFile: filepath.Join(dir, reason.FileName)}
+	if len(f.reasonFile) > reason.MaxShownBytes {
+		t.Fatalf("TMPDIR %s is too long for the hook's goldens: the reason file's path is %d bytes, past the %d the hook shows whole",
+			os.TempDir(), len(f.reasonFile), reason.MaxShownBytes)
+	}
+	return f
 }
 
 // getenv is the environment a hook inside the run sees.
@@ -158,8 +172,8 @@ var payloadNames = map[string]string{
 // stop_hook_active, after a Stop hook already kept the turn going.
 var quietPayloads = map[string]bool{"stop-repeat": true}
 
-// context is the additionalContext of a hook's JSON stdout, failing the test when stdout is not that object.
-func context(t testing.TB, stdout, event string) string {
+// additionalContext is the text a hook's JSON stdout carries as hookSpecificOutput.additionalContext, failing the test when stdout is not that object.
+func additionalContext(t testing.TB, stdout, event string) string {
 	t.Helper()
 	var o struct {
 		HookSpecificOutput struct {

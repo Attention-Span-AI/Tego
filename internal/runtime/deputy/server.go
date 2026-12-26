@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package deputy
 
@@ -100,16 +100,10 @@ func Main(args []string, pin PinFunc) int {
 	if err := confine(parent); err != nil {
 		return fatal(err)
 	}
-	hello := reply{op: opHello, pid: int32(os.Getpid())}
-	buf := make([]byte, maxReply)
-	oob := make([]byte, oobSize)
-	msg, err := hello.encode(buf)
-	if err == nil {
-		err = sendMsg(ControlFD, msg, oob, -1)
-	}
-	if err != nil {
+	if err := SayHello(ControlFD); err != nil {
 		return fatal(fmt.Errorf("hello: %w", err))
 	}
+	oob := make([]byte, oobSize)
 	// ReadyFD is a socket, since the filter allows no write but to standard error: one message, then its end of
 	// stream. The stage reads the message as confined-and-up, and an end of stream without it as a deputy that died.
 	if err := sendMsg(ReadyFD, []byte{1}, oob, -1); err != nil {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package api holds the interfaces through which a prepared enforcement handle is consumed: Handle (the
 // child stage's ruleset fd and seccomp filter, the facade's attach, detach and close), and the optional

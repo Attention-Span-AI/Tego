@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Exercises check-licenses.sh in private copies of the tree's licence files, with a stand-in go: an empty module
 # listing must fail rather than verify nothing (it once printed "verified"); a licence file on a linked package's
@@ -64,8 +64,8 @@ tree() {
 	mkdir -p "$t/scripts" "$t/LICENSES" "$t/embed"
 	cp "$here/check-licenses.sh" "$t/scripts/"
 	cp "$repo/LICENSE" "$repo/NOTICE" "$t/"
-	cp "$repo/LICENSES/GPL-2.0-only.txt" "$repo/LICENSES/BSD-2-Clause.txt" "$repo/LICENSES/LGPL-2.1-only.txt" "$repo/LICENSES/Lucide.txt" "$repo/LICENSES/Anton.txt" "$t/LICENSES/"
-	printf '/* SPDX-License-Identifier: Apache-2.0 */\n' >"$t/embed/own.css"
+	cp "$repo/LICENSES/Apache-2.0.txt" "$repo/LICENSES/GPL-2.0-only.txt" "$repo/LICENSES/BSD-2-Clause.txt" "$repo/LICENSES/LGPL-2.1-only.txt" "$repo/LICENSES/Lucide.txt" "$repo/LICENSES/Anton.txt" "$t/LICENSES/"
+	printf '/* SPDX-License-Identifier: AGPL-3.0-only */\n' >"$t/embed/own.css"
 	printf '<svg><symbol id="logo"/><symbol id="i-kite"/></svg>\n' >"$t/embed/sprite.svg"
 	{
 		echo "===== example.com/m v1.0.0 ====="
@@ -185,7 +185,7 @@ dist() { # dist NAME [FILE-TO-LEAVE-OUT]
 		cd "$tmp/good"
 		leave="${2:-none}"
 		set --
-		for f in LICENSE NOTICE THIRD_PARTY_NOTICES.txt LICENSES/GPL-2.0-only.txt LICENSES/BSD-2-Clause.txt LICENSES/LGPL-2.1-only.txt LICENSES/Lucide.txt LICENSES/Anton.txt; do
+		for f in LICENSE NOTICE THIRD_PARTY_NOTICES.txt LICENSES/Apache-2.0.txt LICENSES/GPL-2.0-only.txt LICENSES/BSD-2-Clause.txt LICENSES/LGPL-2.1-only.txt LICENSES/Lucide.txt LICENSES/Anton.txt; do
 			[ "$f" = "$leave" ] || set -- "$@" "$f"
 		done
 		tar -czf "$d/tego_0.0.0_licenses.tar.gz" "$@"

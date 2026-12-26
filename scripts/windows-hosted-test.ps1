@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Only GitHub's Windows runner executes this. Linux stand-ins never run it.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'

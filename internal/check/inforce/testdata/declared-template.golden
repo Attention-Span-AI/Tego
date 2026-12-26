@@ -79,7 +79,7 @@ Limits: When the run is stopped or slowed down.
 
 Always on: Protections every run gets, written in no rules file.
   - Can never read the usual secret files: SSH and cloud keys, browser profiles, .env files and similar  [built in]
-  - Can never change files that would run code outside the agent: git hooks, shell startup files and agent settings, where a run finds any in the folders it can change  [built in]
+  - Can never change files that would run code outside the agent: git hooks, shell startup files, agent settings and the user's systemd units, where a run finds any in the folders it can change  [built in]
   - Can write the standard data devices /dev/null, /dev/zero, /dev/full, /dev/random and /dev/urandom, which hold no file; no other device  [built in]
   - Cannot reach session services, non-SSH credential agents, system D-Bus, X11 or the listed multiplexer and editor sockets; protects their folders from changes  [built in]
   - Cannot reach tego's control sockets or local control ports; its own runtime folder stays available  [built in]

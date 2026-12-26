@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -50,6 +50,9 @@ func (l *Loop) askLineName(n *notif, q pathQuery, h *heldAskOpen) string {
 }
 
 type askOpenKernel interface {
+	// PrepareAskOpen pins what the open names, with the task's own reach: a name behind another process's /proc entries is
+	// errAnotherProcess (walkOwn), an open the kernel would refuse over a symlink or a sticky folder's file is its errno
+	// (followFacts, stickyCreate), and nobody is asked about either.
 	PrepareAskOpen(pathQuery, int) (*heldAskOpen, error)
 	// CompleteAskOpen reopens h with the agent's flags and delivers it; check, when set, is put to the reopened
 	// descriptor before ADDFD|SEND, and its error leaves the descriptor undelivered (askOpenDeliveryError).
@@ -77,14 +80,14 @@ func (k sysKernel) PrepareAskOpen(q pathQuery, flags int) (*heldAskOpen, error) 
 		return nil, err
 	}
 	h := &heldAskOpen{fd: -1, creds: creds, umask: mask}
+	var st unix.Stat_t
 	err = runAskOpenAs(creds, mask, func() error {
 		walk := q
 		walk.create = flags&unix.O_CREAT != 0
 		var e error
-		if h.fd, h.missing, h.name, e = walkExec(walk, true); e != nil {
+		if h.fd, h.missing, h.name, e = walkOwn(walk, true); e != nil {
 			return e
 		}
-		var st unix.Stat_t
 		if e = unix.Fstat(h.fd, &st); e != nil {
 			return e
 		}
@@ -106,6 +109,13 @@ func (k sysKernel) PrepareAskOpen(q pathQuery, flags int) (*heldAskOpen, error) 
 		}
 		return nil
 	})
+	if err == nil && h.missing == "" && flags&(unix.O_CREAT|unix.O_EXCL) == unix.O_CREAT {
+		// CompleteAskOpen reopens the pin through /proc/self/fd, whose directory is no sticky one, so the kernel's check of
+		// the file's own directory is made here (heldStickyCreate makes it for the deputy's reopen).
+		if dir, level, sticky := stickyFolder(h.resolved, unix.S_IFREG); sticky {
+			err = stickyCreate(&dir, &st, creds.FSUID, level)
+		}
+	}
 	if err != nil {
 		if h.fd >= 0 {
 			_ = unix.Close(h.fd)
@@ -275,6 +285,9 @@ func (r heldIdentityRefused) Error() string { return "held-read identity refused
 func replyLost(err error) bool { return errors.Is(err, sys.ErrNotifReplyLost) }
 
 func fsAskRule(rt *agent.RuleTable, p string) *agent.FSRule {
+	if rt.AnotherUsersFolderAt(p) != "" { // no approval is for a place in another user's folder (ADR 0174 D21)
+		return nil
+	}
 	var best *agent.FSRule
 	for i := range rt.FSAsk {
 		r := &rt.FSAsk[i]
@@ -402,7 +415,8 @@ func (l *Loop) heldNameRefused(resolved string) (rule string, reason record.Reas
 // a denial, a timeout or an unavailable broker refuses it, and an alternate delivers the file the person named in
 // its place (completeAlternate). A kernel that opens alternates gives the request its check (Request.Alternates). A
 // live block of h that lands while the person decides withdraws the request, and one in force when the answer is
-// back refuses the open whatever the answer, under the block's rule (liveHeld).
+// back refuses the open whatever the answer, under the block's rule (liveHeld). A create that an earlier answer covers
+// (takeReplace) is completed on that answer, and nobody is asked.
 func (l *Loop) completeHeldAskOpen(n *notif, r *reader, q pathQuery, flags int, h *heldAskOpen, name string, g *gate.Decision, rule *agent.FSRule, op string) bool {
 	k := l.k.(askOpenKernel)
 	refuse := func(reason record.Reason, name string) {
@@ -465,7 +479,15 @@ func (l *Loop) completeHeldAskOpen(n *notif, r *reader, q pathQuery, flags int, 
 		}
 		return hit
 	}
-	decision, err := l.askHeldUnless(n, req, func() bool { _, hit := live(); return hit })
+	var decision ask.Decision
+	var err error
+	if askID, covered := l.takeReplace(n, h); covered && g == nil {
+		// The person's yes to the change that freed this name covers its create too: the open goes on as one they
+		// approved, through every check below, and its line names that ask.
+		n.askID, decision.Approved = askID, true
+	} else {
+		decision, err = l.askHeldUnless(n, req, func() bool { _, hit := live(); return hit })
+	}
 	// The decision owns the alternate's descriptor, if it carries one; nothing past this function holds it.
 	defer decision.CloseAlternate()
 	if n.gone {
@@ -533,7 +555,11 @@ func (l *Loop) completeHeldAskOpen(n *notif, r *reader, q pathQuery, flags int, 
 			return nil
 		}
 	}
+	l.at(n, stageSend)
 	fd, err := k.CompleteAskOpen(n.id, h, flags, mode, check)
+	if err == nil || replyLost(err) {
+		l.settle(n) // ADDFD|SEND is one ioctl: the task is released, or the kernel holds the notification as answered
+	}
 	var identity heldIdentityRefused
 	if err != nil && errors.As(err, &identity) {
 		l.metrics.orphaned.Add(1)
@@ -689,7 +715,11 @@ func (l *Loop) completeAlternate(n *notif, r *reader, q pathQuery, flags int, h 
 		return true
 	}
 	atomic.StoreUint32(&n.sent, 1) // ADDFD+SEND releases the thread: R23a, as in completeHeldAskOpen
+	l.at(n, stageSend)
 	got, err := alt.DeliverFD(n.id, fd, flags)
+	if err == nil || replyLost(err) {
+		l.settle(n)
+	}
 	if err != nil {
 		if replyLost(err) {
 			n.answered = true

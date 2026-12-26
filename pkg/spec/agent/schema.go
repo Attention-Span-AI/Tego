@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -196,10 +196,12 @@ var contractSchema = mapping(map[string]*field{
 		"apparmor_assume_root_namespace": scalar(enumCheck("apparmor_assume_root_namespace", "true", "false")),
 	}), "no writable path", "write `fs: {}` for no writable path, or remove the key"),
 	"net": nullRefused(mapping(map[string]*field{
-		"assurance": scalar(enumCheck("assurance", "best-effort", "kernel")),
-		"allow":     seq(scalar(checkEndpoint)),
-		"ask":       seq(scalar(checkAskEndpoint)),
-		"listen":    nullRefused(seq(scalar(nonEmpty("listen endpoint"))), "listener control is absent", "write `listen: []` to refuse binds, or list bind endpoints"),
+		"mode":        scalar(enumCheck("net mode", NetModeOpen)),
+		"assurance":   scalar(enumCheck("assurance", "best-effort", "kernel")),
+		"allow":       seq(scalar(checkEndpoint)),
+		"ask":         seq(scalar(checkAskEndpoint)),
+		"listen":      nullRefused(seq(scalar(nonEmpty("listen endpoint"))), "listener control is absent", "write `listen: []` to refuse binds, or list bind endpoints"),
+		"own_servers": scalar(enumCheck("own_servers", "true", "false")),
 		"ingress": nullRefused(seq(requiring(mapping(map[string]*field{
 			"from": scalar(nonEmpty("source prefix")),
 			"to":   scalar(nonEmpty("listener endpoint")),
@@ -237,7 +239,7 @@ var contractSchema = mapping(map[string]*field{
 			"allow":   seq(scalar(nonEmpty("path"))),
 			"methods": seq(scalar(nonEmpty("method"))),
 		}), "host")),
-	}), "the network is unrestricted", "write `net: {}` to refuse all, or remove the key"),
+	}), "only name lookups, Tego's own endpoints and the models' hosts are reached", "write `net: {}` to refuse all, or `net: {mode: open}` to allow every destination"),
 	"exec": nullRefused(mapping(map[string]*field{
 		// allow, deny and ask: a key with nothing under it parsed as absent, which flips the mode (ADR 0048 (1): the
 		// mode is the keys present). A null allow is refused only where it does flip it: when the merged section is
@@ -255,6 +257,7 @@ var contractSchema = mapping(map[string]*field{
 	}), "exec is unrestricted", "write `exec: {}` to refuse all, or remove the key"),
 	"env": mapping(map[string]*field{
 		"pass": nullRefused(seq(scalar(checkEnvName)), "the whole environment is passed", "write `pass: []` to pass nothing, or remove the key"),
+		"keep": nullRefused(seq(scalar(checkEnvName)), "no variable that looks like a credential is kept", "list the variables to keep, or remove the key"),
 		"deny": nullRefused(seq(scalar(checkEnvName)), "nothing is denied", "write `deny: []` to deny nothing, or remove the key"),
 		"mask": seq(scalar(checkEnvName)),
 		"set":  freeMap(checkEnvName, scalar(checkEnvValue)),
@@ -284,6 +287,7 @@ var contractSchema = mapping(map[string]*field{
 		"provider": scalar(nonEmpty("provider")),
 		"host":     scalar(checkHost),
 		"port":     number(scalar(intRange("port", 1, 65535))),
+		"tls":      scalar(enumCheck("tls", "true", "false")),
 		// Declared backends a run's model requests may be rerouted to, live (R32, ADR 0127); validateModelRoutes
 		// reads the cross-field rules.
 		"routes": seq(requiring(mapping(map[string]*field{
@@ -318,7 +322,7 @@ var contractSchema = mapping(map[string]*field{
 	"setuid":           scalar(enumCheck("setuid", "true", "false")),
 	"host_sockets":     scalar(enumCheck("host_sockets", "true", "false")),
 	"keep_descendants": scalar(enumCheck("keep_descendants", "true", "false")),
-	"harness":          scalar(enumCheck("harness", "auto", "claude-code", "codex", "generic", "none")),
+	"harness":          scalar(enumCheck("harness", "auto", "claude-code", "codex", "pi", "generic", "none")),
 	// The reason channel's own keys (ADR 0077).
 	"reason": nullRefused(mapping(map[string]*field{
 		"reads": scalar(enumCheck("reason reads", "auto", "on", "off")),
@@ -328,6 +332,7 @@ var contractSchema = mapping(map[string]*field{
 		"timeout":     nullRefused(scalar(checkAskTimeout), "default timeout", "write a positive duration or remove the key"),
 		"max_pending": nullRefused(number(scalar(intRange("max_pending", 1, 64))), "default 64 pending requests", "write an integer 1..64 or remove the key"),
 		"on_timeout":  nullRefused(scalar(enumCheck("ask on_timeout", "refuse", "refuse_always")), "default refuse", "write refuse or refuse_always, or remove the key"),
+		"remember":    nullRefused(scalar(checkAskRemember), "answers kept for the run only", "write a duration from 1m to 30d or remove the key"),
 	}), "default approval configuration", "write ask: {} for defaults, or remove the key"),
 
 	"gate": nullRefused(mapping(map[string]*field{
@@ -820,23 +825,28 @@ func suggest(key string, fields map[string]*field) string {
 		names = append(names, k)
 	}
 	sort.Strings(names)
-	best, bestDist := "", 4
-	for _, k := range names {
-		if d := editDistance(key, k); d < bestDist {
-			best, bestDist = k, d
-		}
-	}
-	if best != "" {
+	if best := Nearest(key, names, 3); best != "" {
 		return fmt.Sprintf("did you mean %q?", best)
 	}
 	return "known fields: " + strings.Join(names, ", ")
 }
 
-// editDistance is the Levenshtein distance, small inputs only.
+// Nearest is the one of known that the fewest slips turn into word, each a letter changed, added, dropped or swapped with
+// the next one; "" when every one takes more than within. Of two as near, the first in the alphabet.
+func Nearest(word string, known []string, within int) string {
+	best, bestDist := "", within+1
+	for _, k := range known {
+		if d := editDistance(word, k); d < bestDist || d == bestDist && best != "" && k < best {
+			best, bestDist = k, d
+		}
+	}
+	return best
+}
+
+// editDistance is how many letters to change, add, drop or swap with the next one turn a into b; small inputs only.
 func editDistance(a, b string) int {
 	ra, rb := []rune(a), []rune(b)
-	prev := make([]int, len(rb)+1)
-	cur := make([]int, len(rb)+1)
+	before, prev, cur := make([]int, len(rb)+1), make([]int, len(rb)+1), make([]int, len(rb)+1)
 	for j := range prev {
 		prev[j] = j
 	}
@@ -848,8 +858,11 @@ func editDistance(a, b string) int {
 				cost = 0
 			}
 			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+			if i > 1 && j > 1 && ra[i-1] == rb[j-2] && ra[i-2] == rb[j-1] {
+				cur[j] = min(cur[j], before[j-2]+1)
+			}
 		}
-		prev, cur = cur, prev
+		before, prev, cur = prev, cur, before
 	}
 	return prev[len(rb)]
 }

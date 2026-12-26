@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -13,6 +13,7 @@ import (
 // Check reviews B after an editor opened at A. Only a later change to C must
 // invalidate that review; the historical A-to-B warning is not a Save guard.
 func TestBuilderReviewAfterConcurrentEdit(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"raw", "structured"} {
 		for _, again := range []bool{false, true} {
 			condition := "save-reviewed-B"
@@ -20,7 +21,7 @@ func TestBuilderReviewAfterConcurrentEdit(t *testing.T) {
 				condition = "refuse-unreviewed-C"
 			}
 			t.Run(kind+"/"+condition, func(t *testing.T) {
-				f := newChangeFix(t)
+				f := newReviewedFix(t)
 				c := f.ref(t, f.other)
 				target := "/rules/change"
 				_, body := f.get(t, target+"?c="+c.Ref+"&view=full")

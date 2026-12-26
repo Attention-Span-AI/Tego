@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -17,9 +17,10 @@ import (
 // HTML removes the first LF after a textarea's opening tag. The rendered editor
 // and Save form must preserve blank lines that belong to the reviewed YAML.
 func TestBuilderNewLeadingNewlinesSurviveRenderedForms(t *testing.T) {
+	t.Parallel()
 	for _, leading := range []int{0, 1, 2} {
 		t.Run(fmt.Sprintf("leading-%d", leading), func(t *testing.T) {
-			f := newChangeFix(t)
+			f := newReviewedFix(t)
 			f.s.cfg.Setup = f.svc
 			dir := filepath.Join(f.proj, "leading-newline")
 			if err := os.Mkdir(dir, 0700); err != nil {
@@ -52,7 +53,7 @@ func TestBuilderNewLeadingNewlinesSurviveRenderedForms(t *testing.T) {
 					t.Fatalf("%s Save form changed reviewed bytes: want %q, got %q", view, want, got)
 				}
 			}
-			w = postSave(t, f.s, "/rules/new", builderParsedNewForm(t, body, "builder-save"), own, "", f.c)
+			w = post(f.s, "/rules/new", builderParsedNewForm(t, body, "builder-save"), own, "", f.c)
 			if w.Code != http.StatusSeeOther {
 				t.Fatalf("Save reviewed blank lines: %d %s", w.Code, w.Body.String())
 			}

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -126,10 +126,10 @@ var lentSinks = map[string]map[int]bool{
 	"strconv.FormatUint":           nil,
 	// The plane's live-block fill pass (ADR 0023): the kernel's fill reads this process's
 	// descriptor table and finds each row's template by its descriptor's number, so the numbers sys.LendAll lends
-	// are encoded as the templates' keys, written, read and deleted inside the one lease. PlaneFillBlockKeys is an
+	// are encoded as the templates' keys, written, read and deleted inside the one lease. PlaneFillKeys is an
 	// encoder; the three wants-map calls take its keys and keep none past the callback, which deletes them before
 	// it returns (cgroup's fillBlocks).
-	modulePath + "/internal/bpf.PlaneFillBlockKeys":              nil,
+	modulePath + "/internal/bpf.PlaneFillKeys":                   nil,
 	modulePath + "/internal/runtime/enforce/cgroup.putWantsRoom": {1: true},
 	modulePath + "/internal/runtime/enforce/cgroup.readWants":    {1: true},
 	modulePath + "/internal/runtime/enforce/cgroup.deleteWants":  {1: true},

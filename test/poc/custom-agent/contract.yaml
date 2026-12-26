@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # The contract an unattended custom agent runs under (README.md). run.sh and soak.sh fill in the @...@ names (the
 # stand-in model's port, the record level, the limits, the ask timeout) and write the result outside the workspace;
@@ -32,8 +32,8 @@ exec:
   allow: ["python3", "bash"]
 net:
   # Nothing is reached directly: the forwarder is the one route out and is admitted by the run itself.
-  # glibc's name-service cache socket is allowed so the programs' own lookups stay quiet.
-  allow: ["unix:/var/run/nscd/socket"]
+  # The name-service socket is not allowed: beside net.dns.mode: off the daemon would resolve names for the run, which the two contradict (ADR 0174 D13).
+  allow: []
   dns:
     mode: "off"
 env:

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -39,6 +39,7 @@ func fileSum(t *testing.T, p string) string {
 // for review again, with no additional write. The Save button posts as a plain form, so a browser with
 // JavaScript gets the re-planned page too.
 func TestStaleSaveRecovers(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	ref := f.ref(t, f.source)
 	edit := url.Values{"c": {ref.Ref}, "op": {"remove"}, "key": {"exec.allow"}, "v": {"git"}}
@@ -103,6 +104,7 @@ func TestStaleSaveRecovers(t *testing.T) {
 // TestStaleWideningGetsTheNewAck: a widening refused as stale comes back with the acknowledgement of the
 // change planned on the file now (the old one is bound to the old text), and saving with it lands.
 func TestStaleWideningGetsTheNewAck(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	ref := f.ref(t, f.source)
 	q := url.Values{"c": {ref.Ref}, "base": {ref.Base}, "op": {"add"}, "key": {"fs.write"}, "v": {"./more/"}}
@@ -240,6 +242,7 @@ func TestSavedPageTurnsLiveNowInPlace(t *testing.T) {
 // undoes nothing, goes back to Change rules read again (no stale base: the page has none in its address), and says
 // so in Undo's words, not Save's.
 func TestStaleUndoSaysSo(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	ref := f.ref(t, f.source)
 	form := url.Values{"c": {ref.Ref}, "base": {ref.Base}, "op": {"remove"}, "key": {"exec.allow"}, "v": {"git"}}

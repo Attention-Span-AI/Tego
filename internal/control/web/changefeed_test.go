@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -117,6 +117,7 @@ func TestLogsChangesOnlyByContext(t *testing.T) {
 // verdict does not; the live timeline's poll after the line before the change brings the change row with the new
 // rows, and after the newest line brings none.
 func TestRuleChangeRows(t *testing.T) {
+	t.Parallel()
 	s, _, _ := savedWithBlock(t)
 	c := login(t, s)
 	logs := do(s, "GET", "/logs", "127.0.0.1:8484", c).Body.String()

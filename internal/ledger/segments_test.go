@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
@@ -861,35 +861,42 @@ func TestSegmentThatIsASymbolicLink(t *testing.T) {
 	}
 }
 
-// TestWriterRefusesASplitRun: this build's Writer neither appends to a split run nor resumes one, and writes nothing
-// into it: not a line, not an events.jsonl beside the segments.
-func TestWriterRefusesASplitRun(t *testing.T) {
+// TestWriterRefusesARecordThatIsNotOne: a directory whose record files are not one record is never appended to, and
+// nothing is written into it: events.jsonl beside segments, and segments with a hole in their numbers. (A run split
+// by the Writer itself is resumed: TestWriterResumesASplitRun.)
+func TestWriterRefusesARecordThatIsNotOne(t *testing.T) {
 	for _, tc := range []struct {
 		name string
+		cuts func(cuts []int) []int
 		prep func(t *testing.T, dir string)
+		want string
 	}{
-		{"segments only", func(t *testing.T, dir string) {}},
-		{"events.jsonl beside them", func(t *testing.T, dir string) {
+		{"events.jsonl beside segments", func(c []int) []int { return []int{c[1]} }, func(t *testing.T, dir string) {
 			if err := os.WriteFile(filepath.Join(dir, EventsFile), []byte("x\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-		}},
+		}, SegmentName(0)},
+		{"a hole in the numbers", func(c []int) []int { return []int{c[0], c[1]} }, func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, SegmentName(1))); err != nil {
+				t.Fatal(err)
+			}
+		}, SegmentName(1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, data, _ := closedRunDir(t, 3)
 			cuts := lineCuts(data)
 			live := data[:cuts[2]] // run_end dropped: a lost run a Writer could be asked to resume
-			writeSegmented(t, dir, live, []int{cuts[1]})
+			writeSegmented(t, dir, live, tc.cuts(cuts))
 			tc.prep(t, dir)
 			before := dirListing(t, dir)
 			for _, opts := range [][]Option{{WithExistingRunDir()}, {WithExistingRunDir(), WithExistingFiles()}} {
 				w, err := Open(dir, testRef, append([]Option{WithAnchor(&memAnchor{})}, opts...)...)
 				if err == nil {
 					_ = w.Close(record.RunEndPayload{Reason: record.RunEndExit})
-					t.Fatal("a Writer opened a split run")
+					t.Fatal("a Writer opened a record that is not one")
 				}
-				if !errors.Is(err, ErrUnverified) || !strings.Contains(err.Error(), SegmentName(0)) {
-					t.Fatalf("Open = %v, want ErrUnverified naming the segment", err)
+				if !errors.Is(err, ErrSplitRecord) || !errors.Is(err, ErrUnverified) || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("Open = %v, want ErrSplitRecord naming %s", err, tc.want)
 				}
 			}
 			if after := dirListing(t, dir); !slices.Equal(after, before) {
@@ -923,8 +930,8 @@ func dirListing(t *testing.T, dir string) []string {
 	return out
 }
 
-// TestGCOnASplitFolder: the sweep never writes into a lost split run, and retention removes a split run's folder
-// whole, as it removes any run's.
+// TestGCOnASplitFolder: the sweep ends a lost split run in its last segment and writes no other file, and retention
+// removes a split run's folder whole, as it removes any run's.
 func TestGCOnASplitFolder(t *testing.T) {
 	root := t.TempDir()
 	now := fixedStart.Add(40 * 24 * time.Hour)
@@ -951,24 +958,39 @@ func TestGCOnASplitFolder(t *testing.T) {
 		return nil
 	}
 	lostDir := filepath.Join(root, lost.ID)
-	before := dirListing(t, lostDir)
+	anchor := &memAnchor{}
+	names := func() []string {
+		ents, err := os.ReadDir(lostDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, e := range ents {
+			out = append(out, e.Name())
+		}
+		return out
+	}
+	before := names()
 	// Not yet old enough to remove: the sweep alone.
 	rep, err := GC(context.Background(), root, 100*24*time.Hour, false, WithNow(func() time.Time { return now }),
-		WithSweepHook(hook), WithWriterOptions(WithAnchor(&memAnchor{})))
+		WithSweepHook(hook), WithWriterOptions(WithAnchor(anchor)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !errors.Is(rep.Errors[lost.ID], ErrUnverified) {
-		t.Errorf("the sweep of a split lost run reported %v, want ErrUnverified", rep.Errors[lost.ID])
+	if e := rep.Errors[lost.ID]; e != nil {
+		t.Errorf("the sweep of a split lost run reported %v", e)
 	}
-	if slices.Contains(rep.Swept, lost.ID) {
-		t.Errorf("a split lost run was reported swept: %+v", rep)
+	if !slices.Contains(rep.Swept, lost.ID) || !slices.Contains(hooked, lost.ID) {
+		t.Errorf("a split lost run was not swept: %+v, hooked %v", rep, hooked)
 	}
-	if !slices.Contains(hooked, lost.ID) {
-		t.Errorf("the orphan's tree was not given to the sweep hook: %v", hooked)
+	if after := names(); !slices.Equal(after, before) {
+		t.Fatalf("the sweep added or removed a file of a split run:\n before %v\n after  %v", before, after)
 	}
-	if after := dirListing(t, lostDir); !slices.Equal(after, before) {
-		t.Fatalf("the sweep wrote into a split run:\n before %v\n after  %v", before, after)
+	if s := stateOf(t, lostDir); s != StateEnded {
+		t.Fatalf("the swept split run is %s, want ended", s)
+	}
+	if _, err := verifyErr(t, lostDir, anchor); err != nil {
+		t.Fatalf("the swept split run does not verify against its anchor: %v", err)
 	}
 	// Old enough: both folders go, segments and all.
 	rep, err = GC(context.Background(), root, keep, false, WithNow(func() time.Time { return now }),

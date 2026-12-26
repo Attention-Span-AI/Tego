@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package runscope is the one rule for run membership: whether a cgroup path is a tego run's, read from the path
 // alone, and whether the calling process is outside every run. The path has two answers, kept apart on purpose

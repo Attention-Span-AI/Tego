@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -59,6 +59,7 @@ func TestNoBooleanAckInTemplates(t *testing.T) {
 // Two GETs of the same preview render the same Act panel (the Ack has no nonce or clock), so the live region keeps its
 // hash. The inline path (live.js, X-Tego-Inline) carries the Ack the same way.
 func TestWideningAckBound(t *testing.T) {
+	t.Parallel()
 	s, c, contract, _ := askServer(t)
 	line := "/runs/" + actRun + "/lines/3"
 	preview := do(s, "GET", line+"?a=allow&level=1", "127.0.0.1:8484", c).Body.String()

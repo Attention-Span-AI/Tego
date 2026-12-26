@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package openai
 
@@ -70,6 +70,49 @@ func TestChatCompletionWithoutCachedDetails(t *testing.T) {
 		`{"id":"c","model":"gpt-x","usage":{"prompt_tokens":12,"completion_tokens":7,"prompt_tokens_details":null}}`))
 	if err != nil || !sameUsage(f.Usage, record.Usage{Input: 12, Output: 7}) {
 		t.Fatalf("facts %+v, err %v", f, err)
+	}
+}
+
+// DeepSeek and Moonshot (Kimi) count the cached part of the prompt in a field of their own beside the details. The
+// fixtures are the forms their API references show (read on 2026-12-23): DeepSeek's prompt_cache_hit_tokens beside
+// prompt_cache_miss_tokens (the guide "Context Caching", and the chat completion reference's example), and Moonshot's
+// cached_tokens, also beside a details object that states only cache_write_tokens.
+func TestAProvidersOwnCachedTokenField(t *testing.T) {
+	for name, c := range map[string]struct {
+		usage string
+		want  record.Usage
+	}{
+		"deepseek, its field alone": {`{"prompt_tokens":100,"completion_tokens":11,"total_tokens":111,"prompt_cache_hit_tokens":64,"prompt_cache_miss_tokens":36}`,
+			record.Usage{Input: 36, Output: 11, CacheRead: 64}},
+		"deepseek, both": {`{"prompt_tokens":7,"completion_tokens":11,"total_tokens":18,"prompt_tokens_details":{"cached_tokens":0},"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":7}`,
+			record.Usage{Input: 7, Output: 11}},
+		"moonshot, its field alone": {`{"prompt_tokens":30,"completion_tokens":5,"total_tokens":35,"cached_tokens":10}`,
+			record.Usage{Input: 20, Output: 5, CacheRead: 10}},
+		"moonshot, beside a write count": {`{"prompt_tokens":373,"completion_tokens":93,"total_tokens":466,"cached_tokens":100,"prompt_tokens_details":{"cache_write_tokens":256}}`,
+			record.Usage{Input: 17, Output: 93, CacheRead: 100, CacheWrite: 256}},
+		"the details come first": {`{"prompt_tokens":30,"completion_tokens":5,"cached_tokens":10,"prompt_tokens_details":{"cached_tokens":4}}`,
+			record.Usage{Input: 26, Output: 5, CacheRead: 4}},
+	} {
+		for _, shape := range []string{"whole", "stream"} {
+			body, ct := `{"id":"c","model":"m","usage":`+c.usage+`}`, "application/json"
+			if shape == "stream" {
+				body, ct = "data: "+body+"\n\n"+chatStreamTail, "text/event-stream"
+			}
+			f, err := parse(t, ChatCompletionsPath, chatReq, answer(200, ct, body))
+			if err != nil || !sameUsage(f.Usage, c.want) {
+				t.Errorf("%s, %s: usage %+v, err %v, want %+v", name, shape, f.Usage, err, c.want)
+			}
+		}
+	}
+	for _, bad := range []string{
+		`{"prompt_tokens":5,"completion_tokens":1,"cached_tokens":6}`,
+		`{"prompt_tokens":5,"completion_tokens":1,"prompt_cache_hit_tokens":-1}`,
+		`{"prompt_tokens":5,"completion_tokens":1,"cached_tokens":0,"cached_tokens":5}`,
+		`{"prompt_tokens":5,"completion_tokens":1,"prompt_cache_hit_tokens":0,"prompt_cache_hit_tokens":5}`,
+	} {
+		if _, err := parse(t, ChatCompletionsPath, chatReq, answer(200, "application/json", `{"id":"c","model":"m","usage":`+bad+`}`)); !errors.Is(err, ErrSchema) {
+			t.Errorf("%s: err %v, want ErrSchema", bad, err)
+		}
 	}
 }
 
@@ -289,8 +332,8 @@ func TestResponsesStreamWithoutAUsableCompletedEventIsUnreadable(t *testing.T) {
 	ok := "data: " + completedEvent(`"usage":{"input_tokens":5,"output_tokens":1}`) + "\n\n"
 	for name, body := range map[string]string{
 		"none":        "data: " + `{"type":"response.output_text.delta","delta":"x"}` + "\n\n",
-		"incomplete":  "data: " + `{"type":"response.incomplete","response":{"id":"r","usage":{"input_tokens":5,"output_tokens":1}}}` + "\n\n",
-		"failed":      "data: " + `{"type":"response.failed","response":{"id":"r","usage":{"input_tokens":5,"output_tokens":1}}}` + "\n\n",
+		"incomplete":  "data: " + `{"type":"response.incomplete","response":{"id":"r","usage":null}}` + "\n\n",
+		"failed":      "data: " + `{"type":"response.failed","response":{"id":"r","usage":null}}` + "\n\n",
 		"twice":       ok + ok,
 		"no usage":    "data: " + completedEvent(`"usage":null`) + "\n\n",
 		"no response": "data: " + `{"type":"response.completed"}` + "\n\n",
@@ -323,11 +366,26 @@ func TestPathClassification(t *testing.T) {
 		{"POST", "/v1/responses", pathResponses},
 		{"post", "/v1/responses", pathResponses},
 		{"GET", "/v1/chat/completions", pathOther},
-		{"POST", "/V1/chat/completions", pathOther},
 		{"POST", "/v1/chat/completions;x", pathOther},
+		// The endpoints under a host's own prefix: Groq's, OpenRouter's, Fireworks', Z.ai's, DeepSeek's (none at all).
+		{"POST", "/openai/v1/chat/completions", pathChat},
+		{"POST", "/api/v1/chat/completions", pathChat},
+		{"POST", "/inference/v1/chat/completions", pathChat},
+		{"POST", "/api/coding/paas/v4/chat/completions", pathChat},
+		{"POST", "/chat/completions", pathChat},
+		{"POST", "/openai/v1/responses", pathResponses},
+		{"GET", "/openai/v1/chat/completions", pathOther},
+		{"POST", "/openai/v1/chat/completions;x", pathOther},
+		{"POST", "/api/v1/chat/completions/x", pathOther},
+		{"POST", "/api/v1/chatcompletions", pathOther},
+		{"POST", "/api/v1/embeddings", pathOther},
+		{"GET", "/api/v1/models", pathSilent},
+		{"GET", "/api/v1/models/user", pathSilent},
+		{"POST", "/api/v1/models/user", pathOther},
+		{"GET", "/api/v1/models/x/generate", pathOther},
+		{"GET", "/api/v1/key", pathOther},
 		{"POST", "/v1/chat%2Fcompletions", pathChat}, // as the upstream may read it: usage is read, an error answer states none
 		{"POST", "/v1/chat%252Fcompletions", pathOther},
-		{"POST", "/openai/v1/chat/completions", pathOther},
 		{"POST", "/v1/completions", pathOther},
 		{"POST", "/v1/embeddings", pathOther},
 		{"POST", "/v1/responses/resp_1/cancel", pathOther},
@@ -459,6 +517,36 @@ func TestATruncatedAnswerIsNeverReadable(t *testing.T) {
 		// Its note is the cut-off one, never the advice to ask the API for usage in the stream.
 		if got := noteOf(err); got != derive.NoteAnswerCutOff {
 			t.Errorf("%s: truncated: note %q, want %q", name, got, derive.NoteAnswerCutOff)
+		}
+	}
+}
+
+// Cache writes are their own counter where the usage object gives them (details.cache_write_tokens, ADR 0037): they are
+// inside the prompt count, so Input is the prompt less the cached and the written parts, and CacheWrite is the written
+// part, which a price table prices at the model's cache_write_per_mtok and no longer at the input rate. A write count
+// larger than what is left of the prompt, a negative one, or one written twice makes the answer unreadable.
+func TestCacheWriteTokensAreTheirOwnCounter(t *testing.T) {
+	f, err := parse(t, ChatCompletionsPath, chatReq, answer(200, "application/json",
+		`{"id":"c","model":"gpt-x","usage":{"prompt_tokens":20,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":4,"cache_write_tokens":6}}}`))
+	if err != nil || !sameUsage(f.Usage, record.Usage{Input: 10, Output: 7, CacheRead: 4, CacheWrite: 6}) {
+		t.Fatalf("chat: usage %+v, err %v, want input 10, cache read 4, cache write 6", f.Usage, err)
+	}
+	f, err = parse(t, ResponsesPath, `{"model":"gpt-x"}`, answer(200, "application/json",
+		`{"id":"r","usage":{"input_tokens":50,"input_tokens_details":{"cached_tokens":20,"cache_write_tokens":10},"output_tokens":9}}`))
+	if err != nil || !sameUsage(f.Usage, record.Usage{Input: 20, Output: 9, CacheRead: 20, CacheWrite: 10}) {
+		t.Fatalf("responses: usage %+v, err %v", f.Usage, err)
+	}
+	for _, bad := range []string{
+		`{"prompt_tokens":10,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":4,"cache_write_tokens":7}}`,
+		`{"prompt_tokens":10,"completion_tokens":1,"prompt_tokens_details":{"cache_write_tokens":-1}}`,
+		`{"prompt_tokens":10,"completion_tokens":1,"prompt_tokens_details":{"cache_write_tokens":1,"cache_write_tokens":2}}`,
+		// two counts whose sum wraps past the integer range must not pass the check and leave a negative input
+		`{"prompt_tokens":10,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":4611686018427387904,"cache_write_tokens":4611686018427387904}}`,
+		`{"prompt_tokens":10,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":9223372036854775807,"cache_write_tokens":9223372036854775807}}`,
+		`{"prompt_tokens":10,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":1,"cache_write_tokens":9223372036854775807}}`,
+	} {
+		if _, err := parse(t, ChatCompletionsPath, chatReq, answer(200, "application/json", `{"id":"c","model":"m","usage":`+bad+`}`)); !errors.Is(err, ErrSchema) {
+			t.Errorf("%s: err %v, want ErrSchema", bad, err)
 		}
 	}
 }

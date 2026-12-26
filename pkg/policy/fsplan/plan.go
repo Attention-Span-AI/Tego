@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package fsplan computes the path and held-reference portion of a Landlock
 // filesystem plan. It performs no I/O; callers supply resolved compile names or
@@ -43,14 +43,12 @@ func (g *Grants) FirstCover(target string) int {
 	if g == nil {
 		return best
 	}
-	for cur := target; ; cur = filepath.Dir(cur) {
+	for cur := range Lineage(target) {
 		if i, ok := g.at[cur]; ok && (best < 0 || i < best) {
 			best = i
 		}
-		if cur == "/" || cur == "." || filepath.Dir(cur) == cur {
-			return best
-		}
 	}
+	return best
 }
 
 // Target identifies a deny target. Ref is an index into the caller's immutable

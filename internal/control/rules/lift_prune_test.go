@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -21,6 +21,7 @@ import (
 // fixture's runs, which started before both changes, and once with the only run of the file started after them by its
 // run_start line (a clock set back), where only the live block the older change recorded on that run keeps it.
 func TestUndoAfterPruneLiftsNoBlockAnotherChangeHolds(t *testing.T) {
+	t.Parallel()
 	for _, late := range []bool{false, true} {
 		t.Run(fmt.Sprint("run started after the changes ", late), func(t *testing.T) {
 			lf := newLiftFixture(t)
@@ -38,11 +39,14 @@ func TestUndoAfterPruneLiftsNoBlockAnotherChangeHolds(t *testing.T) {
 			ctx := context.Background()
 			c := lf.ref(t, lf.contract)
 			h, err := lf.applyReviewed(t, ctx, ChangeReq{Ref: c.Ref, Base: c.Base,
-				Edits: []Edit{{"add", "fs.deny_write", "./out/"}}, AlsoNow: []string{run}})
+				Edits: []Edit{{"remove", "fs.write", "./out/"}}, AlsoNow: []string{run}})
 			if err != nil || h.ID == "" || len(h.Live) != 1 || !h.Live[0].OK {
 				t.Fatalf("the older change: %+v %v", h, err)
 			}
 			for i := range rulefile.KeepChanges + 1 {
+				if err := os.MkdirAll(filepath.Join(lf.proj, fmt.Sprintf("d%d", i)), 0o700); err != nil {
+					t.Fatal(err)
+				}
 				c = lf.ref(t, lf.contract)
 				if a, err := lf.applyReviewed(t, ctx, ChangeReq{Ref: c.Ref, Base: c.Base,
 					Edits: []Edit{{"add", "fs.deny_read", fmt.Sprintf("./d%d/", i)}}}); err != nil || a.ID == "" {
@@ -51,7 +55,7 @@ func TestUndoAfterPruneLiftsNoBlockAnotherChangeHolds(t *testing.T) {
 			}
 			c = lf.ref(t, lf.contract)
 			e, err := lf.applyReviewed(t, ctx, ChangeReq{Ref: c.Ref, Base: c.Base,
-				Edits: []Edit{{"remove", "fs.write", "./out/"}}, AlsoNow: []string{run}})
+				Edits: []Edit{{"add", "fs.deny_write", "./out/"}}, AlsoNow: []string{run}})
 			if err != nil || e.ID == "" {
 				t.Fatalf("the newer change: %+v %v", e, err)
 			}

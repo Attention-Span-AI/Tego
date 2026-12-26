@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/agentknow"
 	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 )
@@ -187,10 +188,14 @@ func TestRefusedRenameOntoAFileThatRunsLater(t *testing.T) {
 // TestLaterFilesHoldTheEngineSet: the engine's built-in deny_write set (agent.BuiltInDenyWriteNames) holds what a
 // change makes run code outside the run when something next reads it, so a refused write to any of it reads High
 // here, in a project and in the home directory: a file by its own name, and a folder the set holds whole by each
-// file in it that laterFiles names, since the folder also holds what an agent writes for itself on every run. A name
+// file in it that laterFiles or agentknow names, since the folder also holds what an agent writes for itself on every run. A name
 // the set gains that laterFiles and startupFiles leave out fails here, instead of reading Medium on the dashboard.
 func TestLaterFilesHoldTheEngineSet(t *testing.T) {
 	write := func(p string) Severity { return groupSeverity(&Group{Class: "fs", Subject: p, Write: true}, "", nil) }
+	later := slices.Clone(laterFiles)
+	for _, a := range agentknow.Agents {
+		later = append(later, a.RunsLater...)
+	}
 	for _, name := range agent.BuiltInDenyWriteNames() {
 		for _, dir := range []string{"/w/proj/", "/home/u/"} {
 			p := dir + name
@@ -198,7 +203,7 @@ func TestLaterFilesHoldTheEngineSet(t *testing.T) {
 				continue
 			}
 			var files []string
-			for _, s := range laterFiles {
+			for _, s := range later {
 				if rest, ok := strings.CutPrefix(s, "/"+name+"/"); ok {
 					files = append(files, p+"/"+strings.TrimSuffix(rest, "/"))
 				}
@@ -209,7 +214,7 @@ func TestLaterFilesHoldTheEngineSet(t *testing.T) {
 			}
 			for _, f := range files {
 				if sev := write(f); sev != SevHigh {
-					t.Errorf("%s, a file laterFiles names in the engine's %s, reads %v on a refused write", f, name, sev)
+					t.Errorf("%s, a file laterFiles or agentknow names in the engine's %s, reads %v on a refused write", f, name, sev)
 				}
 			}
 		}

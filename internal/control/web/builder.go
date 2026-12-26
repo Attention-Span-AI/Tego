@@ -1,10 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
 import (
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/attention-span-ai/tego/internal/control/rules"
@@ -63,6 +64,34 @@ func builderLines(text, source string, decisions []rules.Decision) []builderLine
 	return out
 }
 
+// presetLabel names a built-in preset by its outcome (ADR 0068's promises, as labels).
+func presetLabel(name string) string {
+	switch strings.TrimPrefix(name, "tego/") {
+	case "no-secrets":
+		return "Keep secrets out"
+	case "no-prod":
+		return "Only hosts I list"
+	case "repo-only-writes":
+		return "Only write in the project"
+	case "ci":
+		return "CI job guard"
+	}
+	return name
+}
+
+// presetChoiceWords is the builder's sentence for a contract with no rule chosen. The shared message names the ids
+// the command line takes; the form shows labels, so the page names every choice by its label.
+func presetChoiceWords() string {
+	var labels []string
+	for _, p := range rules.Presets() {
+		labels = append(labels, presetLabel(p.Name))
+	}
+	if len(labels) < 2 {
+		return "Pick at least one of the rules you set."
+	}
+	return "Pick at least one of the rules you set: " + strings.Join(labels[:len(labels)-1], ", ") + " or " + labels[len(labels)-1] + "."
+}
+
 func newBuilderErrors(p *rules.NewPlan, view, mode string) []builderError {
 	var out []builderError
 	fieldOf := func(msg string) string {
@@ -93,6 +122,9 @@ func newBuilderErrors(p *rules.NewPlan, view, mode string) []builderError {
 			field = "builder-run"
 		case strings.Contains(low, "preset"):
 			field = "builder-presets"
+			if strings.HasPrefix(msg, "Pick at least one preset") {
+				msg = presetChoiceWords()
+			}
 		case strings.Contains(low, "name"):
 			field = "builder-name"
 		case strings.Contains(low, "folder") || strings.Contains(low, "directory"):
@@ -113,7 +145,7 @@ func newBuilderErrors(p *rules.NewPlan, view, mode string) []builderError {
 	}
 	for _, msg := range p.Diagnostics {
 		if strings.HasPrefix(msg, "error:") {
-			out = append(out, builderError{Field: fieldOf(msg), Message: msg})
+			out = append(out, builderError{Field: fieldOf(msg), Message: builderFault(msg)})
 		}
 	}
 	// The required source choice remains actionable even when an earlier preflight refuses.
@@ -121,6 +153,27 @@ func newBuilderErrors(p *rules.NewPlan, view, mode string) []builderError {
 		out = append(out, builderError{Field: "builder-run", Message: "Choose a finished run first."})
 	}
 	return out
+}
+
+// faultPosition is the start of a compile diagnostic: the contract file's path, the line and the column.
+var faultPosition = regexp.MustCompile(`^(?:.*/)?([^/:]+\.ya?ml):(\d+):(\d+):\s*`)
+
+// builderFault words one compile diagnostic for the person at the form: the fault first and once (the diagnostic's
+// own "error:" marks are dropped: the page already says it is a problem), then where it is, by the file's name and
+// line. The folders above the file are the machine's and are left out.
+func builderFault(msg string) string {
+	for {
+		rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(msg), "error:"))
+		if rest == strings.TrimSpace(msg) {
+			break
+		}
+		msg = rest
+	}
+	msg = strings.TrimSpace(msg)
+	if m := faultPosition.FindStringSubmatch(msg); m != nil {
+		return msg[len(m[0]):] + " (" + m[1] + ", line " + m[2] + ")"
+	}
+	return msg
 }
 
 func builderErrorText(es []builderError, key string) string {

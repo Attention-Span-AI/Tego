@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -39,7 +39,16 @@ type AskConfig struct {
 	MaxPending int      `yaml:"max_pending,omitempty"`
 	// OnTimeout is ask.on_timeout; CompileAskConfig always sets it (AskOnTimeoutRefuse when the key is absent).
 	OnTimeout AskOnTimeout `yaml:"on_timeout,omitempty"`
+	// Remember is ask.remember: a person's "always" answers also stand in the agent's later runs, each for this long
+	// from when its request was first held (ADR 0175). Zero, the default, keeps them for the run, as they always were.
+	Remember Duration `yaml:"remember,omitempty" json:",omitempty"`
 }
+
+// The bounds of ask.remember.
+const (
+	AskRememberMin = time.Minute
+	AskRememberMax = 30 * 24 * time.Hour
+)
 
 func CompileAskConfig(c *Contract) (*AskConfig, error) {
 	if c == nil {
@@ -121,6 +130,15 @@ func CompileAskConfig(c *Contract) (*AskConfig, error) {
 				return nil, fmt.Errorf("ask.on_timeout requires a string")
 			}
 			p.OnTimeout = AskOnTimeout(value.Value)
+		case "remember":
+			if value.ShortTag() != "!!str" {
+				return nil, fmt.Errorf("ask.remember requires a duration string")
+			}
+			d, e := ParseDuration(value.Value)
+			if e != nil || time.Duration(d) < AskRememberMin || time.Duration(d) > AskRememberMax {
+				return nil, fmt.Errorf("ask.remember must be at least 1m and at most 30d")
+			}
+			p.Remember = d
 		default:
 			return nil, fmt.Errorf("ask: unknown field %q", key.Value)
 		}
@@ -145,6 +163,14 @@ func CompileAskConfig(c *Contract) (*AskConfig, error) {
 		return nil, fmt.Errorf("ask timeout must be positive and at most 1h; max_pending must be 1..64")
 	}
 	return p, nil
+}
+
+func checkAskRemember(v string) (string, string) {
+	d, e := ParseDuration(v)
+	if e != nil || time.Duration(d) < AskRememberMin || time.Duration(d) > AskRememberMax {
+		return "ask.remember must be at least 1m and at most 30d", "write a duration such as 7d, or remove the key to keep answers for the run only"
+	}
+	return "", ""
 }
 
 func checkAskTimeout(v string) (string, string) {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -204,6 +204,7 @@ func TestBuiltinFIFOMetadataErrorsFailCompilation(t *testing.T) {
 }
 
 func TestBuiltinFIFOBudgetProtectsUninventoriedSubtree(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for i := 0; i < 4097; i++ {
 		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%d", i)), nil, 0o600); err != nil {
@@ -224,6 +225,7 @@ func TestBuiltinFIFOBudgetProtectsUninventoriedSubtree(t *testing.T) {
 // holding a few sockets. Those directory names must not spend the budget meant for the files the walk stats, or the
 // next real folder (systemd, pulse) is refused whole and the FIFO in it is protected only by that blanket refusal.
 func TestBuiltinFIFOBudgetIsNotSpentOnDirectoryNames(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	gnupg := filepath.Join(dir, "gnupg")
 	for i := 0; i < 4043; i++ {
@@ -256,6 +258,7 @@ func TestBuiltinFIFOBudgetIsNotSpentOnDirectoryNames(t *testing.T) {
 
 // The directory count has its own bound: past it the folder that would be the next to open is refused whole.
 func TestBuiltinFIFODirectoryBudgetProtectsUninventoriedSubtree(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for i := 0; i < builtinFIFODirs+1; i++ {
 		if err := os.Mkdir(filepath.Join(dir, fmt.Sprintf("d%d", i)), 0o700); err != nil {
@@ -343,5 +346,35 @@ func TestBuiltinFIFOCheckNamesTheFolderAndTheLoop(t *testing.T) {
 	got := render(ds)
 	if err == nil || !strings.Contains(got, "cannot stat FIFO inventory entry "+filepath.Join(dir, "loop")) || !strings.Contains(got, "too many levels of symbolic links") {
 		t.Fatalf("FIFO diagnostic lacks the entry or the loop: %v %s", err, got)
+	}
+}
+
+// TestCredentialAgentExceptionsDoNotFollowTheEnvironment: the sockets a built-in refusal excepts are a fixed list of
+// names; an SSH_AUTH_SOCK (or any variable) that points a socket there changes no decision.
+func TestCredentialAgentExceptionsDoNotFollowTheEnvironment(t *testing.T) {
+	probes := []string{"/run/user/4242/gnupg/S.gpg-agent", "/run/user/4242/gnupg/S.gpg-agent.extra", "/run/user/4242/bus",
+		"/run/user/4242/gnupg/S.gpg-agent.ssh", "/run/user/4242/openssh_agent", "/run/user/4242/mine-agent.sock"}
+	decide := func() map[string]string {
+		f := newFixture(t)
+		rt, _ := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\ntier: landlock\nhost_sockets: true\n"))
+		out := map[string]string{}
+		for _, p := range probes {
+			out[p] = rt.Builtins.UnixRule(p, false)
+		}
+		return out
+	}
+	t.Setenv("SSH_AUTH_SOCK", "")
+	want := decide()
+	if want[probes[0]] != BuiltinHostIPC || want[probes[3]] != "" {
+		t.Fatalf("the baseline decisions are not the built-ins': %v", want)
+	}
+	for _, p := range probes {
+		t.Setenv("SSH_AUTH_SOCK", p)
+		got := decide()
+		for _, q := range probes {
+			if got[q] != want[q] {
+				t.Errorf("SSH_AUTH_SOCK=%s changed the decision for %s: %q, was %q", p, q, got[q], want[q])
+			}
+		}
 	}
 }

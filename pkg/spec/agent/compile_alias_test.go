@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 )
@@ -456,4 +458,165 @@ func TestCompileRefusesAnAbsentRowUnderAnExecDirectorysOtherName(t *testing.T) {
 		}
 	}
 	t.Errorf("no refusal naming the absent row under %s:\n%s", alias, render(ds))
+}
+
+// TestCompileOtherNameBeneathALockedFolder: compile confirms each other name the mount table gives a denied file by a
+// look at it. A folder of the user's own on that name's way that its owner may not search hides the name from the look,
+// and the agent can give the search back in a later run: the compile is refused, naming the folder. Another account's
+// folder there keeps the answer (the name is not confirmed, and the agent reaches no name past that folder either).
+func TestCompileOtherNameBeneathALockedFolder(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root searches a folder whatever its mode")
+	}
+	f := newFixture(t)
+	alt := filepath.Join(f.home, "alt")
+	alias := filepath.Join(alt, "proj")
+	same := bindStandIn(t, f.project, alias, nil)
+	mi := mountTableFile(t, f, [2]string{f.project, alias})
+	lock(t, alt)
+	c := f.load("version: 0\nname: t\ncommand: [\"python\"]\n")
+	rt, ds, err := Compile(c, f.machine, f.opts(WithMountInfo(mi), same)...)
+	if err == nil || rt != nil || lockedRefusal(ds, alt) == nil {
+		t.Fatalf("a folder of this user's that may not be searched, %s, on the way to another name of %s, compiled (table %v, "+
+			"error %v), or was refused without naming it:\n%s", alt, filepath.Join(f.project, ".env"), rt != nil, err, render(ds))
+	}
+	asAnotherAccount(t)
+	rt, ds, err = Compile(c, f.machine, f.opts(WithMountInfo(mi), same)...)
+	if err != nil || findFS(rt, FSDenyRead, filepath.Join(f.project, ".env")) == nil {
+		t.Fatalf("another account's folder on the way to another name refused the compile, or left the .env without its row: "+
+			"%v\n%s", err, render(ds))
+	}
+	if r := findFS(rt, FSDenyRead, filepath.Join(alias, ".env")); r != nil {
+		t.Errorf("a name past another account's folder that may not be searched, unconfirmed, got a row: %+v", r)
+	}
+}
+
+// TestOtherNamesBeneathALockedFolder: a live block takes its file's other names outside any compile (OtherNames), where
+// nothing refuses for a name that could not be looked at, and the agent may give a folder of its own its mode back
+// later in the run. So the name a bind gives the project past a folder of the agent's own at mode 000 is listed, and
+// every name the table gives is listed when the file's own look is refused (EPERM) or the machine failed it (EIO).
+func TestOtherNamesBeneathALockedFolder(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root searches a folder whatever its mode")
+	}
+	f := newFixture(t)
+	alt := filepath.Join(f.home, "alt")
+	alias := filepath.Join(alt, "proj")
+	var o compileOptions
+	bindStandIn(t, f.project, alias, nil)(&o)
+	mi := mountTableFile(t, f, [2]string{f.project, alias})
+	env, shown := filepath.Join(f.project, ".env"), filepath.Join(alias, ".env")
+	lock(t, alt)
+	if names, err := otherNamesFrom(mi, o.fileID, env); err != nil || !slices.Contains(names, shown) {
+		t.Errorf("a block of %s takes %q (%v), want the name past the locked folder, %s", env, names, err, shown)
+	}
+	for _, failed := range []error{unix.EPERM, unix.EIO} {
+		fileID := func(p string) (uint64, uint64, error) {
+			if p == env {
+				return 0, 0, &os.PathError{Op: "stat", Path: p, Err: failed}
+			}
+			return o.fileID(p)
+		}
+		if names, err := otherNamesFrom(mi, fileID, env); err != nil || !slices.Contains(names, shown) {
+			t.Errorf("the look at %s failed (%v): a block of it takes %q (%v), want %s", env, failed, names, err, shown)
+		}
+	}
+}
+
+// TestOtherNameRowAtANameIsTheDenyRows: two deny_read entries whose other names meet at one name give that name one
+// row, and where one of them is an fs.ask_read entry the row is the plain deny entry's: an approval of the ask row would
+// open the name for the other denied file too. Here the ask entry lies beneath another account's folder, so its other
+// names are listed unconfirmed, and a later bind over the same mount point shows the other entry's file there.
+func TestOtherNameRowAtANameIsTheDenyRows(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root searches a folder whatever its mode")
+	}
+	f := newFixture(t)
+	asked, denied, shown := filepath.Join(f.root, "p", "a"), filepath.Join(f.root, "q", "a"), filepath.Join(f.root, "y", "a")
+	for _, file := range []string{asked, denied, shown} {
+		mkdir(t, filepath.Dir(file))
+		f.file(file, "x", 0o600)
+	}
+	deniedID := identityOf(t, denied)
+	mi := filepath.Join(f.root, "mountinfo")
+	table := "1 0 8:1 / / rw - ext4 disk rw\n2 1 8:1 " + filepath.Dir(asked) + " " + filepath.Dir(shown) + " rw - ext4 disk rw\n" +
+		"3 1 8:1 " + filepath.Dir(denied) + " " + filepath.Dir(shown) + " rw - ext4 disk rw\n"
+	if err := os.WriteFile(mi, []byte(table), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mt, err := loadMountTable(mi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock(t, filepath.Dir(asked))
+	asAnotherAccount(t)
+	k := &compiler{rt: &RuleTable{FS: []FSRule{
+		{Path: asked, Resolved: asked, Kind: FSDenyRead, AskRead: true},
+		{Path: denied, Resolved: denied, Kind: FSDenyRead},
+	}}, o: compileOptions{fileID: func(p string) (uint64, uint64, error) {
+		if p == shown { // the later bind covers the earlier one there
+			return deniedID.dev, deniedID.ino, nil
+		}
+		var st syscall.Stat_t
+		if err := syscall.Stat(p, &st); err != nil {
+			return 0, 0, &os.PathError{Op: "stat", Path: p, Err: err}
+		}
+		return uint64(st.Dev), st.Ino, nil //nolint:unconvert // st.Dev is a uint32 on some architectures
+	}}}
+	k.acc = newAccess(&k.o)
+	(&aliasPass{k: k, mt: mt}).denyReads()
+	r := findFS(k.rt, FSDenyRead, shown)
+	if r == nil || r.AskRead || r.AliasOf != denied {
+		t.Fatalf("the row at %s is %+v, want the plain deny row of %s:\n%s", shown, r, denied, render(k.ds.list))
+	}
+}
+
+// TestCompileOtherNameOfAFileBeneathAnotherAccountsFolder: a denied file beneath another account's folder that the
+// compile may not search cannot be looked at, so no other name of it can be confirmed; a bind of the file itself shows
+// it under a name past that folder, which the agent may reach. Every name the mount table gives it is then denied
+// unconfirmed: a row at a name that shows another file now refuses more, never less.
+func TestCompileOtherNameOfAFileBeneathAnotherAccountsFolder(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root searches a folder whatever its mode")
+	}
+	f := newFixture(t)
+	docker := filepath.Join(f.home, ".docker")
+	mkdir(t, docker)
+	config := filepath.Join(docker, "config.json")
+	f.file(config, "{}", 0o600)
+	pub := filepath.Join(f.home, "pub")
+	mkdir(t, pub)
+	shown := filepath.Join(pub, "config.json")
+	f.file(shown, "{}", 0o600)
+	mi := mountTableFile(t, f, [2]string{config, shown})
+	lock(t, docker)
+	asAnotherAccount(t)
+	rt, ds, err := Compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\n"), f.machine, f.opts(WithMountInfo(mi))...)
+	if err != nil || findFS(rt, FSDenyRead, config) == nil {
+		t.Fatalf("another account's folder above a built-in entry refused the compile, or left %s without a row: %v\n%s", config, err, render(ds))
+	}
+	if r := findFS(rt, FSDenyRead, shown); r == nil || r.AliasOf != config {
+		t.Errorf("the name a bind of %s gives it past another account's folder, %s, has no deny_read row of it: %+v", config, shown, r)
+	}
+}
+
+// asAnotherAccount makes compile read every place of the test's own as another account's for the rest of the test
+// (searchOwner), and as older than the compile, as another account's places are: the test made them just now, and a
+// kept refusal by a place that changed while the compile ran says to compile again (TestKeptRefusalPinned).
+func asAnotherAccount(t *testing.T) {
+	t.Helper()
+	owner, since := searchOwner, accessSince
+	t.Cleanup(func() { searchOwner, accessSince = owner, since })
+	searchOwner = func() int { return os.Getuid() + 1 }
+	accessSince = func() unix.Timespec { return unix.Timespec{Sec: 1 << 40} }
+}
+
+// rootsPlacesAreNotTheAgents makes compile read only the test user's places as the agent's for the rest of the test,
+// where the test names root as the agent and compiles as another user: a closed folder of root's on the machine the
+// tests run on (/run/podman, on GitHub's runners) is then another account's, and says nothing of the compile under test.
+func rootsPlacesAreNotTheAgents(t *testing.T) {
+	t.Helper()
+	owner := searchOwner
+	t.Cleanup(func() { searchOwner = owner })
+	searchOwner = os.Getuid
 }

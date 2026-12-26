@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
@@ -23,6 +23,8 @@ import (
 // ledger fixture in the tree BEFORE the read path learned segments: it was made once, by this file's renderer
 // (renderOneFileReports) run from a scratch copy of the tree at the commit before segments.go, and committed as it
 // came. TestOneFileLayoutUnchanged renders the same reports from the code under test and compares every byte.
+// A fixture whose bytes change later has its lines replaced by hand with what the reader then says, and only the fields
+// its bytes decide (its size, its line count, the line and offset an error names) may differ from the lines that stood.
 //
 // Per run it holds: Verify over the files with no anchor, in the integrity scope the vectors use and in the
 // schema scope `tego events --verify` uses, and with the anchor where the vector or fixture has one; the state; the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package agents supplies the Agents page's view, including recorded runs, scan
 // coverage, observed refusals and remembered discoveries. No page launches a scan.
@@ -10,7 +10,7 @@
 // Relations use current recorded facts. Only a usable latest scan establishes
 // omission; historical, failed or unreadable scans request a rescan. A busy
 // store lock reads the checked last committed snapshot without writing.
-// The found list comes from scans. Tego refuses ordinary writes to these files, even with a whole-home grant at tier landlock; this was shown in guest row whole-home-landlock. With the anchor and ledger outside the home, a whole-home grant with direct reads can leave these files readable at landlock; that read case is derived from code and is owed in a guest. The stages shown for a run do not depend on this list.
+// The found list comes from scans. Tego refuses ordinary writes to these files, even with a whole-home grant at tier landlock. With the anchor and ledger outside the home, a whole-home grant with direct reads can leave these files readable at landlock; that read case is derived from code and is owed in a guest. The stages shown for a run do not depend on this list.
 // The list never proves that nothing else runs. Same-user processes outside Tego
 // can change both files, too. This is the existing own-state limit, GAPS C52.
 // Records keep nested deny rule names but not their resolved own-state relation

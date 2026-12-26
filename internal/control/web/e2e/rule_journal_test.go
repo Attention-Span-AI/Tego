@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -28,7 +28,9 @@ import (
 // (TestRuleBlockWritesAndBacksUp, the rulefile and rules packages) or through the dashboard alone
 // (TestRulesChangeJourney, TestDemoNeverAllow).
 
-// journalContract lets the agent run /bin/sh and /bin/cat and write under out/.
+// journalContract lets the agent run /bin/sh, /bin/cat and /bin/ls and write under out/. The ls stays when the test takes
+// cat away: where the core tools are one program file (Ubuntu 25.10 and later), giving the file its first tool back is a
+// change the comparison calls mixed, not the widening this test is about.
 const journalContract = `version: 0
 name: e2e-journal
 command: ["/bin/sh"]
@@ -36,7 +38,7 @@ tier: landlock
 fs:
   write: ["./out/"]
 exec:
-  allow: ["/bin/sh", "/bin/cat"]
+  allow: ["/bin/sh", "/bin/cat", "/bin/ls"]
 net: {}
 env:
   pass: ["PATH", "HOME"]

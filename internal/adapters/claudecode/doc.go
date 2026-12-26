@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package claudecode is the Claude Code adapter (Layer 3): `tego hook claude-code`, the command hook that turns the
 // run's new refusals into Claude Code hook output, with a cursor for each harness and a two-step claim for parallel delivery hooks
@@ -38,7 +38,8 @@
 // TEGO_CLAUDE_SETTINGS for a wrapper. The launcher makes the file; nothing of Claude Code's own (~/.claude,
 // CLAUDE_CONFIG_DIR, a project's .claude/) is written.
 //
-// Imports: the standard library, golang.org/x/sys/unix, pkg/spec/reason and pkg/spec/harness only in its
-// non-test files (depguard claudecode-imports, on top of adapters-never-import-engine)
+// Imports: the standard library, golang.org/x/sys/unix, internal/platform/beneath, internal/platform/sys,
+// pkg/spec/reason and pkg/spec/harness only in its non-test files (depguard claudecode-imports, on top of
+// adapters-never-import-engine)
 // Must not import: the engine, internal/ledger, internal/check, internal/cli, internal/bpf, github.com/cilium/ebpf
 package claudecode

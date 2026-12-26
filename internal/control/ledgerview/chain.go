@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/ledger"
+	"github.com/attention-span-ai/tego/pkg/spec/record/chaincheck"
 )
 
 // The chain check's bounds: a run with more lines than MaxLines (the run page's own bound), or an events file
@@ -54,6 +55,9 @@ type Chain struct {
 	Live bool
 	// Reason is what failed (broken) or why nothing was checked (unchecked).
 	Reason string
+	// Code is the broken chain's reason code (CHAIN.md §8, chaincheck.Reason: "id-mismatch", "anchor-mismatch", ...), "" for
+	// a chain that is not broken. A page that words a break by its kind reads this, never the text of Reason.
+	Code string
 }
 
 // Verified reports whether the chain verified, for templates.
@@ -159,6 +163,7 @@ func verifyNow(ctx context.Context, dir, id, anchor string) (Chain, *ledger.Anch
 	switch ledger.VerdictOf(rep, verr) {
 	case ledger.Unverified:
 		c.State, c.Reason = ChainBroken, brokenReason(verr)
+		_, c.Code = chaincheck.Reason(rep, verr, nil)
 		switch {
 		case rep.AtLine:
 			// A line of its own broke the walk: the chain holds through the lines before it.
@@ -211,10 +216,12 @@ type chainEntry struct {
 	at   time.Time
 }
 
-// chainFlight is one check of a key in progress; done is closed once c is set.
+// chainFlight is one check of a key in progress; done is closed once c is set. told is set, under chainMu, when an asker
+// that does not wait was answered "being verified": its page is open on that and needs a redraw when the check lands.
 type chainFlight struct {
 	done chan struct{}
 	c    Chain
+	told bool
 }
 
 const (
@@ -248,23 +255,19 @@ func chainFor(ctx context.Context, root string, k chainKey, wait bool) (Chain, b
 			// chain.log through the view, as `now` did, not from disk: the view is never more than chainTTL old, and
 			// the overview's 20 verdicts run out together, so 20 checks each reading the file read it 20 times.
 			f := startFlight(k)
-			go func() {
-				// Bounded by verifyTimeout; not tied to the request, which ends first.
-				c, head := verifyNow(context.Background(), k.dir, k.id, k.anchor)
-				land(k, head, f, c)
-				if otherVerdict(e.c, c) {
-					Open(root).bump()
-				}
-			}()
+			// Bounded by verifyTimeout; not tied to the request, which ends first.
+			go finishFlight(context.Background(), root, k, f, &e.c)
 		}
 		chainMu.Unlock()
 		return e.c, false
 	}
 	if f := chainFlights[k]; f != nil {
-		chainMu.Unlock()
 		if !wait {
+			f.told = true
+			chainMu.Unlock()
 			return unchecked(k.id, "being verified"), true
 		}
+		chainMu.Unlock()
 		select {
 		case <-f.done:
 			return f.c, false
@@ -274,20 +277,28 @@ func chainFor(ctx context.Context, root string, k chainKey, wait bool) (Chain, b
 	}
 	f := startFlight(k)
 	chainMu.Unlock()
-	c, head := verifyNow(ctx, k.dir, k.id, k.anchor)
-	land(k, head, f, c)
-	if kept && otherVerdict(e.c, c) {
-		// The anchor's answer for the run changed since e was reached (chain.log changed under it) and so did the
-		// verdict.
-		Open(root).bump()
+	var was *Chain
+	if kept {
+		// The anchor's answer for the run changed since e was reached (chain.log changed under it).
+		was = &e.c
 	}
-	return c, false
+	return finishFlight(ctx, root, k, f, was), false
 }
 
-// otherVerdict reports whether c is a verdict (verified or broken) that is not was: another state, or a break at
-// another line.
+// finishFlight runs f's check, keeps its verdict and moves the store's revision when an open page needs a redraw: an
+// asker was told "being verified", or the verdict is not the one was (the kept one, nil when none) that pages show.
+func finishFlight(ctx context.Context, root string, k chainKey, f *chainFlight, was *Chain) Chain {
+	c, head := verifyNow(ctx, k.dir, k.id, k.anchor)
+	if land(k, head, f, c) || (was != nil && otherVerdict(*was, c)) {
+		Open(root).bump()
+	}
+	return c
+}
+
+// otherVerdict reports whether c is a verdict (verified or broken) that is not was: anything a page shows of it differs
+// (the state, the line it broke at, whether the anchor was checked, the reason).
 func otherVerdict(was, c Chain) bool {
-	return (c.Broken() || c.Verified()) && (c.State != was.State || c.Line != was.Line || c.Lines != was.Lines)
+	return (c.Broken() || c.Verified()) && c != was
 }
 
 // startFlight registers a check of ck. chainMu must be held and no check of ck running.
@@ -299,7 +310,8 @@ func startFlight(ck chainKey) *chainFlight {
 }
 
 // land ends f with verdict c, keeping c with the anchor's answer it rests on when it is a verdict (verified or broken).
-func land(ck chainKey, head *ledger.AnchorHead, f *chainFlight, c Chain) {
+// It reports whether an asker was told the check was still running.
+func land(ck chainKey, head *ledger.AnchorHead, f *chainFlight, c Chain) (told bool) {
 	chainMu.Lock()
 	defer chainMu.Unlock()
 	if c.Verified() || c.Broken() {
@@ -311,6 +323,7 @@ func land(ck chainKey, head *ledger.AnchorHead, f *chainFlight, c Chain) {
 	delete(chainFlights, ck)
 	f.c = c
 	close(f.done)
+	return f.told
 }
 
 // lastLineID is the id (hash) of the newest line the store published of run, "" when it has not read it.

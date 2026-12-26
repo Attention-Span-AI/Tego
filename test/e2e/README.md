@@ -1,5 +1,8 @@
 # Kill tests
 
+> This edition has no kernel programs and none of the guests that test the root tiers (`test/vm`, except one file a workflow
+> uses). What this page says of them, and of builds with `-tags tegobpf`, describes releases up to v0.2.0-rc.7 and builds made after it.
+
 | Script | Kill test | Halves and what each needs |
 |---|---|---|
 | `kt1-identity.sh` | two concurrent runs that meet while both are live, 100% attribution, no cross-run leakage | `$KT_TIER` (default landlock); root under sudo for cgroup |

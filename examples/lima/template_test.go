@@ -1,10 +1,13 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package lima
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -141,6 +144,111 @@ func TestProvisionRunsTheOneLineInstall(t *testing.T) {
 	}
 }
 
+// TestADirectStartPicksItsRelease runs the provisioning script of a direct template start over a stand-in curl: with
+// tego_version "latest" it installs the newer of the template's own release and the latest, its own when the latest
+// cannot be learned, and stops on an own release that is not one (ADR 0204).
+func TestADirectStartPicksItsRelease(t *testing.T) {
+	_, tpl := load(t)
+	script := ""
+	for _, p := range tpl.Provision {
+		if strings.Contains(p.Script, "install.sh") {
+			script = p.Script
+		}
+	}
+	if script == "" {
+		t.Fatal("no provision step runs install.sh")
+	}
+	installer := "#!/bin/sh\necho \"installed $TEGO_VERSION\"\n"
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(installer)))
+	curl := `#!/bin/sh
+out='' url=''
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		-o) out=$2; shift 2 ;;
+		-w | --max-time) shift 2 ;;
+		-*) shift ;;
+		*) url=$1; shift ;;
+	esac
+done
+echo "$url" >>"$LOG"
+case "$url" in
+	https://github.com/` + repo(t) + `/releases/latest)
+		[ -n "$LATEST" ] || exit 7
+		printf 'https://github.com/` + repo(t) + `/releases/tag/%s' "$LATEST" ;;
+	*/install.sh) cp "$INSTALLER" "$out" ;;
+	*) exit 22 ;;
+esac
+`
+	for _, c := range []struct {
+		name, version, own, latest string
+		want                       string // the release installed; "" when the script must stop
+		fellBack                   bool
+	}{
+		{name: "own newer than latest", own: "v0.3.0", latest: "v0.2.0", want: "v0.3.0"},
+		{name: "own older than latest", own: "v0.2.0", latest: "v0.3.0", want: "v0.3.0"},
+		{name: "own equal to latest", own: "v0.2.0", latest: "v0.2.0", want: "v0.2.0"},
+		{name: "a candidate ahead of latest", own: "v0.2.0-rc.8", latest: "v0.1.3", want: "v0.2.0-rc.8"},
+		{name: "a candidate of the latest", own: "v0.2.0-rc.8", latest: "v0.2.0", want: "v0.2.0"},
+		{name: "a later candidate than the latest one", own: "v0.2.0-rc.2", latest: "v0.2.0-rc.10", want: "v0.2.0-rc.10"},
+		{name: "lookup fails", own: "v0.2.0-rc.8", want: "v0.2.0-rc.8", fellBack: true},
+		{name: "a lookup that names no release", own: "v0.2.0", latest: "v0.3.0;x", want: "v0.2.0"},
+		{name: "no own release", latest: "v0.3.0", want: "v0.3.0"},
+		{name: "lookup fails with no own release"},
+		{name: "own release that is not one", own: "v0.2.0;x", latest: "v0.1.3"},
+		{name: "a version named beside an own release", version: "v0.1.3", own: "v0.3.0", latest: "v0.2.0", want: "v0.1.3"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			files := map[string]string{"bin/curl": curl, "installer": installer}
+			if _, err := os.Stat("/usr/bin/sha256sum"); err != nil { // on a Mac: the script runs in the VM, which has it
+				files["bin/sha256sum"] = "#!/bin/sh\nexec /usr/bin/shasum -a 256 \"$@\"\n"
+			}
+			for name, body := range files {
+				p := filepath.Join(home, name)
+				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(body), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			version := c.version
+			if version == "" {
+				version = "latest"
+			}
+			log := filepath.Join(home, "log")
+			cmd := exec.Command("bash", "-c", script)
+			cmd.Env = []string{
+				"HOME=" + home, "TMPDIR=" + home, "PATH=" + filepath.Join(home, "bin") + ":/usr/bin:/bin", "LOG=" + log,
+				"LATEST=" + c.latest, "INSTALLER=" + filepath.Join(home, "installer"), "PARAM_tego_version=" + version,
+				"PARAM_release_base=https://mirror.invalid/d", "PARAM_installer_sha256=" + sum, "PARAM_checksums_sha256=",
+				"PARAM_own_release=" + c.own,
+			}
+			out, err := cmd.CombinedOutput()
+			asked, _ := os.ReadFile(log)
+			if c.want == "" {
+				if err == nil || strings.Contains(string(asked), "mirror.invalid") {
+					t.Fatalf("the script went on to download: err=%v\n%s\n%s", err, out, asked)
+				}
+				if c.own != "" && !strings.Contains(string(out), "names a release that is not a release version") {
+					t.Errorf("the stop does not say why:\n%s", out)
+				}
+				return
+			}
+			if err != nil || !strings.Contains(string(out), "installed "+c.want+"\n") {
+				t.Fatalf("want %s installed: err=%v\n%s\n%s", c.want, err, out, asked)
+			}
+			line := "GitHub did not name the latest version. Installing " + c.want + ", the release this template belongs to."
+			if c.fellBack && !strings.Contains(string(out), line) {
+				t.Errorf("the fallback is not said:\n%s", out)
+			}
+			if c.version != "" && strings.Contains(string(asked), "releases/latest") {
+				t.Errorf("a named version still looked the latest up:\n%s", asked)
+			}
+		})
+	}
+}
+
 // TestTheDashboardPortIsNotForwardedByTheGuestAgent: the dashboard serves only its own user's connections, and
 // Lima's default forwarder connects as root in the VM, so its port is left to the SSH forward the message gives.
 func TestTheDashboardPortIsNotForwardedByTheGuestAgent(t *testing.T) {
@@ -164,7 +272,7 @@ func TestTheDashboardPortIsNotForwardedByTheGuestAgent(t *testing.T) {
 // TestInstallerDocumentsGHAssetAttestations keeps the Linux install instructions
 // distinct about cosign signatures and gh's per-asset provenance checks.
 func TestInstallerDocumentsGHAssetAttestations(t *testing.T) {
-	doc := read(t, "../../docs/INSTALL.md")
+	doc := read(t, "../../docs/install/verify.md")
 	if !strings.Contains(doc, "cosign verifies the checksums file's signature; gh verifies each asset's build provenance attestation") {
 		t.Error("Linux instructions must distinguish the checksums signature from asset provenance attestations")
 	}

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -6,6 +6,15 @@ import (
 	"path/filepath"
 	"slices"
 )
+
+// ProtectsWrites reports whether the table has a deny_write set: targets, built in or declared (DenyWrite), or the
+// built-in refusals of Tego's own surfaces (Builtins, ADR 0113). It is the one predicate both layers of an attribute
+// change's refusal read: the seccomp filter's arm that notifies the chmod, chown and xattr families
+// (enforce/landlock) and the supervisor's refusal of one at or beneath a target, so a run never has the one without
+// the other. A nil table protects nothing.
+func (rt *RuleTable) ProtectsWrites() bool {
+	return rt != nil && (len(rt.DenyWrite) > 0 || rt.Builtins != nil)
+}
 
 // DenyWriteTarget returns the deny_write rule (RuleTable.DenyWrite: a built-in target, R20, or an fs.deny_write
 // entry, ADR 0071) a modification of p reaches: p is the target, lies beneath it, or, when ancestors is set, is a
@@ -39,6 +48,77 @@ func (rt *RuleTable) DenyWriteNameTarget(p string) (FSRule, bool) {
 	return rt.denyWriteTargetAt(p, false, true)
 }
 
+// GitDirAt reports whether the clean absolute path p is one of RuleTable.GitDirs or lies beneath one, and no write
+// entry that lies strictly inside that git directory covers p. Such an entry decides beneath itself, as one inside a
+// deny_write target does: the contract names that part of the git directory (the checkout of a linked worktree a bare
+// repository keeps inside itself), and GitDirLinkRule holds in the rest of it.
+//
+// A folder between the git directory and such an entry must keep its name. The names the built-in set holds in the
+// entry's root see to that, the .git and HEAD git's search reads or a checkout's .git file (denySearch.discoveryUpTo,
+// gitDirs), not GitDirLinkRule.
+func (rt *RuleTable) GitDirAt(p string) bool {
+	if rt == nil {
+		return false
+	}
+	for _, g := range rt.GitDirs {
+		if Covers(g, p) && !rt.writesInside(g, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// writesInside reports whether a write entry that lies strictly beneath the git directory g covers p.
+func (rt *RuleTable) writesInside(g, p string) bool {
+	g = filepath.Clean(g)
+	for i := range rt.FS {
+		if w, ok := writeInside(&rt.FS[i], g); ok && Covers(w, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// writeInside is r's canonical path when r is a write entry that lies strictly beneath the clean git directory g.
+// Another name the mount table gives an entry's file (AliasOf) is decided at that file's own entry.
+func writeInside(r *FSRule, g string) (string, bool) {
+	if r.Kind != FSWrite || r.Path == "" || r.AliasOf != "" {
+		return "", false
+	}
+	w := r.Canonical()
+	return w, w != g && Covers(g, w)
+}
+
+// GitDirLifts is the write entries that lie strictly beneath a git directory of RuleTable.GitDirs, canonical and
+// sorted: beneath each, GitDirLinkRule does not hold (GitDirAt). A comparison of two tables reads it beside GitDirs. It
+// walks up from each entry, so a table with a thousand checkouts does not hold each of them against every entry.
+func (rt *RuleTable) GitDirLifts() []string {
+	if rt == nil || len(rt.GitDirs) == 0 {
+		return nil
+	}
+	gitDirs := make(map[string]bool, len(rt.GitDirs))
+	for _, g := range rt.GitDirs {
+		if g = filepath.Clean(g); g != "." { // Covers: an empty entry covers nothing
+			gitDirs[g] = true
+		}
+	}
+	var out []string
+	for i := range rt.FS {
+		r := &rt.FS[i]
+		for dir := r.Canonical(); dir != "/" && dir != "."; {
+			if dir = filepath.Dir(dir); !gitDirs[dir] {
+				continue
+			}
+			if w, ok := writeInside(r, dir); ok {
+				out = append(out, w)
+			}
+			break
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 // denyWriteTargetAt is DenyWriteTarget, with name set when the reopen spellings shadow an entry only strictly above p.
 func (rt *RuleTable) denyWriteTargetAt(p string, ancestors, name bool) (FSRule, bool) {
 	if rt == nil || p == "" {
@@ -61,11 +141,16 @@ func (rt *RuleTable) denyWriteTargetAt(p string, ancestors, name bool) (FSRule, 
 // (a hand-built table's) reads as built in, the stricter of the two: no write entry reopens it.
 func (r FSRule) IsDeclaredDenyWrite() bool { return r.Kind == FSDenyWrite && !r.BuiltIn && r.Raw != "" }
 
-// denyWriteReaches is moveReaches with nearest wins for an fs.deny_write entry (DenyWriteTarget). p is clean; name is
-// denyWriteTargetAt's.
+// denyWriteReaches is moveReaches with nearest wins for an fs.deny_write entry (DenyWriteTarget), and the target's held
+// names (HeldNameReaches). p is clean; name is denyWriteTargetAt's.
 func (rt *RuleTable) denyWriteReaches(r *FSRule, p string, ancestors, name bool) bool {
 	if r.BuiltinRule != "" && rt.Builtins != nil && rt.Builtins.OwnPath(p) && !(ancestors && Covers(p, rt.Builtins.OwnRuntime)) {
 		return false
+	}
+	for _, n := range r.Names {
+		if n.Reaches(p, ancestors) {
+			return true
+		}
 	}
 	var reopens []string
 	asked := false
@@ -90,6 +175,13 @@ func (rt *RuleTable) denyWriteReaches(r *FSRule, p string, ancestors, name bool)
 		}
 	}
 	return false
+}
+
+// Reaches reports whether a modification of the clean path p reaches the held name n: p is the name, lies beneath a name
+// that was not there, or, with ancestors (a rename, which moves what lies beneath), lies above the name. As the plane
+// holds a name by its folder's inode, a path that only spells its way through a held link reaches nothing here.
+func (n HeldName) Reaches(p string, ancestors bool) bool {
+	return p == n.Path || (n.Missing && Covers(n.Path, p)) || (ancestors && Covers(p, n.Path))
 }
 
 // reopenedAt reports whether one of reopens lies strictly beneath t and at or above p (strictly above p with name): a
@@ -161,7 +253,7 @@ func denyWriteTarget(rules []FSRule, p string, ancestors bool) (FSRule, bool) {
 	}
 	p = filepath.Clean(p)
 	for j := range rules {
-		if r := &rules[j]; moveReaches(r, p, ancestors) {
+		if r := &rules[j]; moveReaches(r, p, ancestors) || slices.ContainsFunc(r.Names, func(n HeldName) bool { return n.Reaches(p, ancestors) }) {
 			return *r, true
 		}
 	}

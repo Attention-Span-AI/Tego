@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package guide
 
@@ -282,23 +282,21 @@ func (f *facts) learnFrom() Next {
 	defer cancel()
 	if SuggestHosts(ctx, r.dir) {
 		// tego watch's next: line decides the same way.
-		n.Text, n.Command, n.Placeholder = learnNameText, n.Command+" --allow-host "+hostPlaceholder, true
+		n.Text = learnNameText
 	}
 	return n
 }
 
-// learnNameText is the sentence of the learn step that names --allow-host, tego watch's own.
-const learnNameText = "make a contract from what it did, with the host name of its addresses:"
+// learnNameText is the sentence of the learn step for a run that reached addresses, tego watch's own: the record holds
+// addresses, never the name looked up, so only the person can name the host.
+const learnNameText = "make a contract from what it did; --allow-host NAME allows a host by name:"
 
 // suggestBudget bounds the learn step's read of the recorded run (SuggestHosts), which the dashboard's Overview makes
 // on each load: tego watch bounds the same read by its summary budget, 5 s. Past it the step is the plain form, which
 // learn accepts for any run it can read and which names no host. A variable so a test can run out.
 var suggestBudget = 5 * time.Second
 
-// hostPlaceholder is the host name only the person knows: the record holds addresses, never the name looked up.
-const hostPlaceholder = "<host>"
-
-// SuggestHosts reports whether the learn step for the run recorded in dir names --allow-host <host>: learn's proposal
+// SuggestHosts reports whether the learn step for the run recorded in dir speaks of --allow-host: learn's proposal
 // from its record (learn.Proposal.SuggestHosts) still allows addresses by address, and the leak rule found no
 // destination the run's secrets may have gone to, so a host the person names is never one learn withheld. tego watch
 // and tego learn ask the same of the same record, so the three next: lines agree. A record it cannot read reports

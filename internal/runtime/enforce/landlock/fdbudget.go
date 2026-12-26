@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -11,8 +11,10 @@ import (
 
 // The launcher's descriptor budget. Every held path costs
 // this process one O_PATH descriptor for the length of the run: each fs entry, each exec grant and its loader,
-// every plane key, and every sibling and ancestor a deny_read target's enumeration holds (R3), which in a wide
-// directory is most of them; a target R4 leaves out holds none (snapshotTarget). The cap on them is RLIMIT_NOFILE,
+// every plane key, and every deny_read target the ruleset enforces with its ancestors (R3); a target R4 leaves out
+// holds none (snapshotTarget), and an enumerated sibling needs one only until the ruleset has its rule (ruleSibling),
+// so the size of the folders above a target does not count, except on a file system whose names would lose their rules
+// with it (mustHold) and for each file system mounted in them. The cap on them is RLIMIT_NOFILE,
 // not the plane's 4096 rows: as root with
 // soft = hard = 4096, a table of about 3,800 to 4,000 keyed paths ran out at Prepare with EMFILE.
 // A plan is therefore held against a budget read before its first open, and a table that needs more is refused
@@ -84,7 +86,8 @@ type FDCapError struct {
 func (e *FDCapError) Error() string {
 	return fmt.Sprintf("the run's Landlock plan holds %d descriptors, its cap on this launcher, and needs more for %q "+
 		"(soft RLIMIT_NOFILE %d, less %d held before Prepare and %d kept for the run): narrow the fs, deny_read and "+
-		"exec.allow entries (a deny_read target holds every sibling along its path) or raise the launcher's "+
+		"exec.allow entries (each one, and each folder above a deny_read target, holds one; on a network, FUSE or other "+
+		"file system that may give a name a new inode, so does every name in such a folder) or raise the launcher's "+
 		"RLIMIT_NOFILE (ulimit -n)", e.Held, e.Path, e.Budget.Limit, e.Budget.InUse, e.Budget.Reserve)
 }
 

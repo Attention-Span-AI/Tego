@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package evaluate exposes the decision model used by tego compile --test to
 // callers outside the Tego module. It delegates to the same core as the CLI;

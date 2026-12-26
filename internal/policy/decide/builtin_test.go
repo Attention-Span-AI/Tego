@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
@@ -24,10 +25,14 @@ func TestBuiltinPrecedenceAtEveryTier(t *testing.T) {
 		{agent.Action{Kind: agent.ActionFSWrite, Path: "/run/user/1000/bus"}, agent.BuiltinHostIPC},
 		{agent.Action{Kind: agent.ActionNetConnect, Host: "127.1.2.3", Port: 7433, Proto: "tcp"}, agent.BuiltinTegoSurface},
 		{agent.Action{Kind: agent.ActionNetConnect, Host: "::ffff:127.0.0.1", Port: 7433, Proto: "tcp"}, agent.BuiltinTegoSurface},
+		{agent.Action{Kind: agent.ActionNetConnect, Host: "127.0.0.1", Port: 8484, Proto: "tcp"}, agent.BuiltinTegoSurface},
+		// A second account's dashboard takes the first free port after 8484 (internal/cli): the refusal covers them.
+		{agent.Action{Kind: agent.ActionNetConnect, Host: "127.0.0.1", Port: 8485, Proto: "tcp"}, agent.BuiltinTegoSurface},
+		{agent.Action{Kind: agent.ActionNetConnect, Host: "::1", Port: agent.DashboardPortLast, Proto: "tcp"}, agent.BuiltinTegoSurface},
 	}
 	for _, tier := range []backend.Tier{backend.TierLandlock, backend.TierCgroup, backend.TierBPFLSM} {
 		for _, tt := range cases {
-			t.Run(string(tier)+"/"+string(tt.action.Kind)+"/"+tt.action.Path+tt.action.Host, func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/%s/%s%s:%d", tier, tt.action.Kind, tt.action.Path, tt.action.Host, tt.action.Port), func(t *testing.T) {
 				got := Evaluate(rt, tt.action, tier)
 				if got.Verdict != agent.VerdictRefused || got.Rule != tt.rule {
 					t.Fatalf("got %+v, want refused %s", got, tt.rule)
@@ -109,5 +114,16 @@ func TestBuiltinPlaneKeepsConfiguredAndResolvedNames(t *testing.T) {
 	}
 	if !parents["/work"] || !parents["/actual"] || rt.Builtins.Names[0].Name != "configured" {
 		t.Fatalf("configured name changed or a parent is not keyed: %+v %v", rt.Builtins.Names, parents)
+	}
+}
+
+// A port just outside the dashboards' range is the contract's to decide: the built-in refusal does not reach it.
+func TestBuiltinSurfaceStopsAtTheDashboardRange(t *testing.T) {
+	rt := &agent.RuleTable{Contract: &agent.Contract{}, Builtins: &agent.BuiltinRefusals{ServePort: 7433}}
+	for _, port := range []int{8483, agent.DashboardPortLast + 1} {
+		got := Evaluate(rt, agent.Action{Kind: agent.ActionNetConnect, Host: "127.0.0.1", Port: port, Proto: "tcp"}, backend.TierLandlock)
+		if got.Rule == agent.BuiltinTegoSurface {
+			t.Errorf("port %d: refused by %s", port, got.Rule)
+		}
 	}
 }

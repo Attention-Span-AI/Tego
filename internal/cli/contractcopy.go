@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -97,7 +97,9 @@ func loadContractCopy(path, recordedHash string, profiles agent.ProfileSource) (
 	if recordedHash != "" && hex.EncodeToString(sum[:]) == recordedHash {
 		profiles = sealedSources()
 	}
-	return agent.LoadBytes(path, data, profiles)
+	// A run's copy is recorded bytes either way: one with no net: key was written before ADR 0179 and meant every
+	// destination allowed.
+	return agent.LoadRecordedBytes(path, data, profiles)
 }
 
 // readCopy reads contract.yaml under the same size cap the loader applies to any contract, so a

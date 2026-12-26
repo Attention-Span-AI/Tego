@@ -1,0 +1,9 @@
+messageStart {"role":"assistant"}
+contentBlockDelta {"contentBlockIndex":0,"delta":{"text":"Let me look."}}
+contentBlockStop {"contentBlockIndex":0}
+contentBlockStart {"contentBlockIndex":1,"start":{"toolUse":{"toolUseId":"tooluse_abc","name":"read_file"}}}
+contentBlockDelta {"contentBlockIndex":1,"delta":{"toolUse":{"input":"{\"path\":"}}}
+contentBlockDelta {"contentBlockIndex":1,"delta":{"toolUse":{"input":"\"a.txt\"}"}}}
+contentBlockStop {"contentBlockIndex":1}
+messageStop {"stopReason":"tool_use"}
+metadata {"usage":{"inputTokens":30,"outputTokens":11,"totalTokens":141,"cacheReadInputTokens":70,"cacheWriteInputTokens":30,"cacheDetails":[{"inputTokens":30,"ttl":"5m"}]},"metrics":{"latencyMs":900}}

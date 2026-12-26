@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -125,7 +125,7 @@ tests:
 }
 
 // TestInitPresetUsageErrors: an unknown preset lists the known ones; repo-only-writes with no folder names --write;
-// --write without --preset is refused; nothing is written by any of them.
+// --write without --preset is refused, and so is one that holds the rules file; nothing is written by any of them.
 func TestInitPresetUsageErrors(t *testing.T) {
 	t.Setenv("TEGO_CONFIG", "")
 	for _, tc := range []struct {
@@ -136,6 +136,9 @@ func TestInitPresetUsageErrors(t *testing.T) {
 		{[]string{"--preset", "repo-only-writes"}, "--write"},
 		{[]string{"--write", "src"}, "add --preset"},
 		{[]string{"--preset", "no-prod", "--allow-host", "@nope"}, "the groups are"},
+		{[]string{"--preset", "repo-only-writes", "--write", "./"}, "--write ./ holds agent.yaml, and an agent may not change its own rules"},
+		{[]string{"--preset", "repo-only-writes", "--write", "src", "--write", "../"}, "--write ../ holds agent.yaml"},
+		{[]string{"--preset", "repo-only-writes", "--write", "agent.yaml"}, "--write agent.yaml holds agent.yaml"},
 	} {
 		dir := presetProject(t)
 		code, _, errs := run(t, append(append([]string{"init"}, tc.args...), dir)...)

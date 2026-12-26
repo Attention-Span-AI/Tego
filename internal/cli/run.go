@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -19,10 +19,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/check/devnames"
 	"github.com/attention-span-ai/tego/internal/doctor"
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/platform/startphase"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
+	"github.com/attention-span-ai/tego/internal/registry"
 	tegoruntime "github.com/attention-span-ai/tego/internal/runtime"
 	"github.com/attention-span-ai/tego/internal/runtime/capture/uprobe"
 	rtcgroup "github.com/attention-span-ai/tego/internal/runtime/cgroup"
@@ -30,6 +32,8 @@ import (
 	"github.com/attention-span-ai/tego/internal/runtime/enforce/cgroup"
 	"github.com/attention-span-ai/tego/internal/runtime/limits"
 	"github.com/attention-span-ai/tego/internal/runtime/source"
+	"github.com/attention-span-ai/tego/internal/setup"
+	"github.com/attention-span-ai/tego/internal/shellword"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
@@ -65,19 +69,19 @@ func cmdRun() Command {
 		Summary:      "run a command under a contract (opens a user scope when needed)",
 		Usage:        "<agent.yaml | name> [--tier <t>] [--record <full|summary|off>] [--status-file <absolute-path>] [--no-summary] [--service] [--observe] [--offline] [-- <cmd> [args]]",
 		Flags: func(fs *flag.FlagSet) {
-			fs.StringVar(&tier, "tier", "", "pin the enforcement tier for this run (auto|landlock|cgroup|bpflsm)")
+			fs.StringVar(&tier, "tier", "", "pin the enforcement tier for this run ("+tierChoices()+")")
 			fs.StringVar(&recordMode, "record", "", "override the contract's record mode (full|summary|off)")
 			fs.StringVar(&statusFile, "status-file", "", "atomically write run teardown status in a fresh private directory")
 			fs.BoolVar(&observe, "observe", false, "record only: no enforcement (never selected automatically)")
 			fs.BoolVar(&offline, "offline", false, "an unresolvable host is a warning, not an error")
 			fs.BoolVar(&verbose, "v", false, "print every compile note at the start, not only those that need you or mean less is enforced")
 			fs.BoolVar(&verbose, "verbose", false, "same as -v")
-			fs.BoolVar(&service, "service", false, "exit 143 after tego session stop, including an escalated stop, so a service manager can suppress restart")
+			fs.BoolVar(&service, "service", false, "exit 143 after tego session stop, whatever ended the run in the end, so a service manager can suppress restart")
 			fs.BoolVar(&noSummary, "no-summary", false, "print no summary when the agent exits (run id, tier, refusals, asks, files written, chain)")
 		},
 		// The agent owns stdout and stderr: they are passed to the child untouched, and tego's
 		// own words go to the command's stderr writer.
-		Run: func(ctx context.Context, fs *flag.FlagSet, _, stderr io.Writer) int {
+		Run: func(ctx context.Context, fs *flag.FlagSet, stdout, stderr io.Writer) int {
 			// With no command after the contract the run execs the contract's own command:, which the
 			// schema requires; only a missing contract is a usage error (R29).
 			args := fs.Args()
@@ -92,6 +96,9 @@ func cmdRun() Command {
 			}
 			if code := checkRunFlags(runOptions{tier: tier, record: recordMode, observe: observe, statusFile: statusFile}, stderr); code != identity.ExitOK {
 				return code
+			}
+			if s, ok := agentForRun(fs, args); ok {
+				return s.startHere(ctx, stdout, stderr)
 			}
 			if code, done := enterRunProject(args[0], stderr); done {
 				return code
@@ -115,6 +122,9 @@ func cmdRun() Command {
 
 // runOptions is what the flags and arguments resolved to.
 type runOptions struct {
+	// once holds the one probe of a run that probes while it compiles (autoSetForRun), for selectBackend to take; nil
+	// for a path that has none (adopt, tests).
+	once *probeOnce
 	// cmd is the command the run path's own lines name ("tego watch: ..."); "" is tego run. tego watch and tego adopt
 	// pass theirs, so a line names the command whose run path it is: the one the person typed, except under the guard
 	// (tego agents --follow --adopt), whose adoptions' lines say tego adopt, as every other line of an adoption does.
@@ -123,6 +133,9 @@ type runOptions struct {
 	cmd string
 	// contract is the contract's path, or an agent's name the registries resolve.
 	contract string
+	// registries is what the project's files called for before the agent ran (planRun), for the last line of a run of
+	// saved rules (allowHint): a file the agent leaves there names nothing.
+	registries []setup.Registry
 	// generated says tego wrote the contract itself (watch's or adopt's with no --boundary): it is a path, and the
 	// run records no contract_source, since no one named a file.
 	generated bool
@@ -165,6 +178,53 @@ type runOptions struct {
 	// or for a run that never started), before the exit code is returned. A watched run's summary is printed by
 	// report (watch's footer), not by the run path.
 	report func(tegoruntime.Result, *endSummary)
+	// noteWait, set by runRun, arms the note for a start that waits (startNote). The plan calls it before a probe of
+	// its own; nil for a caller that plans without running (a test), which then arms no timer.
+	noteWait func(backend.Tier)
+}
+
+// startOptions is what run_start records of the options tego run was given (record.RunStartPayload.StartOptions), or nil
+// when the run is another command's, whose line a reader does not repeat. --status-file is left out: it names a new
+// folder, which a second start cannot use. No option takes a secret; one that ever does must be left out here too.
+func startOptions(o runOptions) *[]string {
+	if o.cmd != "" {
+		return nil
+	}
+	opts := []string{}
+	if o.tier != "" {
+		opts = append(opts, "--tier="+o.tier)
+	}
+	if o.record != "" {
+		opts = append(opts, "--record="+o.record)
+	}
+	for _, f := range []struct {
+		given bool
+		flag  string
+	}{
+		{o.observe, "--observe"}, {o.offline, "--offline"}, {o.verbose, "--verbose"},
+		{o.noSummary, "--no-summary"}, {o.service, "--service"},
+	} {
+		if f.given {
+			opts = append(opts, f.flag)
+		}
+	}
+	return &opts
+}
+
+// startNote is the one note for a start that waits (startupWait): armed before the run's first probe and ended by the
+// run, on every return and before the agent has the terminal. Arming twice arms once; finishing twice is safe.
+type startNote struct{ end func() }
+
+func (n *startNote) arm(ctx context.Context, stderr io.Writer, cmd string, tier backend.Tier) {
+	if n.end == nil {
+		n.end = startupWait(ctx, stderr, cmd, tier)
+	}
+}
+
+func (n *startNote) finish() {
+	if n.end != nil {
+		n.end()
+	}
 }
 
 // cmdName is the command the run path's own lines name: o.cmd, or tego run.
@@ -189,15 +249,27 @@ func runRun(ctx context.Context, o runOptions, stderr io.Writer) int {
 	}
 	defer reserve.release()
 	warnFlagsInEffect(o, stderr)
+	// The note for a start that waits is armed once, before the run's first probe: the plan's own, when it takes one
+	// (autoSetForRun calls o.noteWait), else the selection's, below.
+	var note startNote
+	defer note.finish()
+	if !o.observe {
+		o.noteWait = func(tier backend.Tier) { note.arm(ctx, stderr, o.cmdName(), tier) }
+	}
+	defer func() { o.once.sayNotes(stderr) }() // a run refused before its agent starts says them last
 	p, code := planRun(ctx, &o, stderr)
 	if p == nil {
 		return code
 	}
-	finishWait := func() {}
 	if !o.observe {
-		finishWait = startupWait(ctx, stderr, o.cmdName())
+		// A pinned tier is the one that prepares, whatever tier an auto table compiled to (--tier is applied at the
+		// selection): a run pinned to landlock loads no root-tier program, and its wait must not say it does.
+		waitTier := p.rt.Tier
+		if t, what := tierPin(o.tier); what == "" && t != "" {
+			waitTier = t
+		}
+		note.arm(ctx, stderr, o.cmdName(), waitTier)
 	}
-	defer finishWait()
 	// From here on rt is the table selectBackend returns, which names the tier the run got: the capture sources, the
 	// kernel recorder and runtime.Run are all handed this one table.
 	b, rt, rep, code := selectBackend(ctx, o, p.m, p.rt, stderr)
@@ -205,7 +277,7 @@ func runRun(ctx context.Context, o runOptions, stderr io.Writer) int {
 		return code
 	}
 	reserve.holdFor(b.Tier())
-	return launchRun(ctx, o, p, selectedRun{b: b, rt: rt, rep: rep}, finishWait, stderr)
+	return launchRun(ctx, o, p, selectedRun{b: b, rt: rt, rep: rep}, note.finish, stderr)
 }
 
 // selectedRun is the tier a run was given: the backend, the table it enforces and the report the choice came from.
@@ -220,7 +292,9 @@ type selectedRun struct {
 // wait line once the agent has started.
 func launchRun(ctx context.Context, o runOptions, p *plannedRun, sel selectedRun, finishWait func(), stderr io.Writer) int {
 	m, b, rt := p.m, sel.b, sel.rt
-	writeRunNotices(stderr, agent.ForTier(p.held, b.Tier()), o.verbose)
+	writeRunNotices(stderr, agent.ForTier(p.held, b.Tier()), o)
+	o.once.sayNotes(stderr)
+	writeNameNotice(ctx, stderr, o.cmdName(), m, rt, p.src)
 	// R20: a crashed launcher's orphan is ended before this run competes with it; once per gc_interval gc's retention
 	// pass runs too.
 	sweepBeforeRun(ctx, m, o.cmdName(), stderr)
@@ -254,6 +328,8 @@ func launchRun(ctx context.Context, o runOptions, p *plannedRun, sel selectedRun
 		capture.stop()
 		return identity.ExitLauncher
 	}
+	var early *earlySummary // the end summary's pass, begun with the run
+	defer func() { early.stop() }()
 	res, err := startRun(context.WithoutCancel(ctx), rt, o.command, tegoruntime.Deps{
 		Config:       m,
 		Enforce:      b,
@@ -270,7 +346,13 @@ func launchRun(ctx context.Context, o runOptions, p *plannedRun, sel selectedRun
 		Extra:        capture.extra,
 		// How the person learns an ask waits (ADR 0122): the answer line before the agent's first screen, and a
 		// desktop notice per held request; both nil for a run that cannot ask or whose ask.notify turns them off.
-		Started:    startedHook(finishWait, started),
+		Started: startedHook(finishWait, func(s tegoruntime.StartedRun) error {
+			early = beginSummary(ctx, m, p.anchor, s)
+			if started == nil {
+				return nil
+			}
+			return started(s)
+		}),
 		RunStatus:  writeStatus,
 		AskPending: askPending,
 		// The tier's own recorder cannot be built yet: its ring buffer is named by a hash the enforcement handle
@@ -279,6 +361,7 @@ func launchRun(ctx context.Context, o runOptions, p *plannedRun, sel selectedRun
 		// Tego's own log, never the agent's stderr, which the child owns (OPERATIONS.md).
 		Logger:           ownLogger(m),
 		ContractSource:   p.src,              // the file the user named, which run_start records
+		StartOptions:     startOptions(o),    // what a restart line repeats
 		Harness:          harnessProvisioner, // ADR 0062
 		OwnStateRestored: p.restored,         // recorded after run_start
 		// ~/.tego, the config layer and tego.log: the run gives them back at its end, so a mode its agent took is not
@@ -293,7 +376,16 @@ func launchRun(ctx context.Context, o runOptions, p *plannedRun, sel selectedRun
 	// The end summary: after the agent's process tree is gone, from the run's own ledger and the record mode it ran
 	// under. The same read of the record binds the receipt, which is kept in the run directory whether or not the
 	// summary is printed (--no-summary silences the summary and nothing else; ADR 0159).
-	kept := summarizeRunKeeping(ctx, m, p.anchor, res, rt.Record, true)
+	kept := summarizeRunKeeping(ctx, stderr, m, p.anchor, res, rt.Record, true, early)
+	if kept != nil {
+		kept.mayWrite = devnames.MayWriteNo
+		if rt.DevShellWritable {
+			kept.mayWrite = devnames.MayWriteYes
+		}
+		if res.Reason == record.RunEndExit && res.ExitCode != 0 {
+			kept.agentFailed, kept.envFiles = res.ExitCode, refusedEnvFiles(rt)
+		}
+	}
 	keepReceipt(ctx, stderr, o.cmdName(), res, kept)
 	var sum *endSummary
 	if !o.noSummary {
@@ -325,6 +417,11 @@ type plannedRun struct {
 // the caller's own (preflight), and the chain anchor. It sets o.command to the command the run execs, and keeps the
 // command as given in o.given. A nil plan is a refusal already printed, with its exit code.
 func planRun(ctx context.Context, o *runOptions, stderr io.Writer) (*plannedRun, int) {
+	o.once = &probeOnce{}
+	if !o.generated {
+		o.once.rules = o.contract
+	}
+	defer o.once.flushNotices()
 	m, cds, restored, code := loadRunMachine(*o, stderr)
 	if m == nil {
 		return nil, code
@@ -342,6 +439,17 @@ func planRun(ctx context.Context, o *runOptions, stderr io.Writer) (*plannedRun,
 	if code := preflightRun(*o, rt, tegoruntime.Deps{Config: m, Stdio: p.stdio, ParentRun: p.parent}, stderr); code != identity.ExitOK {
 		return nil, code
 	}
+	// The probe an auto run takes comes after every refusal that needs no machine capability, the chain anchor's
+	// included: nothing is loaded into the kernel for a run a cheap check refuses. The anchor's check makes ~/.tego and
+	// an empty chain.log when they are missing, so a run the probe's recompile then refuses leaves them, as a run refused
+	// for its tier at the selection always did.
+	if p.anchor, code = probeChainAnchor(*o, m, stderr); code != identity.ExitOK {
+		return nil, code
+	}
+	if code := refineForProbe(ctx, o, m, p, stderr); code != identity.ExitOK {
+		return nil, code
+	}
+	rt = p.rt
 	// The run directory keeps the contract as compiled, not as written: its sha256 is contract_hash and it needs no
 	// profile to reload (contractCopy).
 	var err error
@@ -349,8 +457,8 @@ func planRun(ctx context.Context, o *runOptions, stderr io.Writer) (*plannedRun,
 		message(stderr, o.contract, 0, 0, o.cmdName()+": contract copy: "+err.Error(), codeIO)
 		return nil, identity.ExitLauncher
 	}
-	if p.anchor, code = probeChainAnchor(*o, m, stderr); code != identity.ExitOK {
-		return nil, code
+	if wd, err := os.Getwd(); err == nil && registry.IsName(o.contract) {
+		o.registries = setup.Registries(wd)
 	}
 	return p, identity.ExitOK
 }
@@ -377,7 +485,7 @@ func subscribeRunSignals(ctx context.Context) (sigs <-chan os.Signal, quit *quit
 	quit = watchQuit()
 	sigs, unnotify, _ := scopeNotify(ctx)
 	afterRunSubscribed(quit)
-	return sigs, quit, func() { unnotify(); quit.stop() }
+	return sigs, quit, func() { holdSignalsForExit(); unnotify(); quit.stop() }
 }
 
 // descriptorReserve holds back the descriptors a run at tier cgroup or bpflsm needs to tear down.
@@ -463,6 +571,22 @@ func loadRunMachine(o runOptions, stderr io.Writer) (m *config.Machine, cds []co
 	return m, cds, restored, identity.ExitOK
 }
 
+// preflightNoTable makes the refusals that need neither the compiled table nor a machine capability: the command line's
+// own, today the --status-file's folder and destination. A run that must probe before its table exists makes them first,
+// so nothing is loaded into the kernel for a run a cheap check refuses.
+func preflightNoTable(o runOptions, stderr io.Writer) int {
+	if o.statusFile == "" {
+		return identity.ExitOK
+	}
+	w, err := openStatusDir(o.statusFile)
+	if err != nil {
+		message(stderr, "", 0, 0, o.cmdName()+": "+err.Error(), codeRun)
+		return identity.ExitLauncher
+	}
+	_ = w.dir.Close() // eligibility only
+	return identity.ExitOK
+}
+
 // refuseUnlaunchable is the exit code for a compiled contract this build cannot launch: one with business rules, or
 // one whose baseline launch record cannot be made. ExitOK means launchable.
 func refuseUnlaunchable(o runOptions, rt *agent.RuleTable, stderr io.Writer) int {
@@ -524,11 +648,18 @@ func probeChainAnchor(o runOptions, m *config.Machine, stderr io.Writer) (string
 
 // startWarner is the runtime's Warn hook: it prints a condition the run records (a gap, run_start's best_effort) under
 // its own code before the agent runs. The held-label disclosure and the list of directories a deny_read freezes are
-// notes, not warnings: they say how the ruleset is decided, not that a rule was weakened.
+// notes, not warnings: they say how the ruleset is decided, not that a rule was weakened. A terminal's quiet start
+// leaves out those that ask nothing of the person, and -v says them.
 func startWarner(o runOptions, m *config.Machine, quiet *runTerminal, stderr io.Writer) func(code, what string) {
 	return func(code, what string) {
 		lead := "warning: "
-		if code == tegoruntime.WarnHeldLabel {
+		if code == tegoruntime.WarnHeldLabelRoutine {
+			if quiet != nil {
+				return // not marked as shown: a later run that would print it still does
+			}
+			code = tegoruntime.WarnHeldLabel
+		}
+		if code == tegoruntime.WarnHeldLabel && !o.verbose {
 			// Shown once for a machine state, not on every run: a kernel that lists a module with no policy behind it
 			// (WSL's SELinux) printed it each time (heldnote.go).
 			if root, err := ledgerRootOf(m); err == nil && heldNoteShown(root, kernelRelease(), what) {
@@ -541,7 +672,7 @@ func startWarner(o runOptions, m *config.Machine, quiet *runTerminal, stderr io.
 			}
 			lead = "note: "
 		}
-		message(stderr, "", 0, 0, lead+o.cmdName()+": "+what, code)
+		messageWrapped(stderr, "", 0, 0, lead+o.cmdName()+": "+what, code)
 	}
 }
 
@@ -558,6 +689,7 @@ func refuseStart(err error, rep *doctor.Report, o runOptions, stderr io.Writer) 
 		{tegoruntime.ErrCaptureUnavailable, identity.CodeCaptureUnavailable},
 		{tegoruntime.ErrBudgetUnmetered, identity.CodeBudgetUnmetered},
 		{tegoruntime.ErrBudgetWindow, identity.CodeBudgetWindow},
+		{tegoruntime.ErrAskRemember, identity.CodeAskRemember},
 	} {
 		if errors.Is(err, known.err) {
 			message(stderr, "", 0, 0, o.cmdName()+": "+err.Error(), known.code)
@@ -580,7 +712,27 @@ func refuseStart(err error, rep *doctor.Report, o runOptions, stderr io.Writer) 
 
 // printRunEnd says how a run that started ended: the summary, or the one line a run with no summary gets, then the
 // next step. A run whose record could not be completed gets no next step: that is Tego's own error, exit 125 [ledger].
+// Last, at a terminal, that a refused sign-in goes before the run (signInHint) and how to go on under the same rules
+// (goOnCommand).
 func printRunEnd(o runOptions, rt *agent.RuleTable, res tegoruntime.Result, sum *endSummary, quiet *runTerminal, stderr io.Writer) {
+	indent := ""
+	defer func() {
+		if res.RecordErr != nil {
+			return
+		}
+		if hint := signInHint(context.Background(), sum); hint != "" { // the run's own context may have ended with it
+			_, _ = fmt.Fprintf(stderr, "%s%s\n", indent, hint)
+		} else if hint := allowHint(context.Background(), o, sum); hint != "" {
+			_, _ = fmt.Fprintf(stderr, "%s%s\n", indent, hint)
+		}
+		if hint := signInsLeftHint(o, rt, sum); hint != "" {
+			_, _ = fmt.Fprintf(stderr, "%s%s\n", indent, hint)
+		}
+		if command := goOnCommand(o, rt, sum); command != "" {
+			// Not fitted to the terminal: a command broken at its words cannot be copied.
+			_, _ = fmt.Fprintf(stderr, "%sTo go on under the same rules: %s\n", indent, command)
+		}
+	}()
 	switch {
 	case sum == nil:
 		writeRunSummary(stderr, res)
@@ -589,7 +741,9 @@ func printRunEnd(o runOptions, rt *agent.RuleTable, res tegoruntime.Result, sum 
 		if rt.Contract != nil {
 			name = rt.Contract.Name
 		}
-		if !quiet.ended(stderr, name, sum) {
+		if quiet.ended(stderr, name, sum) {
+			indent = "      " // beneath the closing lines
+		} else {
 			text, command := sum.runHint(o)
 			writeHint(stderr, text, command)
 		}
@@ -618,26 +772,38 @@ func runNotices(ds []agent.Diagnostic, verbose bool) []agent.Diagnostic {
 	return slices.DeleteFunc(slices.Clone(ds), agent.Diagnostic.Informational)
 }
 
-// writeRunNotices prints a run's notices. In a terminal without -v, the warnings (what this protection level
-// enforces less exactly than the rules wrote) are one line with their count, so the start reads at a glance; errors,
-// piped output and -v print every one in full, as the record keeps them.
-func writeRunNotices(stderr io.Writer, ds []agent.Diagnostic, verbose bool) {
-	ds = runNotices(ds, verbose)
-	if !verbose && stderrIsTerminal() {
-		warned := 0
-		ds = slices.DeleteFunc(ds, func(d agent.Diagnostic) bool {
-			if d.IsError() {
-				return false
-			}
-			warned++
-			return true
-		})
-		if warned > 0 {
-			fmt.Fprintf(stderr, "! %d %s on how exactly this protection level enforces these rules: run with -v to see %s\n",
-				warned, pluralWord(warned, "note", "notes"), pluralWord(warned, "it", "them"))
+// writeRunNotices prints a run's notices. In a terminal without -v, the notes on how exactly this protection level
+// enforces the rules (agent.Diagnostic.LevelNote) become one line with their count (sayNotes), so the start reads at a
+// glance. Every other finding is printed whole, and so is everything in piped output and under -v, but for a long run of
+// warnings with one reason (agent.WriteDiagnostics).
+func writeRunNotices(stderr io.Writer, ds []agent.Diagnostic, o runOptions) {
+	ds = runNotices(ds, o.verbose)
+	if !o.verbose && stderrIsTerminal() {
+		all := len(ds)
+		ds = slices.DeleteFunc(ds, agent.Diagnostic.LevelNote)
+		counted := o.once
+		if counted == nil {
+			counted = &probeOnce{} // no later notices to count with
+			defer counted.sayNotes(stderr)
 		}
+		counted.notes += all - len(ds)
 	}
 	_ = agent.WriteDiagnostics(stderr, ds)
+}
+
+// sayNotes is the one line for the notices a terminal's quiet start left out so far, once for all of a run's: they are
+// found when the rules are loaded, when they are compiled and when the run has its protection level.
+func (p *probeOnce) sayNotes(stderr io.Writer) {
+	if p == nil || p.notes == 0 {
+		return
+	}
+	read := "run with -v"
+	if p.rules != "" {
+		read = "tego rules check " + record.Printable(shellword.Quote(p.rules))
+	}
+	fmt.Fprintf(stderr, "! %d %s on how exactly this protection level enforces these rules. To read %s: %s\n",
+		p.notes, pluralWord(p.notes, "note", "notes"), pluralWord(p.notes, "it", "them"), read)
+	p.notes = 0
 }
 
 // commandFor is the command the run execs: the one given on the command line, or, with none, the contract's
@@ -972,19 +1138,68 @@ func compileForRun(ctx context.Context, o runOptions, m *config.Machine, stderr 
 			return nil, nil, nil, code
 		}
 	}
-	ref, c := l.ref, l.contract
+	c := l.contract
 	// The saved sign-ins of the agent this run starts, put in the environment before it is read below: the harness
 	// is the contract's, so this waits for the contract.
-	loadRunSavedLogins(o, m.Home, runHarness(c, o.command), c.Env.Pass, stderr)
+	loadRunSavedLogins(o, m.Home, runHarness(c, o.command), c.Env, stderr)
 	if interruptedBeforeStart(ctx, o, stderr) {
 		return nil, nil, nil, identity.ExitLauncher
 	}
+	if o.once != nil {
+		o.once.l = l
+	}
+	makeHeldPlaces(ctx, c, stderr)
 	// The tiers this binary builds, as compile passes them: auto resolves to the highest, never to a tier the run cannot
 	// get, so the capture and the findings Compile derives from the tier are the run's (ADR 0019).
 	available := autoSet()
+	deferred := o.once != nil && autoProbeApplies(o, m, c, available)
+	rt, held, src, code := compileLoaded(ctx, o, m, l, available, deferred, stderr)
+	if code != errTierHeld {
+		return rt, held, src, code
+	}
+	// The compile failed on a finding that holds in the tier it resolved auto to, a root tier: the probe may leave that
+	// tier out, and the run then compiles at the tier it gets. This is the case that ran with sudo and was refused at
+	// compile for a tier whose checks fail here. Nothing was printed yet. A probe that leaves nothing out compiles the
+	// same again, and prints the refusal.
+	if code := preflightNoTable(o, stderr); code != identity.ExitOK {
+		return nil, nil, nil, code
+	}
+	if narrowed := autoSetForRun(ctx, o, m, c, stderr); len(narrowed.ProbeFailed) > 0 {
+		available = narrowed
+	}
+	return compileLoaded(ctx, o, m, l, available, false, stderr)
+}
+
+// errTierHeld is compileLoaded's answer, instead of an exit code, for a compile that failed on findings held in a tier
+// when the caller asked to hear of it (deferred): nothing has been printed.
+const errTierHeld = -1
+
+// tierHeldError reports an error finding that holds in the tier compile resolved auto to and may not hold in another:
+// one that names a tier (agent.Diagnostic.Tier) or is an [unenforced] refusal such as fs.ask_read at a root tier. A
+// refusal at every tier (HoldsAtEveryTier) settles it: no other tier's compile can succeed.
+func tierHeldError(ds []agent.Diagnostic) bool {
+	if slices.ContainsFunc(ds, agent.Diagnostic.HoldsAtEveryTier) {
+		return false
+	}
+	return slices.ContainsFunc(ds, func(d agent.Diagnostic) bool {
+		return d.IsError() && (d.Tier != "" || d.Code == agent.CodeUnenforced)
+	})
+}
+
+// compileLoaded compiles the loaded contract for the tiers available, prints its findings and returns the table, the
+// findings held for the tier the run gets and the contract's source. With deferred, a compile that fails on a finding
+// held in a tier prints nothing and returns errTierHeld.
+func compileLoaded(ctx context.Context, o runOptions, m *config.Machine, l *loadedContract, available doctor.AutoSet, deferred bool, stderr io.Writer) (*agent.RuleTable, []agent.Diagnostic, *record.ContractSource, int) {
+	ref, c := l.ref, l.contract
 	opts, code := compileOptions(ctx, o, m, available, stderr)
 	if opts == nil {
 		return nil, nil, nil, code
+	}
+	if !o.generated && !o.adopted {
+		opts = append(opts, ref.otherWork(m))
+	}
+	if deferred {
+		o.once.pending = nil
 	}
 	endCompile := startphase.Begin(nil, "compile")
 	rt, ds, err := compileRunContract(c, m, opts...)
@@ -992,12 +1207,22 @@ func compileForRun(ctx context.Context, o runOptions, m *config.Machine, stderr 
 	if interruptedBeforeStart(ctx, o, stderr) {
 		return nil, nil, nil, identity.ExitLauncher
 	}
+	if deferred && err != nil && tierHeldError(ds) {
+		return nil, nil, nil, errTierHeld
+	}
 	ds = pidNamespaceTierDiagnostics(rt, ds, available)
 	label := ref.label()
 	if o.generated {
 		label, ds = agent.CommandLineFile, onCommandLine(ds)
 	}
-	writeRunNotices(stderr, agent.ForTier(ds, ""), o.verbose)
+	// A run whose tier the probe has yet to settle prints its findings once, from the table it ends up with: a table
+	// compiled for the root tiers says things a run that lands at landlock must not (flushNotices, from planRun).
+	notices := func() { writeRunNotices(stderr, agent.ForTier(ds, ""), o) }
+	if deferred && err == nil {
+		o.once.pending = notices
+	} else {
+		notices()
+	}
 	if err != nil {
 		if !agent.HasErrors(ds) {
 			message(stderr, label, 0, 0, missingFileWhy(err, label), loadCode(err))
@@ -1020,16 +1245,51 @@ func compileForRun(ctx context.Context, o runOptions, m *config.Machine, stderr 
 	return rt, held, src, identity.ExitOK
 }
 
+// refineForProbe is the second half of an auto run's one probe, made after the refusals that need no machine capability
+// (preflightRun): a table that compiled for the preconditions' tiers is compiled again for the tiers the probe leaves,
+// when it leaves a root tier out, and the refusals that depend on the table are made again on the new one. A non-zero
+// result is an exit code, already printed. A run the probe does not apply to, or already took it, changes nothing.
+func refineForProbe(ctx context.Context, o *runOptions, m *config.Machine, p *plannedRun, stderr io.Writer) (code int) {
+	l := o.once.contract()
+	if l == nil || o.once.probed || !autoProbeApplies(*o, m, l.contract, autoSet()) {
+		return identity.ExitOK
+	}
+	narrowed := autoSetForRun(ctx, *o, m, l.contract, stderr)
+	if len(narrowed.ProbeFailed) == 0 {
+		return identity.ExitOK
+	}
+	// The command as the person gave it, not as the first compile granted it: the recompile differs from the first in
+	// the tier set alone.
+	again := *o
+	again.command = o.given
+	rt, held, src, code := compileLoaded(ctx, again, m, l, narrowed, true, stderr)
+	if rt == nil {
+		return code
+	}
+	if code := refuseUnlaunchable(*o, rt, stderr); code != identity.ExitOK {
+		return code
+	}
+	o.command = commandFor(again, rt)
+	if code := preflightRun(*o, rt, tegoruntime.Deps{Config: m, Stdio: p.stdio, ParentRun: p.parent}, stderr); code != identity.ExitOK {
+		return code
+	}
+	p.rt, p.held, p.src = rt, held, src
+	return identity.ExitOK
+}
+
 // compileOptions is what a run hands Compile besides the contract: the caller's facts (environment, home, command,
 // resolver), the CLI's own overrides (--record, --observe, --tier) and the machine's anchor. A nil result is a usage
 // error already printed, with its exit code.
 func compileOptions(ctx context.Context, o runOptions, m *config.Machine, available doctor.AutoSet, stderr io.Writer) ([]agent.CompileOption, int) {
 	opts := []agent.CompileOption{agent.WithContext(ctx), agent.WithPATH(os.Getenv("PATH")), agent.WithClock(time.Now), agent.WithTiers(available.Tiers...)}
 	// A generated contract (watch's, adopt's with no --boundary) passes the whole environment because Tego chose to
-	// observe everything, and its author cannot add the env.pass secret-env's fix names: compile checks no names for
+	// observe everything, and its author cannot add the env.keep secret-env's fix names: compile checks no names for
 	// it, as it prints none of an adoption's generated warnings (ADR 0067).
 	if !o.adopted && !o.generated {
 		opts = append(opts, agent.WithEnviron(launchEnviron()))
+	}
+	if o.generated {
+		opts = append(opts, agent.WithWholeEnvironment())
 	}
 	if o.resolver != nil {
 		opts = append(opts, agent.WithResolver(o.resolver))
@@ -1043,6 +1303,9 @@ func compileOptions(ctx context.Context, o runOptions, m *config.Machine, availa
 	}
 	if o.ownerSet {
 		opts = append(opts, agent.WithOwnerUID(o.ownerUID))
+	}
+	if o.adopted {
+		opts = append(opts, agent.WithAdoption())
 	}
 	opts = append(opts, anchorCompileOptions(m)...)
 	if o.offline {
@@ -1102,11 +1365,11 @@ func loadRunContract(o runOptions, m *config.Machine, stderr io.Writer) (*loaded
 	}
 	ref, rerr := resolveContract(o.contract, o.generated, m)
 	if rerr != nil {
-		printRefusedName(stderr, o.cmdName(), rerr)
+		printRefusedName(stderr, o.cmdName(), o.contract, m, rerr)
 		return nil, identity.ExitLauncher
 	}
 	c, ds, err := ref.load(profileSources(m))
-	writeRunNotices(stderr, ds, o.verbose)
+	writeRunNotices(stderr, ds, o)
 	if err != nil {
 		if !agent.HasErrors(ds) {
 			message(stderr, ref.label(), 0, 0, missingFileWhy(err, ref.label()), loadCode(err))
@@ -1192,7 +1455,11 @@ func selectBackend(ctx context.Context, o runOptions, m *config.Machine, rt *age
 		return nil, nil, nil, identity.ExitUsage
 	}
 	endProbe := startphase.Begin(nil, "probe")
-	rep, err := probeMachine(ctx, m, doctor.Reach(m, rt, only))
+	reach := doctor.Reach(m, rt, only)
+	rep, took, err := o.once.taken(reach)
+	if !took {
+		rep, err = probeMachine(ctx, m, reach)
+	}
 	endProbe()
 	if err != nil && interruptedBeforeStart(ctx, o, stderr) {
 		// The probe stopped because the user interrupted the run, not because a tier is missing: it is
@@ -1225,6 +1492,10 @@ func selectBackend(ctx context.Context, o runOptions, m *config.Machine, rt *age
 			noManagerHint(stderr)
 		}
 		return nil, nil, nil, identity.ExitLauncher // 125 [tier-unavailable]
+	}
+	if !rootLevels() && processEUID() == 0 && rt.Contract != nil && levelIsTheRuns(o, m, rt.Contract) {
+		// A tego with every level gives such a run Plus or Max.
+		fmt.Fprintln(stderr, o.cmdName()+": note: this Tego has the Basic level only: a run started as root gets Basic too")
 	}
 	return b, rt.AtTier(b.Tier()), rep, identity.ExitOK
 }
@@ -1397,15 +1668,115 @@ var (
 	// errBadRunID is an argument that is neither a run id nor long enough to abbreviate one by its start or its end
 	// (runIDArg, abbrevEnds), nor, for the commands that also take one (resolveRunDir), a run directory.
 	errBadRunID = errors.New("is not a run id")
+	// errNoSession is a session's name that no session under the ledger root has (sessionRefusal).
+	errNoSession = errors.New("no session is named")
 	// errAmbiguousRun is an abbreviation of a run id that more than one run under the ledger root has.
 	errAmbiguousRun = errors.New("names more than one run")
 )
 
-// serviceExitCode distinguishes an intentional stop from a memory kill for RestartPreventExitStatus.
-// Recording failures retain exit 125, and the ledger always keeps the actual process exit.
+// serviceExitCode is runExitCode for a service manager, whose RestartPreventExitStatus keeps an agent stopped on 143: a
+// run a person asked to stop exits 143, also when a memory kill or a limit ended it before the stop did. A failure of
+// tego's own, the record's included, keeps 125, and the ledger keeps what ended the run.
 func serviceExitCode(stderr io.Writer, cmd string, res tegoruntime.Result, service bool) int {
-	if service && res.RecordErr == nil && res.StatusErr == nil && res.Reason == record.RunEndStopped {
+	stopped := res.Reason == record.RunEndStopped || res.StopRequested && res.Reason != record.RunEndError
+	if service && stopped && res.RecordErr == nil && res.StatusErr == nil {
 		return identity.ExitStoppedTerm
 	}
 	return runExitCode(stderr, cmd, res)
+}
+
+// probeOnce is the machine probe a run took while it compiled: the report and the reach it was taken at. selectBackend
+// takes it when its own reach is the same, so one answer decides both the tiers the contract is compiled for and the
+// tier the run gets, and a probe that answers differently the second time cannot split them.
+type probeOnce struct {
+	reach backend.Tier
+	rep   *doctor.Report
+	// err is the failure of the probe taken at reach, kept so the selection reports it instead of probing again.
+	err error
+	// probed is that a probe was taken (autoSetForRun), whatever it answered.
+	probed bool
+	// l is the contract the run compiled, kept for the recompile after the probe; pending is the writing of the
+	// findings of the table compiled last, held back until the probe has settled the run's tier (flushNotices).
+	l       *loadedContract
+	pending func()
+	// notes counts the notices a terminal's quiet start left out and has not said yet (sayNotes); rules is the run's rules
+	// file as the person named it, "" for rules Tego made itself.
+	notes int
+	rules string
+}
+
+func (p *probeOnce) contract() *loadedContract {
+	if p == nil {
+		return nil
+	}
+	return p.l
+}
+
+// flushNotices writes the findings held back, once.
+func (p *probeOnce) flushNotices() {
+	if p != nil && p.pending != nil {
+		p.pending()
+		p.pending = nil
+	}
+}
+
+// taken is the answer of the probe taken at reach, its report or its failure; took is false when none was taken at
+// that reach, or it gave no answer. Safe on a nil receiver.
+func (p *probeOnce) taken(reach backend.Tier) (rep *doctor.Report, took bool, err error) {
+	if p == nil || p.reach != reach || (p.rep == nil && p.err == nil) {
+		return nil, false, nil
+	}
+	return p.rep, true, p.err
+}
+
+// autoProbeApplies reports whether the run's tier is decided by the probe alone: the contract says auto, there is no
+// --tier, no machine ceiling and no --observe, a probe slot, and a root tier in the set (so a normal user is never probed).
+func autoProbeApplies(o runOptions, m *config.Machine, c *agent.Contract, set doctor.AutoSet) bool {
+	return o.once != nil && len(set.Tiers) >= 2 && levelIsTheRuns(o, m, c)
+}
+
+// levelIsTheRuns reports that nobody named the run's tier: no --tier, no machine ceiling, no tier in the contract. A run
+// under --observe has none to choose.
+func levelIsTheRuns(o runOptions, m *config.Machine, c *agent.Contract) bool {
+	ceiling := m.Tier.Bounded && !m.Tier.Value.Auto && m.Tier.Value.Tier != ""
+	t := backend.Tier(c.Tier)
+	return !o.observe && o.tier == "" && !ceiling && (t == "" || t == backend.TierAuto)
+}
+
+// autoSetForRun is the tiers an auto contract is compiled for in the run of c: the preconditions' set (autoSet), and, only
+// for a run whose tier nothing else decides (the contract says auto, no --tier, no machine ceiling, no --observe) and
+// whose set holds a root tier, that set narrowed by the run's own probe, taken here once for selectBackend to reuse
+// (o.once). Every other run, a pinned one above all, loads no probe program at compile. A root tier left out by its
+// probe is said once on stderr, with doctor's reason.
+func autoSetForRun(ctx context.Context, o runOptions, m *config.Machine, c *agent.Contract, stderr io.Writer) doctor.AutoSet {
+	set := autoSet()
+	if !autoProbeApplies(o, m, c, set) {
+		return set
+	}
+	reach := doctor.Reach(m, nil, "")
+	o.once.probed = true
+	if o.noteWait != nil {
+		o.noteWait(set.Tiers[len(set.Tiers)-1])
+	}
+	rep, err := probeMachine(ctx, m, reach)
+	if err != nil {
+		// The selection reports the interruption or the failure, from this answer: it does not probe a second time.
+		o.once.reach, o.once.err = reach, err
+		return set
+	}
+	if rep == nil {
+		return set // no answer: the run's own selection probes
+	}
+	o.once.reach, o.once.rep = reach, rep
+	set = set.WithProbe(rep.Probe())
+	if len(set.ProbeFailed) > 0 {
+		why := rep.WhyNot(set.ProbeFailed[0])
+		if why != "" {
+			why = ": " + why
+		}
+		fmt.Fprintln(stderr, record.Printable(fmt.Sprintf("%s: note: tier %s left out of this run, which lands at tier %s, the highest "+
+			"whose checks passed%s (tego machine check shows each check)", o.cmdName(), tierList(set.ProbeFailed),
+			set.Tiers[len(set.Tiers)-1], why)))
+	}
+	return set
 }

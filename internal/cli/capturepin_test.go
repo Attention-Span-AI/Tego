@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -31,11 +31,12 @@ env:
 `
 
 // TestPinnedUprobeLoweredToTheForwarderSaysSo is the run half for a contract that pins
-// capture: uprobe. Compile resolves its unpinned tier to the machine's ceiling without probing the machine,
-// sees uprobes, and lets the contract keep ANTHROPIC_BASE_URL. The run then gets tier landlock, as every
-// unprivileged run does: the table tops out at the forwarder (agent.AtTier), the forwarder starts, and its base
-// URL is written over the contract's value (identity.Env.Apply). That used to happen with nothing said
-// anywhere; `tego run` now prints env-runtime-reserved for it, once, on its own stderr.
+// capture: uprobe. Compile resolved its unpinned tier to the machine's ceiling without probing the machine, saw
+// uprobes, and let the contract keep ANTHROPIC_BASE_URL; the run then got tier landlock, the table topped out at the
+// forwarder (agent.AtTier), and the forwarder's base URL was written over the contract's value (identity.Env.Apply),
+// with nothing said anywhere. An auto run now probes once before it settles its table (autoSetForRun), so the table
+// is compiled at the tier the run gets, landlock, and compile's own env-runtime-reserved warning stands, once. The
+// run-time warning remains for the runs whose table is compiled above the tier they get (TestForwarderEnvWarningFollowsWhatRuns).
 func TestPinnedUprobeLoweredToTheForwarderSaysSo(t *testing.T) {
 	requireLandlockABI(t)
 	// A build with tier cgroup, so Compile resolves auto to it and keeps uprobe capture; the machine then
@@ -95,9 +96,8 @@ func TestPinnedUprobeLoweredToTheForwarderSaysSo(t *testing.T) {
 			warned = append(warned, line)
 		}
 	}
-	if len(warned) != 1 || !strings.Contains(warned[0], "env.pass "+identity.EnvAnthropicBaseURL) ||
-		!strings.Contains(warned[0], "tier landlock") {
-		t.Fatalf("env-runtime-reserved lines %q, want one naming env.pass %s and the tier that lowered it:\n%s",
+	if len(warned) != 1 || !strings.Contains(warned[0], "env.pass "+identity.EnvAnthropicBaseURL) {
+		t.Fatalf("env-runtime-reserved lines %q, want one naming env.pass %s:\n%s",
 			warned, identity.EnvAnthropicBaseURL, stderr.String())
 	}
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """JSON assertions for the pausecompile guest recipes; Python standard library only.
 
 field KEY [FILE] and join KEYS [FILE] print scalar values (KEYS is comma-separated).

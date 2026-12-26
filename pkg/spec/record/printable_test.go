@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package record
 
@@ -36,6 +36,31 @@ func TestPrintable(t *testing.T) {
 		}
 		if strings.ContainsAny(got, "\n\r\x1b") {
 			t.Errorf("Printable(%q) = %q holds a control byte", tc.in, got)
+		}
+	}
+}
+
+func TestAskTargetWordsNamesTheHost(t *testing.T) {
+	for _, tc := range []struct{ rule, target, want string }{
+		{"net[tcp://www.example.com:443]", "192.0.2.7:443", "www.example.com:443 (192.0.2.7)"},
+		{"net[www.example.com:443]", "udp://192.0.2.7:443", "www.example.com:443 (192.0.2.7, UDP)"},
+		{"net[udp://dns.example.com:53]", "udp://[2001:db8::7]:53", "dns.example.com:53 (2001:db8::7, UDP)"},
+		{"net[www.example.com:443]", "[2001:db8::7]:443", "www.example.com:443 (2001:db8::7)"},
+		// The rule names an address: the target says it already.
+		{"net[tcp://192.0.2.7:443]", "192.0.2.7:443", "192.0.2.7:443"},
+		{"net[192.0.2.0/24:443]", "192.0.2.7:443", "192.0.2.7:443"},
+		{"net[[2001:db8::7]:443]", "[2001:db8::7]:443", "[2001:db8::7]:443"},
+		// No address and port to put a name to, or no rule that names a host.
+		{"net[unix:/run/app.sock]", "unix:/run/app.sock", "unix:/run/app.sock"},
+		{"net[www.example.com:443]", "POST https://www.example.com/v1", "POST https://www.example.com/v1"},
+		{"net[www.example.com:443]", "", ""},
+		{"net[www.example.com:443", "192.0.2.7:443", "192.0.2.7:443"},
+		{"net[]", "192.0.2.7:443", "192.0.2.7:443"},
+		{"unmatched", "192.0.2.7:443", "192.0.2.7:443"},
+		{"fs.ask[./deploy/]", "/home/dana/p/deploy/x", "/home/dana/p/deploy/x"},
+	} {
+		if got := AskTargetWords(tc.rule, tc.target); got != tc.want {
+			t.Errorf("AskTargetWords(%q, %q) = %q, want %q", tc.rule, tc.target, got, tc.want)
 		}
 	}
 }

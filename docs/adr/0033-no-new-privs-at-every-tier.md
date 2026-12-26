@@ -25,3 +25,48 @@ Implementation plan:
 - enforce/landlock filter.go: rootTierDenyArm over the six syscall numbers per arch, installed when the handle is built for tier cgroup or bpflsm.
 - Tests: filter unit tests per arch (x86_64, aarch64 tables). As root in GUEST and on MATRIX at tier cgroup, with a setuid-root copy of a tiny helper (chmod u+s in the guest): without setuid: true it runs with the user's euid; with setuid: true it gets euid 0, and bpf(BPF_OBJ_GET) on /sys/fs/bpf/tego/<hash>/maps/tego_run_set, init_module, finit_module and kexec_file_load answer EPERM while the run's refused connect stays refused. internal/runtime sudo_integration_test.go and privileged_test.go move to the opt-in.
 Docs: ADR 0033; runtime-launch R4, R4a; ARCHITECTURE §5 step 4; GAPS A7; agent-contract; CAPABILITIES; README threat model (root inside a run).
+
+## Amendment 2026-12-22: tier landlock's filter answers bpf(2) EPERM too
+
+**Before.** Decision (3) installed the arm at tiers 2 and 3 only. At tier landlock the filter let bpf(2) through and
+the kernel's own checks answered: `kernel.unprivileged_bpf_disabled`, which every supported distribution sets to 2.
+The coverage table of 2026-12-21 showed the row as held by no layer of Tego at that tier.
+
+**Now.** A run at tier landlock has its filter answer bpf(2) with EPERM, every command: the errno and the form of the
+root-tier arm (an errno in the filter itself, no ledger line, it holds with no supervisor). An observe run's filter
+has no such arm, as it has none of the refusing arms.
+
+**Why.** The sysctl refuses an unprivileged task two commands, the creation of a map and the load of a program
+(`map_create`'s and `bpf_prog_load`'s checks; before 6.5 every command). The others go on to their own check: a
+lookup, update or delete on a map needs a usable map descriptor and nothing else, and BPF_OBJ_GET of a pin needs
+inode permission, which Landlock does not see (the reason for (3)). A process of a tier-1 run that inherited a map
+descriptor, was passed one, or runs under the uid that owns a pin could so read and change the map, and each such call
+holds off the tracing programs of its CPU (ADR 0148 decision 6 names bpf(2) map calls as the way an unprivileged
+process makes a watched program skip). On a machine whose administrator set the sysctl to 0 the run could also create
+maps and load the program types the kernel leaves to unprivileged tasks (read from the kernel's checks, not run).
+
+**What a run loses.** On a distribution kernel a program with no capability could already create no map and load no
+program, so the commands left to it act on a map or a pin someone with the capability handed it, and nothing of Tego's
+hands an agent one. The programs that use bpf(2) for their own work (bpftrace, a container runtime's device filter)
+need root, which a tier-1 run never has. Docker's default profile refuses the call for the same reason. Not surveyed:
+which calls the tools of each supported agent make; the claim rests on the kernel's checks above, not on a trace.
+
+**Only bpf(2).** The other five calls of the root-tier arm (`init_module`, `finit_module`, `delete_module`,
+`kexec_load`, `kexec_file_load`) need CAP_SYS_MODULE or CAP_SYS_BOOT. No process of a tier-1 run can hold a
+capability: the launch drops to empty sets and no_new_privs is mandatory at tier landlock (decision (2)), so the
+kernel refuses them already and the arm names the one call it admits without a capability.
+
+**What a user must change.** Nothing in a contract; no field controls the arm. A program that calls bpf(2) inside a
+tier-1 run now gets EPERM from every command. Until now it got EPERM from map creation and program loading on a
+distribution kernel, and could use a descriptor it was handed. A run that needs bpf(2) is a root-tier question, and
+tiers 2 and 3 refuse it as before.
+
+**As built.** `internal/runtime/enforce/landlock`: `filterOpts.bpfDeny`, set by Prepare for every run whose tier is
+not cgroup or bpflsm, and `bpfDenyTest`, which reads the number from the root-tier list. Tests:
+`TestFilterBPFArmAtTierLandlock` (both architectures: bpf EPERM, the five others left to the kernel),
+`TestPrepareRefusesBPFAtEveryTier`, and against the real kernel `TestFilterRefusesBPFOnKernel` (BPF_OBJ_GET of a
+missing pin: the kernel's ENOENT without the arm, EPERM with it). The conformance cell `control/bpf-map-create` asks
+every column; a runner without root asks it only where the sysctl is 0, since it cannot lower it
+(`withoutUnprovableBPF`). A guest run as root on 6.17, whose control lowered the sysctl and created the map outside
+the run first, held the cell on every axis, tier landlock among them: EPERM, no line. CAPABILITIES, SEMANTICS §1 and
+GAPS C86 say the same.

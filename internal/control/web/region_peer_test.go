@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -34,6 +34,7 @@ func (p *regionChangeProbe) PlanChange(ctx context.Context, req rules.ChangeReq)
 // These are all GET handlers calling the peer decision: newForm and rulesPreview.
 // Exercise their real service, authentication, region rendering and shared cache.
 func TestBuilderRegionCacheBypass(t *testing.T) {
+	t.Parallel()
 	for _, route := range []string{"new", "structured"} {
 		for _, unknown := range []bool{false, true} {
 			for _, readerFirst := range []bool{false, true} {

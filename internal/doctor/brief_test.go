@@ -1,13 +1,16 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
+	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
 
 // basicReport is a machine where tier landlock runs and the two tiers above it are missing what they need, as an
@@ -38,7 +41,7 @@ func TestBriefOfAReadyMachineIsFiveLinesWithProtectionNamesNotTierNames(t *testi
 		"  Checked: kernel, file rules, program and network rules, dashboard. All fine.",
 		"  Optional, not available: Plus needs root; Max needs root and a kernel setting.",
 		"  Next: tego machine test   (watch Tego refuse four harmless actions)",
-		"  Every check with its reason: tego doctor --verbose",
+		"  Every check with its reason: tego machine check --verbose",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("brief\n got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -78,7 +81,7 @@ func TestBriefOfANotReadyMachineHasAWhyAndAFix(t *testing.T) {
 	}, Fix: "boot with lsm=landlock"}
 	lines := r.Lines(Brief{Extra: []string{"the dashboard cannot start here"}})
 	got := strings.Join(lines, "\n")
-	for _, want := range []string{"Not ready: ", "  Why: landlock: Landlock is not enabled", "  Fix: boot with lsm=landlock", "  Heads-up: the dashboard cannot start here", "  Every check with its reason: tego doctor --verbose"} {
+	for _, want := range []string{"Not ready: ", "  Why: landlock: Landlock is not enabled", "  Fix: boot with lsm=landlock", "  Heads-up: the dashboard cannot start here", "  Every check with its reason: tego machine check --verbose"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("brief lacks %q:\n%s", want, got)
 		}
@@ -112,5 +115,37 @@ func TestFullReportTagsAPassingProbeWithAWarning(t *testing.T) {
 	want := "warn kernel: 6.8.0; WARNING: WSL host reach: x\nok   landlock: ABI 4\n"
 	if b.String() != want {
 		t.Errorf("rows\n got %q\nwant %q", b.String(), want)
+	}
+}
+
+// NixOS row, round thirteen: with the cpu controller missing at the cgroup root, a run whose contract sets limits.cpu or
+// limits.cpu_weight is refused at start, and plain `tego doctor` said "Ready ... Max" and nothing else (only --verbose had
+// the line). The brief says it in one heads-up line, and a machine that has all three controllers says nothing.
+func TestBriefSaysWhichLimitsAreRefusedWhenAControllerIsMissing(t *testing.T) {
+	cgroupResult := func(controllers string, ceilings []config.Value) Result {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "cgroup.subtree_control"), []byte(controllers+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return controllersResult(root, delegateFix, true, ceilings)
+	}
+	report := func(res Result) *Report {
+		r := basicReport()
+		r.Tier = backend.TierBPFLSM
+		r.Root = true
+		r.Results = append([]Result{res}, r.Results[:3]...)
+		return r
+	}
+	got := report(cgroupResult("memory pids", nil)).Lines(Brief{})
+	want := "  Heads-up: cpu limits are not switched on here, so a run whose contract sets limits.cpu or limits.cpu_weight is refused at start (tego machine check --verbose has the fix)"
+	if got[0] != "Ready: Tego can enforce your rules here at Max protection (checked as root)." || got[1] != want {
+		t.Errorf("brief\n%s\nwant the second line\n%s", strings.Join(got, "\n"), want)
+	}
+	if got := report(cgroupResult("cpu memory pids", nil)).Lines(Brief{}); strings.Contains(strings.Join(got, "\n"), "switched on") {
+		t.Errorf("all three controllers are on and the brief complains:\n%s", strings.Join(got, "\n"))
+	}
+	ceil := []config.Value{{Key: "limits.cpu", Value: "2", Source: config.Provenance{File: "/etc/tego/config.yaml"}}}
+	if got := report(cgroupResult("memory pids", ceil)).Lines(Brief{}); !strings.Contains(got[1], "so every run is refused at start") {
+		t.Errorf("a ceiling on the missing controller makes every run refused, and the brief says: %q", got[1])
 	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package uprobe attaches uprobes to SSL_write, SSL_write_ex2 or SSL_write_ex, SSL_read and SSL_read_ex in
 // the libssl a process maps, filtered in the kernel by run-set membership and here by the run's own slot, and
@@ -16,7 +16,7 @@
 // works on ordinary files, /proc is injected, and the attacher is an interface. What needs root is only the
 // last step, attaching, and its tests are behind the integration tag.
 //
-// Imports: internal/bpf, internal/ledger, internal/platform/proc, internal/platform/sys (flock under the standard
+// Imports: internal/bpf, internal/ledger, internal/platform/nixos, internal/platform/proc, internal/platform/sys (flock under the standard
 // library's lease), internal/runtime/source (the run's Source
 // contract, ADR 0031 (b) step 1), internal/runtime/capture/httpstream, internal/runtime/cgroup,
 // internal/runtime/derive, internal/runtime/derive/anthropic, internal/runtime/hoststate, pkg/spec/agent,

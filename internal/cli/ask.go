@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -33,9 +33,40 @@ func init() {
 // the ledger root, one line each led by its run id, so a person answering in a terminal never has to find the run
 // first. With one ask id (q-...) it shows that request from whichever running run holds it; with a run id, whole or
 // abbreviated (runIDUnder), that run's pending asks; with both, that request.
+//
+// `tego ask standing [run]` lists the answers a person gave "always" that a running run holds, those it started with
+// from the agent's earlier runs (ask.remember) included, and `tego ask forget [run] <ask_id>` or `forget <run> --all`
+// takes them back.
 func cmdAsk() Command {
-	var asJSON bool
-	return Command{Name: "ask", Summary: "list or inspect pending human approvals (no argument: every running run)", Usage: "[run] [ask_id] [--json]", Flags: func(f *flag.FlagSet) { f.BoolVar(&asJSON, "json", false, "one JSON object") }, Run: func(ctx context.Context, f *flag.FlagSet, out, errs io.Writer) int {
+	var asJSON, all bool
+	var agentName string
+	return Command{Name: "ask", Summary: "list or inspect pending human approvals (no argument: every running run); standing and forget deal with answers given always", Usage: "[run] [ask_id] [--json] | standing [run] [--agent NAME] [--json] | forget [run] <ask_id> | forget <run> --all", Flags: func(f *flag.FlagSet) {
+		f.BoolVar(&asJSON, "json", false, "one JSON object")
+		f.BoolVar(&all, "all", false, "with forget: take back every standing answer of the run")
+		f.StringVar(&agentName, "agent", "", "with standing: say how to start this agent with none of the answers its earlier runs kept")
+	}, Run: func(ctx context.Context, f *flag.FlagSet, out, errs io.Writer) int {
+		switch f.Arg(0) {
+		case "standing":
+			if f.NArg() > 2 || all {
+				message(errs, "", 0, 0, "tego ask standing: at most a run id; tego ask standing lists the answers every running run holds", codeUsage)
+				return identity.ExitUsage
+			}
+			return runAskStanding(ctx, f.Arg(1), agentName, asJSON, out, errs)
+		case "forget":
+			ref, id := f.Arg(1), f.Arg(2)
+			if f.NArg() == 2 && (ask.ValidID(ref) || askIDStart(ref) && !all) {
+				ref, id = "", f.Arg(1)
+			}
+			if f.NArg() > 3 || agentName != "" || asJSON {
+				message(errs, "", 0, 0, "tego ask forget: an ask id (tego ask standing lists them), or a run id and --all", codeUsage)
+				return identity.ExitUsage
+			}
+			return runAskForget(ctx, ref, id, all, out, errs)
+		}
+		if all || agentName != "" {
+			message(errs, "", 0, 0, "tego ask: --all and --agent belong to standing and forget", codeUsage)
+			return identity.ExitUsage
+		}
 		_, _, session := sessionShape(f.Arg(0))
 		switch {
 		case f.NArg() == 0:
@@ -62,11 +93,15 @@ func cmdAnswer(name string, approve bool) Command {
 	var asJSON, always bool
 	return Command{Name: name, Summary: name + " one pending held operation", Usage: "[run] <ask_id> [--always] [--json]", Flags: func(f *flag.FlagSet) {
 		f.BoolVar(&asJSON, "json", false, "one JSON object")
-		f.BoolVar(&always, "always", false, "also "+name+" every later request for the same operation, rule and exact target in this run")
+		f.BoolVar(&always, "always", false, "also "+name+" every later request for the same operation, rule and exact target in this run, and in the agent's later runs when its contract sets ask.remember (tego ask standing lists these answers, tego ask forget takes one back)")
 	}, Run: func(ctx context.Context, f *flag.FlagSet, out, errs io.Writer) int {
 		switch {
+		case f.NArg() == 0:
+			return sayWhichAsk(ctx, name, asJSON, out, errs)
 		case f.NArg() == 1 && ask.ValidID(f.Arg(0)):
 			return runAskByID(ctx, name, f.Arg(0), approve, always, asJSON, "", out, errs)
+		case f.NArg() == 1 && askIDStart(f.Arg(0)):
+			return runAskByStart(ctx, name, f.Arg(0), approve, always, asJSON, "", out, errs)
 		case f.NArg() != 2:
 			message(errs, "", 0, 0, "tego "+name+": an ask id (q- and 32 hex digits), or a run id and an ask id; tego ask lists the pending ones", codeUsage)
 			return identity.ExitUsage
@@ -88,9 +123,10 @@ func cmdAlternate() Command {
 	return Command{Name: "alternate", Summary: "answer one pending held file open with another file", Usage: "[run] <ask_id> --file <path> [--always] [--json]", Flags: func(f *flag.FlagSet) {
 		f.StringVar(&file, "file", "", "the existing regular file the agent's open gets in place of the one it asked for")
 		f.BoolVar(&asJSON, "json", false, "one JSON object")
-		f.BoolVar(&always, "always", false, "also give the same file to every later request for the same operation, rule and exact target in this run")
+		f.BoolVar(&always, "always", false, "also give the same file to every later request for the same operation, rule and exact target in this run (never in the agent's later runs)")
 	}, Run: func(ctx context.Context, f *flag.FlagSet, out, errs io.Writer) int {
-		byID := f.NArg() == 1 && ask.ValidID(f.Arg(0))
+		byStart := f.NArg() == 1 && askIDStart(f.Arg(0))
+		byID := byStart || f.NArg() == 1 && ask.ValidID(f.Arg(0))
 		if (f.NArg() != 2 && !byID) || file == "" {
 			message(errs, "", 0, 0, "tego alternate: an ask id, or a run id and an ask id, and --file", codeUsage)
 			return identity.ExitUsage
@@ -98,6 +134,9 @@ func cmdAlternate() Command {
 		if len(file) > ask.MaxAlternate || !ask.ValidAlternate(filepath.Join("/", file)) {
 			message(errs, "", 0, 0, fmt.Sprintf("tego alternate: --file %q: name a file by a path of at most %d bytes with no control character", file, ask.MaxAlternate), codeUsage)
 			return identity.ExitUsage
+		}
+		if byStart {
+			return runAskByStart(ctx, "alternate", f.Arg(0), false, always, asJSON, file, out, errs)
 		}
 		if byID {
 			return runAskByID(ctx, "alternate", f.Arg(0), false, always, asJSON, file, out, errs)
@@ -114,8 +153,13 @@ func runAskCommand(ctx context.Context, name, ref, id string, approve, always, a
 		message(errs, "", 0, 0, "tego "+name+": "+err.Error(), codeUsage)
 		return identity.ExitUsage
 	}
-	if (id == "" && name != "ask") || (id != "" && !ask.ValidID(id)) {
-		message(errs, "", 0, 0, fmt.Sprintf("tego %s: %q is not an ask id (q- and 32 hex digits); tego ask %s lists the run's pending asks", name, id, ref), codeUsage)
+	start := name != "ask" && longAskIDStart(id)
+	if (id == "" && name != "ask") || (id != "" && !start && !ask.ValidID(id)) {
+		form := "q- and 32 hex digits"
+		if name != "ask" {
+			form = askIDForm
+		}
+		message(errs, "", 0, 0, fmt.Sprintf("tego %s: %q is not an ask id (%s); tego ask %s lists the run's pending asks", name, id, form, ref), codeUsage)
 		return identity.ExitUsage
 	}
 	root, ownerOnly, code := askRootWithAuthority(name, errs)
@@ -134,6 +178,16 @@ func runAskCommand(ctx context.Context, name, ref, id string, approve, always, a
 		}
 		message(errs, "", 0, 0, "tego "+name+": "+readText(err), readCode(err))
 		return identity.ExitError
+	}
+	if start {
+		if askRunEnded(dir) {
+			return (&askCall{name: name, runID: runID, dir: dir, errs: errs}).runEnded()
+		}
+		whole, code := waitingAskStarting(ctx, root, name, id, []string{runID}, asJSON, out, errs)
+		if code != identity.ExitOK {
+			return code
+		}
+		id = whole
 	}
 	return askAt(ctx, name, runID, dir, id, approve, always, asJSON, alternate, out, errs, ownerOnly)
 }
@@ -281,20 +335,31 @@ func noAskSocket(err error) bool {
 }
 
 // askAcross lists the pending asks of every running run under root: one line per ask, "<run> <ask_id> <hold> <op>
-// <target>", or one line saying there are none. A run with no ask socket (no ask rule, a watched run) holds none and
+// <target>" (hold and op once where they are one word, askHoldOp), or one line saying there are none. A run with no ask socket (no ask rule, a watched run) holds none and
 // is passed over, unless its start record says it served approvals or does not say (a run in the window where its
 // broker has closed as it shuts down): a note on stderr names it, and the exit code stays. A run whose broker is there
 // but cannot be reached (a refused peer check, a protocol error, a timeout) is named on stderr and the listing goes on;
 // the command then exits 125, so a script never takes a partial list for the whole.
 func askAcross(ctx context.Context, root string, asJSON bool, out, errs io.Writer) int {
-	runs, err := runningRuns(root)
+	all, brokers, failed, err := pendingAcross(ctx, root, errs)
 	if err != nil {
 		message(errs, "", 0, 0, "tego ask: "+readText(err), readCode(err))
 		return identity.ExitError
 	}
-	all := []askPending{}
-	failed := false
-	brokers := 0 // running runs whose broker answered: the ones that could hold an ask
+	if writePendingAcross(out, root, asJSON, all, brokers) != nil || failed {
+		return identity.ExitError
+	}
+	return identity.ExitOK
+}
+
+// pendingAcross is what waits in every running run under root. brokers counts the running runs whose broker answered,
+// the ones that could hold an ask; failed says that one could not be reached, which is said on errs.
+func pendingAcross(ctx context.Context, root string, errs io.Writer) (all []askPending, brokers int, failed bool, err error) {
+	runs, err := runningRuns(root)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	all = []askPending{}
 	for _, r := range runs {
 		pending, answered, bad := pendingOfRun(ctx, root, r, errs)
 		switch {
@@ -307,10 +372,7 @@ func askAcross(ctx context.Context, root string, asJSON bool, out, errs io.Write
 			}
 		}
 	}
-	if writePendingAcross(out, root, asJSON, all, brokers) != nil || failed {
-		return identity.ExitError
-	}
-	return identity.ExitOK
+	return all, brokers, failed, nil
 }
 
 // pendingOfRun is what waits in run r under root. answered says its broker was reached and answered; bad says it
@@ -368,8 +430,8 @@ func writePendingAcross(out io.Writer, root string, asJSON bool, all []askPendin
 				if request.TargetTruncated {
 					suffix = " (truncated; tego ask " + request.AskID + " shows the whole target)"
 				}
-				if _, werr = fmt.Fprintf(out, "%s %s %s %s %s%s%s\n", p.Run, request.AskID, record.Printable(request.Hold),
-					record.Printable(record.AskOpWord(request.Op, request.Rule)), record.Printable(request.Target), askTarget2(request.Request), suffix); werr != nil {
+				if _, werr = fmt.Fprintf(out, "%s %s %s %s%s%s\n", p.Run, request.AskID, askHoldOp(request.Request),
+					record.Printable(record.AskTargetWords(request.Rule, request.Target)), askTarget2(request.Request), suffix+askCovers(request.Op, request.CoversCreate)); werr != nil {
 					break
 				}
 			}
@@ -430,6 +492,15 @@ func askAt(ctx context.Context, name, runID, dir, id string, approve, always, as
 	return c.finish(err)
 }
 
+// askRunEnded reports whether no live launcher holds the lock of the run in dir.
+func askRunEnded(dir string) bool {
+	target, err := askLauncher(dir)
+	if err == nil {
+		_ = target.Close()
+	}
+	return errors.Is(err, askclient.ErrNoBroker)
+}
+
 // runEnded is the answer when no live launcher holds the run's lock: the run has ended, and every request it held
 // ended with it. Asked about one request, it says what became of it from the ledger (QG-11).
 func (c *askCall) runEnded() int {
@@ -474,7 +545,7 @@ func (c *askCall) show(ctx context.Context) (code int, done bool, err error) {
 			Request ask.Request `json:"request"`
 		}{c.runID, request})
 	} else {
-		_, err = fmt.Fprintf(c.out, "%s %s %s %s%s\n", request.AskID, record.Printable(request.Hold), record.Printable(record.AskOpWord(request.Op, request.Rule)), record.Printable(request.Target), askTarget2(request))
+		_, err = fmt.Fprintf(c.out, "%s %s %s%s\n", request.AskID, askHoldOp(request), record.Printable(record.AskTargetWords(request.Rule, request.Target)), askTarget2(request)+askCovers(request.Op, request.CoversCreate))
 	}
 	return 0, false, err
 }
@@ -516,16 +587,22 @@ func (c *askCall) list(ctx context.Context) (code int, done bool, err error) {
 		_, err = fmt.Fprintf(c.out, "%s: no pending approvals\n", c.runID)
 	default:
 		for _, request := range pending {
-			suffix := ""
-			if request.TargetTruncated {
-				suffix = " (truncated; inspect ask_id for full target)"
-			}
-			if _, err = fmt.Fprintf(c.out, "%s %s %s %s%s%s\n", request.AskID, record.Printable(request.Hold), record.Printable(record.AskOpWord(request.Op, request.Rule)), record.Printable(request.Target), askTarget2(request.Request), suffix); err != nil {
+			if _, err = fmt.Fprintln(c.out, pendingLine(request)); err != nil {
 				break
 			}
 		}
 	}
 	return 0, false, err
+}
+
+// pendingLine is a request that waits as one run's list shows it: its id, what the program asked for and on what.
+func pendingLine(request ask.Summary) string {
+	suffix := ""
+	if request.TargetTruncated {
+		suffix = " (truncated; inspect ask_id for full target)"
+	}
+	return fmt.Sprintf("%s %s %s%s%s", request.AskID, askHoldOp(request.Request), record.Printable(record.AskTargetWords(request.Rule, request.Target)),
+		askTarget2(request.Request), suffix+askCovers(request.Op, request.CoversCreate))
 }
 
 // answer gives the run's answer to one request, and prints what became of it.
@@ -647,7 +724,7 @@ func answerWord(d ask.Decision, asked bool) string {
 	case d.Reason == ask.ReasonDenied:
 		word = "denied"
 	case d.Always:
-		return "recorded, and stands for every later request for the same operation, rule and target in this run; " + endedFirst
+		return "recorded, and stands for every later request for the same operation, rule and target " + askproto.AlwaysWhere(d.Wire()) + "; " + endedFirst
 	case d.Reason == ask.ReasonTimeout:
 		return "not approved: the hold timed out first, so the operation was refused"
 	default:
@@ -655,11 +732,21 @@ func answerWord(d ask.Decision, asked bool) string {
 	}
 	switch {
 	case d.Always:
-		word += ", and every later request for the same operation, rule and target in this run"
+		word += ", and every later request for the same operation, rule and target " + askproto.AlwaysWhere(d.Wire())
 	case asked:
 		word += ", for this request only: the answer could not be made to stand for later requests"
 	}
 	return word
+}
+
+// askHoldOp is a request's kind of hold and its operation as a line prints them after the ids, one word where both
+// are the same (a connection), so nothing is said twice and the ask id stays where it was.
+func askHoldOp(r ask.Request) string {
+	hold, op := record.Printable(r.Hold), record.Printable(record.AskOpWord(r.Op, r.Rule))
+	if hold == op {
+		return hold
+	}
+	return hold + " " + op
 }
 
 // askTarget2 is a held mutation's second name as the person reads it after the first (ADR 0047): " -> " and a rename's or
@@ -669,4 +756,12 @@ func askTarget2(r ask.Request) string {
 		return ""
 	}
 	return " -> " + record.Printable(r.Target2)
+}
+
+// askCovers is what a yes to a removal or a move covers beside it (record.CoversCreateWords), after the request's names.
+func askCovers(op string, covers bool) string {
+	if words := record.CoversCreateWords(op, covers); words != "" {
+		return " (" + words + ")"
+	}
+	return ""
 }

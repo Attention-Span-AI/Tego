@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command fdcheck holds ADR 0023's descriptor rules where forbidigo cannot (A9 and A10, F1-F11), on type-checked
 // packages (go/types over the export data `go list -export` builds; gopkg.in/yaml.v3 reads .golangci.yml):

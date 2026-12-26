@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -141,6 +141,7 @@ func TestBlockUsageErrors(t *testing.T) {
 		{"two arguments", []string{"block", id, "exec"}, "exactly <run>"},
 		{"unblock with two", []string{"unblock", id, "exec"}, "tego unblock: exactly"},
 		{"unknown kind", []string{"block", id, "file", "/x"}, `kind "file" is not exec, net, path, read or write`},
+		{"another unknown kind", []string{"block", id, "name", "/x"}, `kind "name" is not exec, net, path, read or write`},
 		{"relative program", []string{"block", id, "exec", "x/y"}, "neither an absolute path nor a bare program name"},
 		{"empty value", []string{"block", id, "net", " "}, "[usage]"},
 		{"malformed run", []string{"block", "r-1", "exec", "curl"}, "[usage]"},

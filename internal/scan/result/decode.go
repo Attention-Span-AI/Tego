@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package result
 
@@ -203,6 +203,15 @@ const exclusions = "other-users|system-units|containers-unattributed|mcp-deferre
 const limits = "pid-limit|thread-limit|argv-limit|path-limit|glob-limit|file-limit|byte-limit|parse-limit|item-limit|source-limit|result-limit|deadline"
 const caveats = "name-collision|settings-only|declaration-only|configured-only|identity-unknown|membership-unknown|container-hint|user-rule|metadata-omitted|historical"
 
+// The catalog revisions that hold each kind of row. An advanced scan has a revision of its own beside each basic one: c4
+// beside c3, and c6 beside c5, which added Pi's rows.
+const (
+	projectCatalogs    = "c2|" + configuredCatalogs
+	configuredCatalogs = "c3|c4|" + piCatalogs
+	advancedCatalogs   = "c4|c6"
+	piCatalogs         = "c5|c6"
+)
+
 func knownRule(r Rule) bool {
 	if r.Origin == "user" {
 		n, e := strconv.Atoi(strings.TrimPrefix(r.ID, "user-"))
@@ -220,6 +229,8 @@ func knownRule(r Rule) bool {
 		return r.Name == "gemini"
 	case "opencode-native", "opencode-node", "dep-opencode", "unit-opencode", "cron-opencode":
 		return r.Name == "opencode"
+	case "pi-native", "pi-node", "dep-pi", "mcp-pi", "unit-pi", "cron-pi":
+		return r.Name == "pi"
 	case "dep-langgraph", "dep-langgraph-js", "marker-langgraph":
 		return r.Name == "langgraph"
 	case "dep-crewai", "marker-crew":
@@ -259,7 +270,7 @@ func (v *validator) header() bool {
 	if s.UnreadableProgramsWarning != UnreadableProgramsWarning {
 		return false
 	}
-	if s.Schema != "tego.scan/1" || !one(s.Catalog, "c1|c2|c3|c4") || !versionPattern.MatchString(s.Tego) || s.Started.IsZero() || s.Finished.IsZero() || s.Started.After(s.Finished) || s.Started.Location().String() != "UTC" || s.Finished.Location().String() != "UTC" {
+	if s.Schema != "tego.scan/1" || !one(s.Catalog, "c1|"+projectCatalogs) || !versionPattern.MatchString(s.Tego) || s.Started.IsZero() || s.Finished.IsZero() || s.Started.After(s.Finished) || s.Started.Location().String() != "UTC" || s.Finished.Location().String() != "UTC" {
 		return false
 	}
 	if s.Boot != nil && !bootPattern.MatchString(*s.Boot) {
@@ -272,7 +283,7 @@ func (v *validator) header() bool {
 		return false
 	}
 	// A refusal can retain the actual unprivileged caller, but no observations.
-	if s.Mode == "advanced" && s.Status != "failed" && (s.Catalog != "c4" || s.As.UID != 0 || !s.As.Root) {
+	if s.Mode == "advanced" && s.Status != "failed" && (!one(s.Catalog, advancedCatalogs) || s.As.UID != 0 || !s.As.Root) {
 		return false
 	}
 	if !uniqueCodes(s.Exclusions, exclusions, 64) || !uniqueCodes(s.Limits, limits, 32) {
@@ -293,13 +304,16 @@ func (v *validator) ruleTable() bool {
 		if _, ok := v.rules[r.ID]; ok || !knownRule(r) {
 			return false
 		}
-		if !one(s.Catalog, "c3|c4") && (strings.HasPrefix(r.ID, "mcp-") || strings.HasPrefix(r.ID, "unit-")) {
+		if !one(s.Catalog, configuredCatalogs) && (strings.HasPrefix(r.ID, "mcp-") || strings.HasPrefix(r.ID, "unit-")) {
 			return false
 		}
 		if s.Catalog == "c1" && (strings.HasPrefix(r.ID, "dep-") || strings.HasPrefix(r.ID, "marker-")) {
 			return false
 		}
-		if strings.HasPrefix(r.ID, "cron-") && (s.Catalog != "c4" || s.Mode != "advanced") {
+		if r.Name == "pi" && !one(s.Catalog, piCatalogs) {
+			return false
+		}
+		if strings.HasPrefix(r.ID, "cron-") && (!one(s.Catalog, advancedCatalogs) || s.Mode != "advanced") {
 			return false
 		}
 		v.rules[r.ID] = r
@@ -349,7 +363,7 @@ func (v *validator) sourceRow(p Source) bool {
 	if p.AccountRepair != "" && ((!callerRepair && !discoveryRepair) || len(p.AccountRepair) > 2048 || !printable(p.AccountRepair)) {
 		return false
 	}
-	if (p.Kind == "system" || p.Kind == "cron") && (s.Mode != "advanced" || s.Catalog != "c4") {
+	if (p.Kind == "system" || p.Kind == "cron") && (s.Mode != "advanced" || !one(s.Catalog, advancedCatalogs)) {
 		return false
 	}
 	if p.Reason == "unresolved" && (!one(p.Kind, "E|system|cron") || p.State != "not-read" && p.State != "partial") {
@@ -536,7 +550,7 @@ func (v *validator) itemShape(i Item, facts evidenceFacts) bool {
 	case "process", "other_program":
 		return facts.matched && v.processShape(i, facts)
 	case "project":
-		if !one(v.s.Catalog, "c2|c3|c4") || len(i.Evidence) != 1 || !has(i.Caveats, "declaration-only") || i.Project().Path == nil || !validPath(i.Project().Path) {
+		if !one(v.s.Catalog, projectCatalogs) || len(i.Evidence) != 1 || !has(i.Caveats, "declaration-only") || i.Project().Path == nil || !validPath(i.Project().Path) {
 			return false
 		}
 		v.actual.Project++
@@ -549,10 +563,10 @@ func (v *validator) itemShape(i Item, facts evidenceFacts) bool {
 func (v *validator) mcpShape(i Item) bool {
 	s := v.s
 	c := i.Config()
-	if !one(s.Catalog, "c3|c4") || len(i.Evidence) != 1 || !has(i.Caveats, "configured-only") || c.Client != i.Name || !one(c.Scope, "user|project|local") || c.Scope == "local" && c.Client != "claude" || !validPath(c.Path) || c.Path == nil || c.Host != nil || !one(c.Transport, "stdio|http|sse|unknown") || !metadataName(c.Server) || c.Arguments < 0 || c.Arguments > 128 {
+	if !one(s.Catalog, configuredCatalogs) || len(i.Evidence) != 1 || !has(i.Caveats, "configured-only") || c.Client != i.Name || !one(c.Scope, "user|project|local") || c.Scope == "local" && c.Client != "claude" || !validPath(c.Path) || c.Path == nil || c.Host != nil || !one(c.Transport, "stdio|http|sse|unknown") || !metadataName(c.Server) || c.Arguments < 0 || c.Arguments > 128 {
 		return false
 	}
-	if c.Program != nil && (!catalogProgram(*c.Program) || c.Transport != "stdio") {
+	if c.Program != nil && (!catalogProgram(*c.Program, s.Catalog) || c.Transport != "stdio") {
 		return false
 	}
 	v.actual.MCP++
@@ -562,12 +576,12 @@ func (v *validator) mcpShape(i Item) bool {
 func (v *validator) unitShape(i Item) bool {
 	s := v.s
 	u := i.Unit()
-	if !one(s.Catalog, "c3|c4") || len(i.Evidence) != 1 || !has(i.Caveats, "configured-only") || u.Path == nil || !validPath(u.Path) || u.Program == nil || !unitProgram(*u.Program, i.Name) || !unitName(u.Name) || u.Arguments < 0 || u.Arguments > 256 {
+	if !one(s.Catalog, configuredCatalogs) || len(i.Evidence) != 1 || !has(i.Caveats, "configured-only") || u.Path == nil || !validPath(u.Path) || u.Program == nil || !unitProgram(*u.Program, i.Name) || !unitName(u.Name) || u.Arguments < 0 || u.Arguments > 256 {
 		return false
 	}
 	system := i.Kind == "system_unit" || i.Kind == "timer" && u.UID == nil
 	if system {
-		if s.Mode != "advanced" || s.Catalog != "c4" || u.UID != nil {
+		if s.Mode != "advanced" || !one(s.Catalog, advancedCatalogs) || u.UID != nil {
 			return false
 		}
 	} else if u.UID == nil || *u.UID == 4294967295 || s.Mode == "basic" && *u.UID != s.As.UID {
@@ -591,7 +605,7 @@ func (v *validator) unitShape(i Item) bool {
 func (v *validator) cronShape(i Item) bool {
 	s := v.s
 	c := i.Cron()
-	if s.Mode != "advanced" || s.Catalog != "c4" || len(i.Evidence) != 1 || !has(i.Caveats, "configured-only") || c.Path == nil || !validPath(c.Path) || c.UID == nil || *c.UID == 4294967295 || c.Program == nil || !unitProgram(*c.Program, i.Name) {
+	if s.Mode != "advanced" || !one(s.Catalog, advancedCatalogs) || len(i.Evidence) != 1 || !has(i.Caveats, "configured-only") || c.Path == nil || !validPath(c.Path) || c.UID == nil || *c.UID == 4294967295 || c.Program == nil || !unitProgram(*c.Program, i.Name) {
 		return false
 	}
 	v.actual.Cron++
@@ -626,7 +640,7 @@ func (v *validator) processShape(i Item, facts evidenceFacts) bool {
 	}
 	if p.Container != nil {
 		var c Container
-		if s.Mode != "advanced" || s.Catalog != "c4" || i.Kind != "process" || !facts.cgroup || p.Membership == "unknown" || !has(i.Caveats, "container-hint") || json.Unmarshal(*p.Container, &c) != nil || !one(c.Runtime, "docker|podman|containerd") || !containerPattern.MatchString(c.ID) {
+		if s.Mode != "advanced" || !one(s.Catalog, advancedCatalogs) || i.Kind != "process" || !facts.cgroup || p.Membership == "unknown" || !has(i.Caveats, "container-hint") || json.Unmarshal(*p.Container, &c) != nil || !one(c.Runtime, "docker|podman|containerd") || !containerPattern.MatchString(c.ID) {
 			return false
 		}
 	} else if has(i.Caveats, "container-hint") {
@@ -688,7 +702,7 @@ func (v *validator) checkResult() bool {
 
 func dependencyPath(id, path string) bool {
 	switch id {
-	case "dep-claude", "dep-codex", "dep-opencode", "dep-gemini", "dep-langgraph-js":
+	case "dep-claude", "dep-codex", "dep-opencode", "dep-gemini", "dep-pi", "dep-langgraph-js":
 		return filepath.Base(path) == "package.json"
 	case "dep-langgraph", "dep-crewai":
 		return filepath.Base(path) == "requirements.txt"
@@ -708,8 +722,8 @@ func markerPath(id, path string) bool {
 }
 
 func metadataName(s string) bool { return len(s) > 0 && len(s) <= 256 && printable(s) }
-func catalogProgram(s string) bool {
-	return one(s, "claude-native|codex-native|opencode-native|gemini-native")
+func catalogProgram(s, catalog string) bool {
+	return one(s, "claude-native|codex-native|opencode-native|gemini-native") || s == "pi-native" && one(catalog, piCatalogs)
 }
 func unitName(s string) bool {
 	if !metadataName(s) || !(s[0] >= 'A' && s[0] <= 'Z' || s[0] >= 'a' && s[0] <= 'z' || s[0] >= '0' && s[0] <= '9' || s[0] == '_') {
@@ -724,5 +738,5 @@ func unitName(s string) bool {
 }
 
 func unitProgram(id, name string) bool {
-	return strings.HasPrefix(id, name+"-") && one(id, "claude-native|claude-node|codex-native|codex-node|opencode-native|opencode-node|gemini-native|gemini-node-bin|gemini-node-dist")
+	return strings.HasPrefix(id, name+"-") && one(id, "claude-native|claude-node|codex-native|codex-node|opencode-native|opencode-node|gemini-native|gemini-node-bin|gemini-node-dist|pi-native|pi-node")
 }

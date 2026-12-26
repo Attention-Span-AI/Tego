@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package handoff
 
@@ -35,6 +35,10 @@ func RecordedProgram(log []byte) (string, bool) {
 	}
 	return "", false
 }
+
+// StoppedLine is the last line a dashboard that was told to stop writes into its log: tego dashboard then tells a start
+// that was stopped from one that failed.
+const StoppedLine = Name + " serve: stopped\n"
 
 // SelfSum is the SHA-256 of the bytes of the program this process runs, read once from /proc/self/exe: the sealed
 // memfd tego-control runs from, or the installed file of a process started by its path. Whatever the inode, the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -64,7 +64,8 @@ func TestCanonicalStableAcrossWhitespace(t *testing.T) {
 	if ha != hb {
 		t.Error("hash differs")
 	}
-	want := "version: 0\nname: a\ncommand:\n  - python\n  - agent.py\nfs:\n  write:\n    - /work/out\nenv:\n  set:\n    A: \"1\"\n    B: \"2\"\nlimits:\n  cpu: \"2.0\"\n  memory: 8GiB\n  wall: 2h\n"
+	// net: {} is the default section of a contract with no net: (ADR 0179).
+	want := "version: 0\nname: a\ncommand:\n  - python\n  - agent.py\nfs:\n  write:\n    - /work/out\nnet: {}\nenv:\n  set:\n    A: \"1\"\n    B: \"2\"\nlimits:\n  cpu: \"2.0\"\n  memory: 8GiB\n  wall: 2h\n"
 	if string(ca) != want {
 		t.Errorf("canonical bytes:\n%s\nwant:\n%s", ca, want)
 	}
@@ -214,7 +215,7 @@ func TestCanonicalEmptyDenyReadBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "version: 0\nname: a\ncommand:\n  - python\nfs:\n  write:\n    - /work\n    - \"yes\"\n  deny_read: []\n  watch:\n    - /work/logs\n"
+	want := "version: 0\nname: a\ncommand:\n  - python\nfs:\n  write:\n    - /work\n    - \"yes\"\n  deny_read: []\n  watch:\n    - /work/logs\nnet: {}\n"
 	if string(got) != want {
 		t.Errorf("Canonical =\n%s\nwant\n%s", got, want)
 	}

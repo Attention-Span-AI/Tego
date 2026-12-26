@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package receipt
 
@@ -59,7 +59,7 @@ func TestTierBlindSpotIsWordedApartAndStaysAGap(t *testing.T) {
 			if got := strings.Contains(text, "  record: "+record.UnprivilegedTierWords+"."); got != c.decl {
 				t.Errorf("the text receipt says the declared class: %v, want %v:\n%s", got, c.decl, text)
 			}
-			if got := strings.Contains(text, "  record (partial): "+lossWords+"."); got != c.loss {
+			if got := strings.Contains(text, "  record (partial): "+lossWords); got != c.loss {
 				t.Errorf("the text receipt says the loss: %v, want %v:\n%s", got, c.loss, text)
 			}
 			if strings.Contains(text, "record (partial): "+record.UnprivilegedTierWords) {
@@ -123,4 +123,59 @@ func TestOnlyTheLineTegoWritesIsTheDeclaredClassInTheReceipt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// NixOS row, round twelve (A4/A5): at the first tier with the default record level a refused read of a built-in place leaves
+// no line, so the note "a built-in row" never shows. The record holds no count of such reads (the kernel refuses inside the
+// open and nothing is told), so the receipt and the closing summary name the built-in places in force, from run_start, and say
+// a read of one is refused and not listed. They state protection and never a number of refusals.
+func TestTierBlindSpotNamesTheBuiltInPlacesInForce(t *testing.T) {
+	blind := line{kind: record.KindGap, at: time.Second, payload: record.GapPayload{What: record.GapRecord, Why: record.GapUnprivilegedTier}}
+	withRows := func(tier string, rows ...string) line {
+		l := startWithTier(tier)
+		p := l.payload.(record.RunStartPayload)
+		p.BuiltInRows = rows
+		l.payload = p
+		return l
+	}
+	places := func(rc *Receipt) string {
+		for _, g := range rc.Coverage.Gaps {
+			if g.Field == "record" && g.Class == receiptspec.ClassDeclaredTierLimit {
+				return g.Why
+			}
+		}
+		return ""
+	}
+	t.Run("landlock with rows", func(t *testing.T) {
+		rc := compute(t, []line{withRows("landlock", "/run/secrets", "/run/keys"), blind, end(time.Second, 0)}, Options{})
+		want := record.UnprivilegedTierWords + "; built-in protected places in force here: /run/secrets, /run/keys; " +
+			"a read of one is refused by the kernel and is not listed at this record level (--record full lists every read)"
+		if got := places(rc); got != want {
+			t.Fatalf("why\n got %q\nwant %q", got, want)
+		}
+		var b bytes.Buffer
+		if err := rc.Text(&b); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(b.String(), "  record: "+want+".") {
+			t.Errorf("the text receipt lacks the places:\n%s", b.String())
+		}
+		if strings.Contains(places(rc), "refused 1") || strings.ContainsAny(strings.TrimPrefix(places(rc), record.UnprivilegedTierWords), "0123456789") {
+			t.Errorf("the places sentence holds a number, which would be a refusal count the record does not have: %q", places(rc))
+		}
+	})
+	t.Run("more than six", func(t *testing.T) {
+		rows := []string{"/a", "/b", "/c", "/d", "/e", "/f", "/g", "/h"}
+		if got := places(compute(t, []line{withRows("landlock", rows...), blind, end(time.Second, 0)}, Options{})); !strings.Contains(got, "/a, /b, /c, /d, /e, /f and 2 more;") {
+			t.Errorf("long list: %q", got)
+		}
+	})
+	t.Run("no rows, or an observe run, say what they said", func(t *testing.T) {
+		if got := places(compute(t, []line{withRows("landlock"), blind, end(time.Second, 0)}, Options{})); got != record.UnprivilegedTierWords {
+			t.Errorf("no rows: %q", got)
+		}
+		if got := places(compute(t, []line{withRows("observe", "/run/keys"), blind, end(time.Second, 0)}, Options{})); got != record.UnprivilegedTierObserveWords {
+			t.Errorf("observe: %q", got)
+		}
+	})
 }

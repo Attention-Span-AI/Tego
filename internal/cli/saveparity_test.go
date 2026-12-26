@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -20,6 +20,17 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
+// A race-built process sleeps one second as it exits (the race runtime's atexit_sleep_ms), and a check waits for the exit
+// of its compiler child, which the dashboard's draft compile starts as this binary: the children are given the setting in
+// every process of this binary (anchor_test.go's TestMain gives the helpers theirs).
+func init() {
+	draftcompile.SetChildEnvForTest([]string{"GORACE=atexit_sleep_ms=0"})
+}
+
+// stretchDraftBudget gives every compile of a draft d. TestMain (anchor_test.go) calls it: that file may not import the
+// dashboard's packages, and the lint config lists this one (engine-never-imports-control).
+func stretchDraftBudget(d time.Duration) { draftcompile.StretchBudget(d) }
+
 // savedDraftCompilerChild registers the dashboard compiler's child entrypoint for
 // save parity tests. Keep the control import in this permitted cross-binary test.
 func savedDraftCompilerChild(args []string, in io.Reader, out io.Writer) (bool, int) {
@@ -30,6 +41,13 @@ func savedDraftCompilerChild(args []string, in io.Reader, out io.Writer) (bool, 
 // draft from it has an fs.write entry, an address in net.allow and an exec entry.
 func saveParityRun(t *testing.T, root, anchor, cwd string) string {
 	t.Helper()
+	return saveParityRunWith(t, root, anchor, cwd, nil, "", "")
+}
+
+// saveParityRunWith is saveParityRun with a change to the run_start line (nil: none) and a program the run starts after
+// its command, by its path and argv[0] ("": none).
+func saveParityRunWith(t *testing.T, root, anchor, cwd string, start func(*record.RunStartPayload), prog, argv0 string) string {
+	t.Helper()
 	rid, err := identity.NewRunID([32]byte{}, time.Now(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -39,8 +57,12 @@ func saveParityRun(t *testing.T, root, anchor, cwd string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.WriteRunStart(record.RunStartPayload{Command: []string{"sh", "bot.sh"}, Cwd: cwd, Tier: "landlock", Capture: "off",
-		Capabilities: map[string]bool{string(backend.CapRecordExecOpenNet): true}}); err != nil {
+	rs := record.RunStartPayload{Command: []string{"sh", "bot.sh"}, Cwd: cwd, Tier: "landlock", Capture: "off",
+		Capabilities: map[string]bool{string(backend.CapRecordExecOpenNet): true}}
+	if start != nil {
+		start(&rs)
+	}
+	if err := w.WriteRunStart(rs); err != nil {
 		t.Fatal(err)
 	}
 	add := func(kind record.Kind, p any) {
@@ -56,6 +78,9 @@ func saveParityRun(t *testing.T, root, anchor, cwd string) string {
 	add(record.KindFS, record.FSPayload{Op: record.FSOpen, Path: filepath.Join(cwd, "out", "x.txt"), Flags: 0x241})
 	add(record.KindNet, record.NetPayload{Dst: "104.20.23.154:443", Proto: "tcp"})
 	add(record.KindExec, record.ExecPayload{Path: "/bin/sh", Argv: []string{"sh", "bot.sh"}, ExecID: "x/1/1"})
+	if prog != "" {
+		add(record.KindExec, record.ExecPayload{Path: prog, Argv: []string{argv0}, ExecID: "x/2/1"})
+	}
 	if err := w.Close(record.RunEndPayload{Reason: record.RunEndExit}); err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +90,8 @@ func saveParityRun(t *testing.T, root, anchor, cwd string) string {
 // TestLearnSaveAndTheDashboardSaveTheSameFile: `tego learn <run> --save <name>` and the dashboard's New contract from
 // the same run, saved to the user registry (rules.Service.CreateNew with Registry, the real compile of the machine
 // config), write the same file in the same place, refused reads on and off, for names YAML would read as a number,
-// a bool or a null as well. The one difference is the header's "leaks:" line: learn judges leaks with its own rule
+// a bool or a null as well, for a run whose programs keep their paths and one whose proposal names a program, every
+// comment line included. The one difference is the header's "leaks:" line: learn judges leaks with its own rule
 // (leak.go) and says so there, while the dashboard leaves leaks to the run's verdict (rulesview.Withhold), so its
 // draft has no such line. For a run that leaked the two can also allow different addresses; this run leaked
 // nothing.
@@ -79,6 +105,20 @@ func TestLearnSaveAndTheDashboardSaveTheSameFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := saveParityRun(t, root, anchor, project)
+	// A run of record revision 43 whose start line holds the PATH its programs were found on, and a program a name
+	// reaches there: the proposal writes the name, which the command checks with a compile of its own and the dashboard
+	// now checks with the same one (learn.CompiledAdmission).
+	bin := filepath.Join(resolvedTemp(t), "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "mytool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH")) // the saved file is compiled on this PATH, where the name must be found
+	named := saveParityRunWith(t, root, anchor, project, func(rs *record.RunStartPayload) {
+		rs.RecordMinor, rs.ExecPath, rs.ExecPathFrom = record.MinorAskResolverPath, []string{bin}, record.ExecPathInherited
+	}, filepath.Join(bin, "mytool"), "mytool")
 	m, err := (&machineOnce{stderr: io.Discard}).get()
 	if err != nil {
 		t.Fatal(err)
@@ -87,8 +127,12 @@ func TestLearnSaveAndTheDashboardSaveTheSameFile(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		reads bool
-	}{{"same", true}, {"quiet", false}, {"123", true}, {"null", true}, {"true", false}, {"1e3", true}} {
+		run   string // the run to save from (id: the plain one)
+		names bool   // the proposal must name mytool, not give its path
+	}{{"same", true, id, false}, {"quiet", false, id, false}, {"123", true, id, false}, {"null", true, id, false}, {"true", false, id, false},
+		{"1e3", true, id, false}, {"named", true, named, true}, {"namedquiet", false, named, true}} {
 		t.Run(c.name, func(t *testing.T) {
+			id := c.run
 			args := []string{"learn", id, "--save", c.name}
 			if !c.reads {
 				args = append(args, "--reads", "off")
@@ -144,6 +188,9 @@ func TestLearnSaveAndTheDashboardSaveTheSameFile(t *testing.T) {
 			}
 			if want := strings.Join(kept, ""); string(dash) != want {
 				t.Errorf("the two files differ past the leaks line:\n--- tego rules learn --save\n%s\n--- dashboard\n%s", want, dash)
+			}
+			if c.names && !strings.Contains(string(dash), "- \"mytool\"  # seen once") {
+				t.Errorf("the saved file does not name the program by its name:\n%s", dash)
 			}
 			if !strings.Contains(string(dash), "\nname: \""+c.name+"\"\n") || strings.Contains(string(dash), "reads: on") != c.reads {
 				t.Errorf("the saved file's name or reason block:\n%s", dash)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package mcprelay
 
@@ -10,8 +10,10 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -27,6 +29,10 @@ const (
 	envFakeDial = "TEGO_RELAY_TEST_DIAL" // the address it dials
 )
 
+// hiddenHolderMain is the integration test's helper (holder_integration_test.go): a process that hides its descriptors
+// and holds a socket. It is nil in a build without the integration tag.
+var hiddenHolderMain func() int
+
 func TestMain(m *testing.M) {
 	if mode := os.Getenv(envFakeShim); mode != "" {
 		os.Exit(fakeShimMain(mode))
@@ -37,13 +43,27 @@ func TestMain(m *testing.M) {
 // fakeShimMain dials one connection, says hello on it only as a real shim would, starts a child as a shim starts its
 // server, prints the child's pid, and holds until stdin ends.
 func fakeShimMain(mode string) int {
+	if mode == "hidden-holder" && hiddenHolderMain != nil {
+		return hiddenHolderMain()
+	}
 	if mode == "stage-child" {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		return 0
 	}
+	if mode == "exec-pinned" {
+		return execPinnedMain(os.Args[1:])
+	}
+	// The test ends the stand-in by a kill, which runs none of its deferred calls: the kernel ends its children then.
+	// That signal comes when the thread that started them ends, so this goroutine keeps its thread.
+	runtime.LockOSThread()
+	sleeper := func() *exec.Cmd {
+		c := exec.Command("sleep", "30")
+		c.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+		return c
+	}
 	var preexisting *exec.Cmd
 	if mode == "preexisting" {
-		preexisting = exec.Command("sleep", "30")
+		preexisting = sleeper()
 		if err := preexisting.Start(); err != nil {
 			return 1
 		}
@@ -69,7 +89,7 @@ func fakeShimMain(mode string) int {
 			return 1
 		}
 	}
-	child := exec.Command("sleep", "30")
+	child := sleeper()
 	if err := child.Start(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -159,6 +179,7 @@ func realGate(t *testing.T) *Service {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.UseServerStart(testServerEnv, testServerDir)
 	if err := s.Start(context.Background(), source.RunRef{ID: "r-test", Agent: "a", Dir: t.TempDir(), CgroupID: st.Ino}, &sink{}); err != nil {
 		t.Fatal(err)
 	}

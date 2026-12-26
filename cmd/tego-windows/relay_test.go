@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -231,6 +232,115 @@ func TestRelayRefusesBeforeForwarding(t *testing.T) {
 	}
 	if !strings.Contains(logs(), "refused") || !strings.Contains(logs2(), "admitted") {
 		t.Fatalf("logs %q / %q", logs(), logs2())
+	}
+}
+
+// TestJudgeStop: the record goes only when the relay is gone. A relay this window cannot look into or end, as one an
+// administrator window started, is neither gone nor ended.
+func TestJudgeStop(t *testing.T) {
+	const exe = `C:\Users\p\AppData\Local\Tego\bin\tego.exe`
+	const sid = "S-1-5-21-1-2-3-1001"
+	rec := relayState{PID: 42, Start: 99, Port: 8484, Exe: exe}
+	for _, c := range []struct {
+		name  string
+		facts processFacts
+		self  string
+		want  relayEnd
+	}{
+		{"ours", processFacts{open: true, start: 99, exe: exe, sid: sid}, sid, relayEnded},
+		{"no such process", processFacts{gone: true}, sid, relayGone},
+		{"the number is another process's", processFacts{open: true, start: 100, exe: exe, sid: sid}, sid, relayGone},
+		{"another process that cannot be looked into", processFacts{start: 100}, sid, relayGone},
+		{"same start, another program", processFacts{open: true, start: 99, exe: `C:\x.exe`, sid: sid}, sid, relayGone},
+		{"its user cannot be read", processFacts{start: 99}, sid, relayRefused},
+		{"nothing can be read", processFacts{}, sid, relayRefused},
+		{"own user unknown", processFacts{open: true, start: 99, exe: exe}, "", relayRefused},
+	} {
+		if got := judgeStop(rec, c.facts, exe, c.self); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+// TestPortConsent: the dashboard's own ports are opened as they are; any other only after a yes typed in a window.
+func TestPortConsent(t *testing.T) {
+	for _, port := range []int{dashboardPort, 8490, dashboardPortLast} {
+		var out strings.Builder
+		never := func() bool { t.Errorf("port %d: asked about", port); return false }
+		if code := portConsent(port, never, strings.NewReader(""), &out, nil); code != 0 || out.Len() != 0 {
+			t.Errorf("port %d: %d %q", port, code, out.String())
+		}
+	}
+	for _, c := range []struct {
+		port     int
+		terminal bool
+		typed    string
+		want     int
+	}{
+		{8483, true, "y\n", 0}, {8500, true, "yes\r\n", 0}, {3000, true, "Y\n", 0},
+		{3000, true, "\n", 1}, {3000, true, "n\n", 1}, {3000, true, "ja\n", 1}, {3000, true, "", 1},
+		{8500, false, "y\n", 1}, {80, false, "", 1},
+	} {
+		var out strings.Builder
+		code := portConsent(c.port, func() bool { return c.terminal }, strings.NewReader(c.typed), &out, nil)
+		if code != c.want {
+			t.Errorf("port %d, terminal %v, typed %q: %d, want %d", c.port, c.terminal, c.typed, code, c.want)
+		}
+		sentence := fmt.Sprintf("Linux wants the dashboard on port %d of this PC.", c.port)
+		if !strings.Contains(out.String(), sentence) {
+			t.Errorf("port %d: does not say %q: %q", c.port, sentence, out.String())
+		}
+		if c.terminal && !strings.Contains(out.String(), sentence+" Open it? [y/N]") {
+			t.Errorf("port %d: no question: %q", c.port, out.String())
+		}
+		if !c.terminal && !strings.Contains(out.String(), "run tego dashboard in a window") {
+			t.Errorf("port %d: no way on: %q", c.port, out.String())
+		}
+	}
+	interrupts := make(chan os.Signal, 1)
+	interrupts <- os.Interrupt
+	unanswered, never := io.Pipe()
+	defer func() { _ = never.Close() }()
+	if code := portConsent(3000, func() bool { return true }, unanswered, io.Discard, interrupts); code != 130 {
+		t.Errorf("Ctrl-C at the question: %d", code)
+	}
+}
+
+// TestRelayLogStaysUnderItsLimit: a relay stays open for days, and what Linux writes to its standard error goes into
+// the log: the log is emptied while the relay runs.
+func TestRelayLogStaysUnderItsLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "relay.log")
+	if err := os.WriteFile(path, make([]byte, relayLogLimit+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := newRelayLog(path)
+	defer func() { _ = log.f.Close() }()
+	said := []byte(strings.Repeat("x", 4096))
+	for i := range 4000 {
+		log.printf("admitted %d", i)
+		if _, err := log.Write(said); err != nil {
+			t.Fatal(err)
+		}
+		if fi, err := os.Stat(path); err != nil || fi.Size() > relayLogLimit {
+			t.Fatalf("after %d lines the log holds %d bytes (%v)", i, fi.Size(), err)
+		}
+	}
+	log.printf("the last line")
+	b, err := os.ReadFile(path)
+	if err != nil || !strings.HasSuffix(string(b), "the last line\n") || strings.ContainsRune(string(b), 0) {
+		t.Fatalf("the log's end: %q (%v)", b[max(0, len(b)-80):], err)
+	}
+}
+
+// TestUninstallLeavesTheRelay: tego uninstall asks before it changes anything, and the installer ends the relay after
+// the yes. The command's own entry never does.
+func TestUninstallLeavesTheRelay(t *testing.T) {
+	b, err := os.ReadFile("main_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "stopRelayProcess") {
+		t.Error("main_windows.go ends the relay itself")
 	}
 }
 

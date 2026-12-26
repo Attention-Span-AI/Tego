@@ -30,6 +30,27 @@ checks its compilation outcomes directly against the frozen matcher, including
 invalid entries. Ordinary matcher tests retain bounded slices of the correction
 and prefix sweeps. Assertions and dedicated defect regressions still run.
 
+## Comparison classes (GAPS C72)
+
+`classes_test.go` generates the classes the matrices above build one entry at a time: entries with a terminator,
+with extra name dashes and with an empty option name; entries with several options, an attached value, a glob or a
+trailing `*`; helper closures on a supplied row under every root terminator reading; contracts with several entries,
+a bare entry that lifts a constrained one, a bare path and an implicit grant; and open prefixes on the argv[0], loader
+and interpreter routes. Each test applies the same release bar as the matrices (`checkPair`) and fails when it
+compared fewer decisions than a floor. An entry the released matcher refuses to compile is not compared (it had no
+behaviour); one the current matcher newly refuses is counted by its compile message (`now-rejected/<list>/...` in the
+log), not failed, because a contract that does not compile does not run. Read those counts when the grammar changes.
+
+`go test ./test/execmatchdiff` runs a sample of the commands in about 25 s. The long sweep visits every command and
+option and cuts every open prefix:
+
+```sh
+make execmatch-classes-long EXECMATCH_SCRATCH=<scratch folder>
+```
+
+It is one serial process (`GOMAXPROCS=2`, `-timeout 3h`), expected to take roughly an hour on an idle box (an estimate
+from the sampled run, not a measurement), and its log is `$EXECMATCH_SCRATCH/logs/classes.log`.
+
 The policy bar permits zero lost deny/ask refusals, zero deny-to-ask transitions
 and zero premature final admissions. Allow gains are restricted to:
 
@@ -100,7 +121,7 @@ go test -p 1 -race -count=1 -tags tegobpf,tegotesthooks \
 This retains fixture materialization, oracle expectations, compile output readers,
 machine hooks and isolated configuration, anchor and own-log environment. It does
 not start a Tego executable. Host agreement is not kernel enforcement evidence;
-all final-commit guest and record checks remain owed.
+the checks in a virtual machine and of the record are not part of it.
 
 The exhaustive correction inventory and prefix matrices run in eight serial
 partitions apiece under Go's existing package deadline. Correction partitions

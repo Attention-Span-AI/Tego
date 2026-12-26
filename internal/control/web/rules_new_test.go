@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -38,6 +38,7 @@ func (f *rulesFix) withSetup(t *testing.T) *rules.Service {
 // and its page shows its rules and the start line. A second Create is refused and an unknown review asks the person
 // to review again. A post without the form token is refused, and the file is never overwritten.
 func TestRulesNewPreviewAndCreate(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	f.withSetup(t)
 	code, body := f.get(t, "/rules")
@@ -313,6 +314,7 @@ func TestRulesNewProblems(t *testing.T) {
 
 // TestRulesNewNotRunHidesEnv: a rules file set up here and not run yet shows no env.set value on the Rules page.
 func TestRulesNewNotRunHidesEnv(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	f.withSetup(t)
 	dir := filepath.Join(filepath.Dir(f.proj), "canary-proj")
@@ -413,6 +415,31 @@ func TestRulesNewFolderAndIgnoreLinesAreNeverBlank(t *testing.T) {
 	for _, want := range []string{"Every folder it writes to is already there.", "Add to .gitignore: .tego/tmp/"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the preview lacks %q", want)
+		}
+	}
+}
+
+// TestPresetCheckboxIsNamedByItsLabel: each preset's checkbox is named by its label alone, and the words of "What it
+// does" are its description (accessibility review A11): the name does not grow when the disclosure opens.
+func TestPresetCheckboxIsNamedByItsLabel(t *testing.T) {
+	f := newRulesFix(t)
+	f.withSetup(t)
+	dir := filepath.Join(filepath.Dir(f.proj), "named-proj")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code, body := f.get(t, "/rules/new?"+url.Values{"dir": {dir}, "preset": {"no-prod"}, "cmd": {"claude"}, "preview": {"1"}}.Encode())
+	if code != http.StatusOK {
+		t.Fatalf("builder: %d %s", code, body)
+	}
+	boxes := len(regexp.MustCompile(`<input type="checkbox"[^>]* name="preset" `).FindAllString(body, -1))
+	named := strings.Count(body, `<input type="checkbox" aria-labelledby="preset-name-`)
+	if boxes == 0 || boxes != named {
+		t.Errorf("%d preset checkboxes, %d named by their label", boxes, named)
+	}
+	for _, want := range []string{`aria-labelledby="preset-name-no-prod" aria-describedby="preset-what-no-prod"`, `<strong id="preset-name-no-prod">`, `id="preset-what-no-prod"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the builder lacks %s", want)
 		}
 	}
 }

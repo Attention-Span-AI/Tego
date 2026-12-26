@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package forwarder
 
@@ -106,6 +106,7 @@ func (l *Listener) resolveAddrs(remote string, la net.Addr) (int, error) {
 		return 0, fmt.Errorf("%w: local address %q: %w", ErrPeer, la, err)
 	}
 	run := l.runRef()
+	agentTree, _ := run.AgentRoot()
 	if run.CgroupID == 0 {
 		// Nothing can be placed in a cgroup the run does not know the id of. createCgroup fails the
 		// run when the cgroup itself cannot be made, so this
@@ -113,7 +114,7 @@ func (l *Listener) resolveAddrs(remote string, la net.Addr) (int, error) {
 		// listener that cannot authenticate is one that serves nobody, never one that serves anyone.
 		return 0, fmt.Errorf("%w: the run has no cgroup id to place a peer in", ErrPeer)
 	}
-	return l.peers(unmapped(peer), unmapped(local), run.CgroupID)
+	return l.peers(unmapped(peer), unmapped(local), agentTree)
 }
 
 // unmapped strips the v4-in-v6 wrapper a v4 address can carry when it is read back through a dual-stack

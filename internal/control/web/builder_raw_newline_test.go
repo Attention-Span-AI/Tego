@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -15,9 +15,10 @@ import (
 // Raw Full already protects the textarea's formatting LF. Switching through
 // Simple must preserve the same reviewed bytes in its hidden textarea too.
 func TestBuilderRawLeadingNewlinesSurviveRenderedForms(t *testing.T) {
+	t.Parallel()
 	for _, leading := range []int{0, 1, 2} {
 		t.Run(fmt.Sprintf("leading-%d", leading), func(t *testing.T) {
-			f := newChangeFix(t)
+			f := newReviewedFix(t)
 			c := f.ref(t, f.other)
 			before := strings.Repeat("\n", leading) + readText(t, c.Path)
 			if err := os.WriteFile(c.Path, []byte(before), 0600); err != nil {

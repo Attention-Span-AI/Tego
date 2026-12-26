@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -84,7 +84,7 @@ type lineIndex struct {
 	procs       map[string]*procInfo
 	byPid       map[int][]*procInfo // in the order of their first exec line
 	execs       map[int32]execFact
-	anchors     []bootAnchor // each rise of the offset above, by line index
+	clock       bootClock
 	launcherPID int
 	launcherID  string
 	// users maps a uid to the user name run_start recorded for the launcher, the only name the record holds.
@@ -92,6 +92,10 @@ type lineIndex struct {
 
 	asks  map[string]*askEntry
 	askOf map[int32]string // a line's index → the ask it belongs to (the ask, its answer, its consequences)
+	// byAsk is the lines that name an ask (Event.ForAsk), in order, by ask id; joinedByID says the ledger is of the
+	// revision that writes the id, so a line is joined to its ask by it and never by the guess.
+	byAsk      map[string][]int32
+	joinedByID bool
 
 	mirrorOf   map[int32]int32 // a mirror's index → its action's
 	mirroredBy map[int32]int32 // an action's index → its mirror's
@@ -116,6 +120,9 @@ type askEntry struct {
 	by, reason, alternate string
 	afterS                float64
 	consequences          []int32
+	// guessed says consequences was found by position (the first action of the asking process after the answer), as a
+	// ledger below revision 43 can say no more; false when the lines named the ask.
+	guessed bool
 }
 
 // consequenceWindow is how many lines after an answer the line it let through or refused may be: the supervisor
@@ -131,16 +138,20 @@ func (r *Run) lineIndexOf() *lineIndex {
 
 func buildLineIndex(run string, evs []Event) *lineIndex {
 	x := &lineIndex{procs: map[string]*procInfo{}, byPid: map[int][]*procInfo{}, execs: map[int32]execFact{},
-		users: map[string]string{}, asks: map[string]*askEntry{}, askOf: map[int32]string{},
+		users: map[string]string{}, asks: map[string]*askEntry{}, askOf: map[int32]string{}, byAsk: map[string][]int32{},
 		mirrorOf: map[int32]int32{}, mirroredBy: map[int32]int32{}, malformed: map[int32]string{}}
 	// The mirrors are marked as the store takes each line (pair.go); which action each one took is the builder's
 	// state, so it is replayed here, every line through the same pairing in the same order.
 	pair := &runState{}
+	x.joinedByID = len(evs) > 0 && evs[0].RecordMinor >= record.MinorAskResolverPath
 	for i := range evs {
 		e := &evs[i]
 		idx := int32(i) //nolint:gosec // a run holds far fewer than 2^31 lines (MaxLines)
-		if back, mirrors := pair.foldMirror(e); mirrors && i-1-back >= 0 {
-			a := int32(i - 1 - back) //nolint:gosec // as idx
+		if e.ForAsk != "" {
+			x.byAsk[e.ForAsk] = append(x.byAsk[e.ForAsk], idx)
+		}
+		if l := pair.foldMirror(e, false); l.Mirror && i-1-l.Back >= 0 {
+			a := int32(i - 1 - l.Back) //nolint:gosec // as idx
 			x.mirrorOf[idx], x.mirroredBy[a] = a, idx
 		}
 		switch e.Kind {
@@ -182,7 +193,7 @@ func buildLineIndex(run string, evs []Event) *lineIndex {
 				pi = &procInfo{id: id, parent: parent, pid: e.pid}
 				pi.start, pi.hasStart = startOfExecID(id)
 				if pi.hasStart && e.mono > 0 {
-					x.anchor(idx, int64(pi.start)-int64(e.mono)) //nolint:gosec // nanoseconds since boot: far below 2^63
+					x.clock.anchor(idx, int64(pi.start)-int64(e.mono)) //nolint:gosec // nanoseconds since boot: far below 2^63
 				}
 				x.procs[id] = pi
 				x.byPid[e.pid] = append(x.byPid[e.pid], pi)
@@ -269,28 +280,36 @@ func plainField(raw, key string) (string, bool) {
 	return v[:j], true
 }
 
+// bootClock is each rise of the offset a bootAnchor tells, by line index.
+type bootClock []bootAnchor
+
 // anchor notes that the offset between the boot clock and the lines' clock is at least off from line index at on; it is
 // kept only when it raises the largest one so far.
-func (x *lineIndex) anchor(at int32, off int64) {
-	if n := len(x.anchors); n > 0 && off <= x.anchors[n-1].off {
+func (c *bootClock) anchor(at int32, off int64) {
+	if n := len(*c); n > 0 && off <= (*c)[n-1].off {
 		return
 	}
-	x.anchors = append(x.anchors, bootAnchor{at: at, off: off})
+	*c = append(*c, bootAnchor{at: at, off: off})
 }
 
-// startedBy reports whether process pi had started when line index at was written (at monotonic time mono), by its
-// start time in its exec_id and the offset the exec lines before that line give. It says false whenever it cannot
-// tell (no start time in the exec_id, no mono_ns, no exec line before the line to read the offset from), so a line is
-// never moved to a process on a guess: the view then reads the line as it did before, by first exec alone.
-func (x *lineIndex) startedBy(pi *procInfo, at int32, mono uint64) bool {
-	if !pi.hasStart || mono == 0 {
+// startedBy reports whether a process of start time start (on the boot clock) had started when line index at was
+// written (at monotonic time mono), by the offset the exec lines before that line give. It says false whenever it
+// cannot tell (no mono_ns, no exec line before the line to read the offset from), so a line is never moved to a process
+// on a guess: the view then reads the line as it did before, by first exec alone.
+func (c bootClock) startedBy(start uint64, at int32, mono uint64) bool {
+	if mono == 0 {
 		return false
 	}
-	k := sort.Search(len(x.anchors), func(i int) bool { return x.anchors[i].at > at }) - 1
+	k := sort.Search(len(c), func(i int) bool { return c[i].at > at }) - 1
 	if k < 0 {
 		return false
 	}
-	return int64(pi.start) <= int64(mono)+x.anchors[k].off //nolint:gosec // as in anchor
+	return int64(start) <= int64(mono)+c[k].off //nolint:gosec // as in anchor
+}
+
+// startedBy is bootClock.startedBy of process pi; false for one whose exec_id names no start time.
+func (x *lineIndex) startedBy(pi *procInfo, at int32, mono uint64) bool {
+	return pi.hasStart && x.clock.startedBy(pi.start, at, mono)
 }
 
 // startOfExecID is the start time an exec_id (<run>/<pid>/<start>) names.
@@ -312,10 +331,23 @@ func (x *lineIndex) ask(id string) *askEntry {
 	return a
 }
 
-// consequences finds the line the answer to a let through or refused: the first action line of the asking process
+// consequences finds the lines the answer to an ask let through or refused. In a ledger of revision 43 or later they are
+// the lines that name the ask. In an older one it is a guess: the first action line of the asking process
 // after the answer that a person decided (authority human) or that a question refused (reason ask-*), with the same
 // rule when both name one, and its mirror. Nothing is linked when no such line is in the window.
 func (x *lineIndex) consequences(evs []Event, a *askEntry) {
+	if x.joinedByID {
+		// The lines name their ask (record revision 43): the join is exact, with no window and no guess. A held call
+		// asked again names the last ask only, so an earlier question has none.
+		for _, idx := range x.byAsk[a.id] {
+			a.consequences = append(a.consequences, idx)
+			if _, taken := x.askOf[idx]; !taken {
+				x.askOf[idx] = a.id
+			}
+		}
+		return
+	}
+	a.guessed = true
 	end := min(len(evs), int(a.answerIdx)+1+consequenceWindow)
 	for j := int(a.answerIdx) + 1; j < end; j++ {
 		e := &evs[j]

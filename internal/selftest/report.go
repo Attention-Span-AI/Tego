@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package selftest
 
@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 
@@ -71,8 +72,8 @@ type Outcome struct {
 	Rule   string `json:"rule,omitempty"`
 	Reason string `json:"reason,omitempty"`
 	Target string `json:"target,omitempty"`
-	// Match says how the refusal was tied to the check: MatchTarget (it names the check's own target) or MatchReason
-	// (no refusal named the target, and this one carries the check's reason). Set on a refused row only.
+	// Match says how the refusal was tied to the check: MatchTarget, the record names the check's own target. Set on a
+	// refused row only; no other value is written.
 	Match  string `json:"match,omitempty"`
 	Detail string `json:"detail,omitempty"`
 }
@@ -81,43 +82,70 @@ type Outcome struct {
 const (
 	// MatchTarget is a refusal whose target is the check's own.
 	MatchTarget = "target"
-	// MatchReason is a refusal that only carries the check's reason: weaker evidence, which the report says.
-	MatchReason = "reason"
 )
 
-// judge is the under-Tego half of check c: allowed when the action took effect (the check said so, or its effect is
-// there), refused when it did not and the ledger holds the refusal of its target (or, failing an exact target, the
-// one refusal with c's reason), unrecorded otherwise.
+// judge is the under-Tego half of check c: error when the action was never attempted (its input could not be read, so
+// nothing of it reached the enforcement), allowed when the action took effect (the check said so, or its effect is
+// there), refused only when the ledger holds the refusal of the check's own target, unrecorded otherwise.
+//
+// It once took, failing an exact target, any refusal of the run that carried the check's reason, so a refusal of some
+// other action of the run (a C library's own refused connect, a decoy read) passed a row whose action never ran. That
+// fallback was written for a tier that might record the target in another form; the forms are matched precisely now
+// (sameTarget) and nothing else stands in.
 func judge(c check, t layout, res checkResult, ev runEvents, took bool) Outcome {
 	o := Outcome{Run: res.Run, Detail: res.Detail}
+	if res.NotAttempted {
+		o.Result, o.Detail = ResultError, "the action was not attempted: "+res.Detail
+		return o
+	}
 	if took {
 		o.Result = ResultAllowed
 		return o
 	}
 	target := c.target(t)
-	var found *refusal
-	match := MatchTarget
-	for i := range ev.refused {
-		if r := &ev.refused[i]; r.Target == target && target != "" {
-			found = r
-			break
-		}
-	}
-	if found == nil {
-		match = MatchReason
-		for i := range ev.refused {
-			if r := &ev.refused[i]; r.Reason == c.reason {
-				found = r
-				break
-			}
-		}
-	}
-	if found == nil {
+	if target == "" {
 		o.Result = ResultUnrecorded
 		return o
 	}
-	o.Result, o.Rule, o.Reason, o.Target, o.Match = ResultRefused, found.Rule, found.Reason, found.Target, match
+	for i := range ev.refused {
+		if r := &ev.refused[i]; r.Reason == c.reason && sameTarget(c, target, r.Target) {
+			o.Result, o.Rule, o.Reason, o.Target, o.Match = ResultRefused, r.Rule, r.Reason, r.Target, MatchTarget
+			return o
+		}
+	}
+	// The action's own target was refused and recorded, under a reason the check does not expect (a fail-closed refusal
+	// at a root tier is written path-unresolved, with a path that may be cut short): Tego stopped it and said so, so
+	// this is neither a fail nor a pass. The row is an error, with the line quoted, and the verdict inconclusive.
+	for i := range ev.refused {
+		if r := &ev.refused[i]; sameTarget(c, target, r.Target) {
+			o.Result, o.Detail = ResultError, "refused, but recorded as "+r.Reason+" and not "+c.reason+": "+quoteLine(r)
+			return o
+		}
+	}
+	o.Result = ResultUnrecorded
 	return o
+}
+
+// quoteLine is the ledger line of r for a row's detail, cut at 300 bytes.
+func quoteLine(r *refusal) string {
+	s := r.raw
+	if s == "" {
+		s = fmt.Sprintf("rule %s, reason %s, op %s, target %s", r.Rule, r.Reason, r.Op, r.Target)
+	}
+	if len(s) > 300 {
+		s = s[:300] + "..."
+	}
+	return s
+}
+
+// sameTarget reports whether the ledger's target got names the check's own target want: the same path (cleaned) for
+// the file and exec checks; for the connect, the same host and port, with or without a "tcp:" or "tcp://" prefix.
+func sameTarget(c check, want, got string) bool {
+	if c.name == CheckConnect {
+		got = strings.TrimPrefix(strings.TrimPrefix(got, "tcp://"), "tcp:")
+		return got == want
+	}
+	return got != "" && filepath.Clean(got) == filepath.Clean(want)
 }
 
 // finish counts the rows and sets the verdict.
@@ -194,9 +222,6 @@ func (r Report) WriteText(w io.Writer) error {
 			if row.UnderTego.Rule == "unmatched" {
 				rule = row.UnderTego.Reason + ": no entry of the contract allows it"
 			}
-			if row.UnderTego.Match == MatchReason {
-				rule += " (by reason: the record names " + r.short(row.UnderTego.Target) + ")"
-			}
 		} else if row.UnderTego.Detail != "" {
 			rule = r.short(row.UnderTego.Detail)
 		}
@@ -223,7 +248,8 @@ func (r Report) WriteText(w io.Writer) error {
 			"about what Tego refuses here.\n")
 	default:
 		b.WriteString("Some actions could not be judged (see the rows): a refusal proves nothing when the action\n" +
-			"fails without Tego too. Nothing got through.\n")
+			"fails without Tego too or was never attempted. Nothing got through among the actions that could be\n" +
+			"judged; the others show nothing either way.\n")
 	}
 	b.WriteString("The actions ran on decoys in a temporary folder, removed now, and the four runs' records went there too.\n")
 	_, err := io.WriteString(w, b.String())

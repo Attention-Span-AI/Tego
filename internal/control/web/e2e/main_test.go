@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -26,6 +26,6 @@ func TestMain(m *testing.M) {
 func outsideEveryRun(t *testing.T) {
 	t.Helper()
 	if a := peer.Self(); !a.Outside() {
-		t.Skipf("this test runs inside a tego run's cgroup, or cannot show it does not (%s): the dashboard refuses its changes", runscope.Why(a))
+		t.Skipf("this test runs inside a tego run's cgroup, or cannot show it does not (%s): the dashboard refuses its changes", runscope.WhyWith(a, runscope.Words{}))
 	}
 }

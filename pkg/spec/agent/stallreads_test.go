@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -35,6 +35,7 @@ func stallWarnings(ds []Diagnostic) []Diagnostic {
 // at a root tier under summary and a contract with no stall_after are not warned. The binary builds landlock and
 // cgroup, so the only root tier a fix may offer to pin is cgroup.
 func TestStallAfterWarnsWhereReadsAreUnseen(t *testing.T) {
+	t.Parallel()
 	const base = "version: 0\nname: stallreads\ncommand: [\"/bin/sh\"]\n"
 	landlock := []backend.Tier{backend.TierLandlock}
 	cgroup := []backend.Tier{backend.TierCgroup}
@@ -118,6 +119,7 @@ type stallExpect struct {
 // each allowed open at once through the kernel's activity stamp, so it is not warned there and is
 // offered as it is (it was warned, and offered only with record: summary, while an open made no sample).
 func TestStallWarningFollowsTheRunsRecordAndObserve(t *testing.T) {
+	t.Parallel()
 	const base = "version: 0\nname: stallreads\ncommand: [\"/bin/sh\"]\nlimits: {stall_after: 2s}\n"
 	ll, ob, cg := backend.TierLandlock, backend.TierObserve, backend.TierCgroup
 	for _, tc := range []struct {
@@ -223,6 +225,7 @@ func TestStallWarningFollowsTheRunsRecordAndObserve(t *testing.T) {
 // alone). A pure reader under a read gate, and a pure writer under a read gate or an fs.ask scope, ran to their end
 // in the KVM guest under a warning that said they were ended as stalled.
 func TestStallWarningFollowsWhatTheFilterNotifies(t *testing.T) {
+	t.Parallel()
 	ll, cg := backend.TierLandlock, backend.TierCgroup
 	type want struct {
 		says, notSays []string

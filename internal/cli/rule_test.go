@@ -1,10 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
 import (
 	"bytes"
 	"context"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -13,7 +14,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/attention-span-ai/tego/internal/check/rule"
 	"github.com/attention-span-ai/tego/internal/ledger"
+	"github.com/attention-span-ai/tego/internal/nextrun"
 	"github.com/attention-span-ai/tego/internal/rulefile"
 	"github.com/attention-span-ai/tego/internal/testutil/ledgertest"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
@@ -164,6 +167,80 @@ func TestRuleScopes(t *testing.T) {
 	}
 }
 
+// TestRuleWiderIsConfirmed: a change that is not narrowing says what it allows and is written only after a yes at a
+// terminal, or with --yes; without a terminal it is a usage error that names --yes. The journal has the direction the
+// command said.
+func TestRuleWiderIsConfirmed(t *testing.T) {
+	outsideEveryRun(t)
+	for _, tc := range []struct {
+		name     string
+		terminal bool
+		typed    string
+		args     []string
+		code     int
+		says     string
+	}{
+		{"no terminal", false, "y\n", nil, identity.ExitUsage, "without one, add --yes"},
+		{"no", true, "n\n", nil, identity.ExitFinding, "Nothing changed."},
+		{"enter", true, "\n", nil, identity.ExitFinding, "Nothing changed."},
+		{"yes", true, "y\n", nil, identity.ExitOK, "Write it? [y/N] "},
+		{"--yes", false, "", []string{"--yes"}, identity.ExitOK, "wrote "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, contract := netRuleRun(t, "203.0.113.9:443")
+			noTerminal(t, tc.terminal, tc.typed)
+			code, out, errs := run(t, append([]string{"rule", dir, "1", "--allow"}, tc.args...)...)
+			if code != tc.code || !strings.Contains(out+errs, tc.says) {
+				t.Fatalf("exit %d, want %d and %q:\n%s%s", code, tc.code, tc.says, out, errs)
+			}
+			inOrder(t, out, "+    - 203.0.113.9:443", "Direction: widens (the compiled contract before and after: destinations widened)",
+				"This change allows more from the next run:", "203.0.113.9")
+			b, err := os.ReadFile(contract)
+			if err != nil {
+				t.Fatal(err)
+			}
+			es, err := rulefile.ReadJournal(filepath.Dir(dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.code != identity.ExitOK {
+				if string(b) != netRuleContract || len(es) != 0 {
+					t.Errorf("an unconfirmed change was written: %+v\n%s", es, b)
+				}
+				return
+			}
+			if !strings.Contains(string(b), "203.0.113.9:443") || len(es) != 1 || es[0].Direction != "widens" {
+				t.Errorf("a confirmed change: %+v\n%s", es, b)
+			}
+		})
+	}
+}
+
+// TestRuleRepairIsConfirmed: rules that do not compile now have nothing to compare a change with, so the change is
+// mixed and asked about, whatever its action.
+func TestRuleRepairIsConfirmed(t *testing.T) {
+	c, err := compareRule(t.Context(), nil, nextrun.Context{}, nil, nil)
+	if err == nil {
+		t.Fatalf("a change that does not compile was compared: %+v", c)
+	}
+	dir, contract, _ := ruleRun(t)
+	m, err := (&machineOnce{stderr: io.Discard}).get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := rulefile.FindIn(dir, 1, ruleGuard(dir, m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err = compareRule(t.Context(), m, ruleContext(m, dir, found), []byte(ruleContract+"bogus: 1\n"), []byte(ruleContract))
+	if err != nil || c.Direction != rule.Mixed || c.Journal != rule.Mixed {
+		t.Fatalf("%s: %+v %v", contract, c, err)
+	}
+	if got := strings.Join(widerLines(c), "\n"); !strings.Contains(got, "the rules there now do not compile") {
+		t.Errorf("the question does not say why: %s", got)
+	}
+}
+
 const netRuleContract = `version: 0
 name: rule-net-test
 command:
@@ -243,7 +320,7 @@ func TestRuleWarnsUnresolvedHost(t *testing.T) {
 	if b, _ := os.ReadFile(contract); string(b) != netRuleContract {
 		t.Fatalf("--dry-run wrote the contract:\n%s", b)
 	}
-	code, out, errs = run(t, "rule", dir, "1", "--allow")
+	code, out, errs = run(t, "rule", dir, "1", "--allow", "--yes")
 	if code != identity.ExitOK || !strings.Contains(errs, warning) || !strings.Contains(out, "wrote ") {
 		t.Fatalf("write: exit %d\nstdout:\n%s\nstderr:\n%s", code, out, errs)
 	}

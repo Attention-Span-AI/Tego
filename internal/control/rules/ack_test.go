@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -49,6 +49,7 @@ func historyAck(t *testing.T, s *Service, ref, id string) string {
 // equal proposals. A different change, base or key also gives another acknowledgement. A widening confirmed with
 // the Ack of another preview writes nothing; the matching one writes. Builder narrowings carry their hidden binding.
 func TestBuilderAckIsUniqueAndBound(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ctx := context.Background()
 	c := f.ref(t, f.contract)
@@ -95,6 +96,7 @@ func TestBuilderAckIsUniqueAndBound(t *testing.T) {
 // TestRevertAckNamesTheEntry: an Undo that widens needs the Ack History offered for that entry; the Ack of another
 // entry, or none, undoes nothing.
 func TestRevertAckNamesTheEntry(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ctx := context.Background()
 	c := f.ref(t, f.contract)
@@ -121,6 +123,7 @@ func TestRevertAckNamesTheEntry(t *testing.T) {
 // TestActAckIsThePreviews: ActOn's preview carries the Ack its confirm needs; the same preview twice gives the same
 // Ack, and the Ack of another change (one previewed on Change rules) does not confirm it.
 func TestActAckIsThePreviews(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ctx := context.Background()
 	p, err := f.s.ActOn(ctx, ActReq{Run: runA2, Seq: 1})

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package registry
 
@@ -15,9 +15,11 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/attention-span-ai/tego/internal/platform/beneath"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
+	"github.com/attention-span-ai/tego/pkg/spec/identity"
 )
 
 // DirectoryIdentity identifies the exact directory a person reviewed.
@@ -32,12 +34,6 @@ type FileIdentity struct {
 // Directory is a pinned directory reached without following any symbolic link.
 // The caller keeps it open until all writes and identity checks finish.
 type Directory struct{ fd *sys.FD }
-
-// OpenDirectory opens every component beneath the previous descriptor with O_NOFOLLOW.
-// With create set, missing components are made with mode 0700 and owned by the effective user.
-func OpenDirectory(path string, create bool) (*Directory, error) {
-	return OpenDirectoryContext(context.Background(), path, create)
-}
 
 // Walking a directory needs search permission on its ancestors, never read: they are opened O_PATH, which the
 // kernel grants on search alone, as a whole-path open does. Only the destination, whose entries are listed and
@@ -58,8 +54,11 @@ func syncDirectory(fd *sys.FD) error {
 	return d.Fsync()
 }
 
-// OpenDirectoryContext refuses new path mutations after cancellation.
-// A syscall already submitted can still have an uncertain outcome.
+// OpenDirectoryContext opens every component of path beneath the previous descriptor, never following a link
+// (internal/platform/beneath). With create set, missing components are made with mode 0700 and owned by the effective
+// user; a folder the walk holds that is moved away while they are made fails the call and the last one made is
+// removed, and the folder reached is looked up again from the root once it is held (beneath.WalkConfirmed), made or not. It refuses new path mutations after cancellation; a syscall already submitted can still have an uncertain
+// outcome.
 func OpenDirectoryContext(ctx context.Context, path string, create bool) (*Directory, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -67,62 +66,73 @@ func OpenDirectoryContext(ctx context.Context, path string, create bool) (*Direc
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, fmt.Errorf("open-directory %s: absolute canonical path required", path)
 	}
-	var parts []string
-	for _, part := range strings.Split(strings.TrimPrefix(path, "/"), "/") {
-		if part != "" {
-			parts = append(parts, part)
-		}
-	}
-	// "/" is the destination itself only when the path is "/".
-	var fd *sys.FD
-	var err error
-	if len(parts) == 0 {
-		fd, err = sys.Own(unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0))
-	} else {
-		fd, err = sys.Own(unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0))
-	}
+	top, err := sys.Own(unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0))
 	if err != nil {
 		return nil, fmt.Errorf("open-directory /: %w", err)
 	}
-	for i, part := range parts {
-		flags := ancestorFlags
-		if i == len(parts)-1 {
-			flags = destinationFlags
+	defer func() { _ = top.Close() }() // an O_PATH descriptor: nothing to flush
+	rel := strings.TrimPrefix(path, "/")
+	if create {
+		made, err := beneath.MkdirAll(ctx, top, "/", rel, 0o700)
+		if err != nil {
+			return nil, directoryError(err)
 		}
-		if err := ctx.Err(); err != nil {
-			_ = fd.Close()
-			return nil, err
-		}
-		next, openErr := fd.Openat(part, flags, 0)
-		if errors.Is(openErr, unix.ENOENT) && create {
-			if err := ctx.Err(); err != nil {
-				_ = fd.Close()
-				return nil, err
+		for _, m := range made {
+			if err := syncParent(top, m); err != nil {
+				return nil, fmt.Errorf("mkdir-directory-sync %s: %w", filepath.Base(m), err)
 			}
-			if err = fd.Borrow(func(n int) error { return unix.Mkdirat(n, part, 0700) }); err != nil && !errors.Is(err, unix.EEXIST) {
-				_ = fd.Close() // The mkdir failure is the error to report.
-				return nil, fmt.Errorf("mkdir %s: %w", part, err)
-			}
-			if err = syncDirectory(fd); err != nil {
-				_ = fd.Close() // The sync failure is the error to report.
-				return nil, fmt.Errorf("mkdir-directory-sync %s: %w", part, err)
-			}
-			next, openErr = fd.Openat(part, flags, 0)
 		}
-		_ = fd.Close() // The next descriptor owns the remaining walk; no write is buffered here.
-		if openErr != nil {
-			return nil, fmt.Errorf("open-directory %s: %w", part, openErr)
-		}
-		fd = next
 	}
-	return &Directory{fd: fd}, nil
+	held, err := beneath.WalkConfirmed(ctx, top, "/", rel)
+	if err != nil {
+		return nil, directoryError(err)
+	}
+	defer func() { _ = held.Close() }() // an O_PATH descriptor: nothing to flush
+	// Only the destination is opened for reading, as it is listed and synced.
+	dest, err := held.Openat(".", destinationFlags&^unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open-directory %s: %w", filepath.Base(path), err)
+	}
+	return &Directory{fd: dest}, nil
 }
+
+// syncParent syncs the folder that holds rel, a path beneath top, which a mkdir of rel changed.
+func syncParent(top *sys.FD, rel string) error {
+	parent := ""
+	if i := strings.LastIndexByte(rel, '/'); i >= 0 {
+		parent = rel[:i]
+	}
+	held, err := beneath.Walk(top, "/", parent)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = held.Close() }() // an O_PATH descriptor: nothing to flush
+	return syncDirectory(held)
+}
+
+// directoryError is err of the walk in this package's words: a link is named as one, with the folder it is at.
+func directoryError(err error) error {
+	var be *beneath.Error
+	if !errors.As(err, &be) {
+		return err
+	}
+	if errors.Is(be.Err, unix.ELOOP) {
+		return fmt.Errorf("open-directory %s: %w", filepath.Base(be.Path), errLinkFolder{path: be.Path})
+	}
+	if be.Op == "mkdir" {
+		return fmt.Errorf("mkdir %s: %w", filepath.Base(be.Path), be.Err)
+	}
+	return fmt.Errorf("open-directory %s: %w", filepath.Base(be.Path), be.Err)
+}
+
+// errLinkFolder is the refusal of a component that is a symbolic link: the walk never follows one, and "not a
+// directory" alone does not tell a person that a link is the reason.
+type errLinkFolder struct{ path string }
+
+func (e errLinkFolder) Error() string { return identity.LinkRefusedWords(e.path) }
 
 // Close releases the directory descriptor.
 func (d *Directory) Close() error { return d.fd.Close() }
-
-// Dup returns another owned descriptor for this same pinned directory.
-func (d *Directory) Dup() (*sys.FD, error) { return d.fd.Dup() }
 
 // Identity reads the device and inode of the pinned descriptor.
 func (d *Directory) Identity() (DirectoryIdentity, error) {

@@ -1,5 +1,5 @@
 {
-  "SPDX-License-Identifier": "Apache-2.0",
+  "SPDX-License-Identifier": "AGPL-3.0-only",
   "fields": [
     {
       "Key": "version",
@@ -63,7 +63,11 @@
     },
     {
       "Key": "net",
-      "Meaning": "Destination, listener, DNS and network budget rules."
+      "Meaning": "Destination, listener, DNS and network budget rules. Without it the agent reaches only name lookups, Tego's own endpoints and its model hosts."
+    },
+    {
+      "Key": "net.mode",
+      "Meaning": "open allows every destination, as a file with no net section did before; it stands alone."
     },
     {
       "Key": "net.assurance",
@@ -100,6 +104,10 @@
     {
       "Key": "net.listen",
       "Meaning": "Addresses and ports where the agent may listen."
+    },
+    {
+      "Key": "net.own_servers",
+      "Meaning": "Let the agent run its own servers on this computer, on any port, and connect to them. It has an effect at Basic."
     },
     {
       "Key": "net.ingress",
@@ -252,6 +260,10 @@
     {
       "Key": "env.pass",
       "Meaning": "Variable names passed from the launching environment."
+    },
+    {
+      "Key": "env.keep",
+      "Meaning": "Variable names passed although they look like credentials, which a run otherwise leaves out (the agent's model key, for example)."
     },
     {
       "Key": "env.deny",
@@ -482,6 +494,10 @@
       "Meaning": "Refuse only this request or leave a standing refusal for its retries."
     },
     {
+      "Key": "ask.remember",
+      "Meaning": "How long a person's always answers also stand in this agent's later runs; without it they end with the run. An answer names its exact path or address, not whoever or whatever is there later."
+    },
+    {
       "Key": "mcp[]",
       "Meaning": "One named MCP server, using either a command or a URL."
     },
@@ -528,6 +544,10 @@
     {
       "Key": "models[].port",
       "Meaning": "The upstream model server port."
+    },
+    {
+      "Key": "models[].tls",
+      "Meaning": "Verify TLS by default; false reaches a model server on this machine's loopback over plain HTTP."
     },
     {
       "Key": "models[].routes",

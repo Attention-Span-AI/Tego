@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -106,6 +106,7 @@ func TestBurstRowLeadsToItsLines(t *testing.T) {
 // list read that one row; and nothing is lost by it: Investigate lists the ports, its links reach each port and each
 // line, and the line page shows that line.
 func TestPortScanIsOneDetection(t *testing.T) {
+	t.Parallel()
 	const run = "r-aaaaaaaa-0000000000024-portsc"
 	var ex [][2]string
 	for i := range 150 {

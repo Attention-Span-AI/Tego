@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -15,6 +15,7 @@ import (
 // agent raised its own pids.max and memory.max and wrote another cgroup's cgroup.procs.
 // These compiled with mount-point warnings only.
 func TestCompileRefusesWriteOverKernelImplicits(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	for _, p := range []string{"/sys/fs/cgroup", "/sys", "/sys/fs", "/sys/fs/bpf", "/sys/fs/cgroup/user.slice"} {
 		if _, err := os.Stat(p); err != nil {

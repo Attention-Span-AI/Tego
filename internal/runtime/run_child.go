@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"os"
+	"os/user"
 	"slices"
 
 	"strconv"
@@ -72,7 +73,7 @@ func (r *runner) startChild(ctx context.Context) error {
 		}
 	}
 	endStage := startphase.Begin(nil, "stage")
-	child, err := r.launcher.Start(ctx, spec, r.cg.Dir())
+	child, err := r.launcher.Start(ctx, spec, r.cg.AgentTree().Dir())
 	if spec.Deputy != nil {
 		_ = spec.Deputy.Close() // the stage holds its own copy, and the deputy the only one once started
 	}
@@ -83,6 +84,9 @@ func (r *runner) startChild(ctx context.Context) error {
 		return fmt.Errorf("runtime: start child: %w", err)
 	}
 	r.child = child
+	if r.cg.Agent != nil {
+		child.ReapFromScope() // the stage started in the agent leaf, and the run is the whole scope
+	}
 	fd, err := child.WaitNotifyFD(ctx)
 	endStage()
 	if err != nil {
@@ -109,10 +113,10 @@ func (r *runner) startChild(ctx context.Context) error {
 		} else {
 			r.deputy = c
 			r.keepDeputy()
-			if err := r.exemptDeputy(); err != nil {
+			if err := r.settleDeputy(); err != nil {
 				return err
 			}
-			if r.deps.Warn != nil {
+			if r.deputy != nil && r.deps.Warn != nil {
 				// The list a held open reads, in its order (the call, the file, the list file): not the kernel log, which
 				// answers doctor's tier row only, so a refusal the supervisor will make is not left unsaid here.
 				state, err := doctor.ReadHeldOpenList()
@@ -121,6 +125,73 @@ func (r *runner) startChild(ctx context.Context) error {
 		}
 	}
 	return r.arm()
+}
+
+// deputyMove, deputyKill and deputyIdentity are what placeDeputy and abandonDeputy do to the open deputy; a test
+// replaces them, since a unit test never moves or signals a process.
+var (
+	deputyMove     = cgroup.MoveToDeputy
+	deputyKill     = func(pid int) error { return syscall.Kill(pid, syscall.SIGKILL) }
+	deputyIdentity = func(pid int) (uint64, error) {
+		id, err := proc.New().Identity(pid)
+		return id.StartBootNS, err
+	}
+)
+
+// placeDeputy moves the open deputy into its own leaf of the run's scope (ADR 0161), once, after its hello and before
+// the run is armed, and reads the move back. The stage started the deputy in the agent's leaf, where it ran its
+// confinement steps; a pause freezes that leaf, and a deputy frozen with the agent could not answer the held open
+// the agent's thread waits for. The clone that would start it in its own leaf is refused (CLONE_PARENT with an exit
+// signal), so the launcher moves it. The pid, the start time and the unreaped pin keepDeputy took are the same after a
+// move, and are read again to prove it. A run whose scope has no leaves moves nothing.
+func (r *runner) placeDeputy() error {
+	if r.cg.Deputy == nil {
+		return nil
+	}
+	pid := r.deputy.PID()
+	if err := deputyMove(r.cg, pid); err != nil {
+		return err
+	}
+	if r.deputyStart != 0 {
+		start, err := deputyIdentity(pid)
+		if err != nil {
+			return fmt.Errorf("the open deputy's start time cannot be read after the move: %w", err)
+		}
+		if start != r.deputyStart {
+			return fmt.Errorf("the open deputy's start time is %d after the move, was %d", start, r.deputyStart)
+		}
+	}
+	deputyPlaced(r, pid)
+	return nil
+}
+
+// deputyPlaced is called with the placed deputy; a build with the test hooks reports what the placement left
+// (deputyplace_testhook.go), and nothing else does.
+var deputyPlaced = func(*runner, int) {}
+
+// settleDeputy places the open deputy in its leaf and names it to the decision plane. A deputy that could not be
+// placed is abandoned: the run then has none, and carries on only where that is allowed.
+func (r *runner) settleDeputy() error {
+	if err := r.placeDeputy(); err != nil {
+		return r.abandonDeputy(err)
+	}
+	return r.exemptDeputy()
+}
+
+// abandonDeputy is the answer to a deputy that could not be placed: it is ended (its pid is an unreaped child, so the
+// signal cannot reach another process), its socket closed and it reaped, and the run takes the deputy-did-not-start
+// path (deputyUnavailable): a run that holds its reads is refused, a gate-only run degrades, disclosed. A run never
+// goes on with its deputy in the leaf that a pause freezes.
+func (r *runner) abandonDeputy(why error) error {
+	pid := r.deputy.PID()
+	if err := deputyKill(pid); err != nil {
+		r.log.Warn("run: the open deputy could not be ended after its move failed", "pid", pid, "err", err)
+	}
+	r.closeDeputy()
+	if r.child != nil {
+		r.child.KeepUnreaped(0) // the pin named a pid that is reaped now
+	}
+	return r.deputyUnavailable(fmt.Errorf("the open deputy could not be moved to its cgroup: %w", why))
 }
 
 // exemptDeputy names the open deputy to the run's decision plane before the run is armed (ADR 0128):
@@ -212,13 +283,31 @@ func (r *runner) warnHeldLabel(lsm []byte, err error) {
 		tomoyoErr = tomoyo.Check(tomoyo.ReadFile)
 	}
 	assume := r.rt != nil && r.rt.Contract != nil && r.rt.Contract.FS != nil && r.rt.Contract.FS.AppArmorAssumeRootNamespace
+	var depth []byte
 	var depthErr error
 	if !assume && strings.Contains(","+strings.TrimSpace(string(lsm))+",", ",apparmor,") {
-		_, depthErr = os.ReadFile("/sys/kernel/security/apparmor/.ns_level")
+		depth, depthErr = os.ReadFile("/sys/kernel/security/apparmor/.ns_level")
+	}
+	code := WarnHeldLabel
+	if heldLabelRoutine(lsm, err, tomoyoErr, assume, depth, depthErr) {
+		code = WarnHeldLabelRoutine
 	}
 	if w := heldLabelWarningDetails(r.heldBy(), lsm, err, tomoyoErr, assume, depthErr); w != "" {
-		r.deps.Warn(WarnHeldLabel, w)
+		r.deps.Warn(code, w)
 	}
+}
+
+// heldLabelRoutine reports whether the held-label note asks nothing of the person: the modules are known, their labels
+// can be compared (never Smack's), no risk was accepted, and AppArmor's stack is seen whole (namespace depth zero).
+func heldLabelRoutine(lsm []byte, err, tomoyoErr error, assume bool, depth []byte, depthErr error) bool {
+	if err != nil || tomoyoErr != nil || assume {
+		return false
+	}
+	names := strings.Split(strings.TrimSpace(string(lsm)), ",")
+	if slices.Contains(names, "smack") {
+		return false
+	}
+	return !slices.Contains(names, "apparmor") || depthErr == nil && string(depth) == "0\n"
 }
 
 // heldBy names, for the run's warnings, the contract key that makes it hold opens through the open deputy:
@@ -318,9 +407,22 @@ var lsmDisplay = map[string][2]string{
 	"smack":    {"Smack", "label"},
 }
 
+// deputyExitWait is how long closeDeputy waits for the deputy to exit once its control socket is closed, and again after it
+// has been ended; deputyReaped reaps it if it has (a test replaces both).
+var (
+	deputyExitWait = time.Second
+	deputyReaped   = func(pid int) bool {
+		var ws syscall.WaitStatus
+		got, err := syscall.Wait4(pid, &ws, syscall.WNOHANG, nil)
+		return got == pid || err != nil
+	}
+)
+
 // closeDeputy ends the run's open deputy: its control socket closed, it exits, and this process, its parent
 // (CLONE_PARENT), reaps it, waiting a moment for the exit. Nothing else reaps it (keepDeputy), even once the agent
-// ended it early.
+// ended it early. A deputy that does not exit (one that cannot read the end of its socket, a stopped one) is ended: its
+// pid is this process's own unreaped child, so the signal cannot reach another process (abandonDeputy's argument), and
+// the wait for the scope to empty that follows would otherwise never end.
 func (r *runner) closeDeputy() {
 	if r.deputy == nil {
 		return
@@ -330,15 +432,28 @@ func (r *runner) closeDeputy() {
 		r.log.Warn("run: close the open deputy", "err", err)
 	}
 	r.deputy = nil
-	for i := 0; i < 100; i++ {
-		var ws syscall.WaitStatus
-		got, err := syscall.Wait4(pid, &ws, syscall.WNOHANG, nil)
-		if got == pid || err != nil {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	if waitDeputy(pid, deputyExitWait) {
+		return
 	}
-	r.log.Warn("run: the open deputy did not exit within 1 s of its control socket closing", "pid", pid)
+	r.log.Warn("run: the open deputy did not exit when its control socket closed; ending it", "pid", pid)
+	if err := deputyKill(pid); err != nil {
+		r.log.Warn("run: the open deputy could not be ended", "pid", pid, "err", err)
+	}
+	if !waitDeputy(pid, deputyExitWait) {
+		r.log.Warn("run: the open deputy was not reaped after it was ended", "pid", pid)
+	}
+}
+
+// waitDeputy polls deputyReaped every 10 ms for at most bound and says whether the deputy was reaped.
+func waitDeputy(pid int, bound time.Duration) bool {
+	for deadline := time.Now().Add(bound); ; time.Sleep(10 * time.Millisecond) {
+		if deputyReaped(pid) {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+	}
 }
 
 // ErrStagePidsCap is a child stage that died before its handoff while the run cgroup's pids.events max
@@ -398,6 +513,7 @@ func (r *runner) childSpec() (launch.ChildSpec, error) {
 	if err := r.rt.ValidateBaselineEnv(env); err != nil {
 		return launch.ChildSpec{}, fmt.Errorf("runtime: final child environment: %w", err)
 	}
+	r.useMCPServerStart(env, cwd)
 	command := resolveCommand(r.rt, r.cmd)
 	if err := r.rt.ValidateBaselineCommand(command); err != nil {
 		return launch.ChildSpec{}, fmt.Errorf("runtime: final child command: %w", err)
@@ -426,7 +542,8 @@ func (r *runner) childSpec() (launch.ChildSpec, error) {
 }
 
 // agentEnv is the agent's environment before a harness provision's additions (harnessEnv): env.pass/deny/set applied
-// to the launcher's own (agentBaseEnv), the identity set written last and unconditionally (SEMANTICS §9, R3), then the DNS broker's
+// to the launcher's own (agentBaseEnv), the identity set written last and unconditionally (SEMANTICS §9, R3), the
+// names a nested tego needs (withNestedTegoNames), then the DNS broker's
 // and the guarded resolver's variables. provisionHarness tells the provisioner this environment, and childSpec execs
 // it. The explicit XDG_RUNTIME_DIR %R request is resolved after provisioning (claudesockets.go).
 func (r *runner) agentEnv() []string {
@@ -435,6 +552,7 @@ func (r *runner) agentEnv() []string {
 		LedgerDir: r.dir, ReasonFile: r.reasonFile, Tier: string(r.tier()),
 		ForwarderVars: r.forwarderVars(),
 	}.Apply(buildEnv(r.rt, r.agentBaseEnv()))
+	env = withNestedTegoNames(env, r.environ())
 	env = r.dnsBrokerEnv(env)
 	return withoutWindowsInterop(r.tier(), guardedResolverEnv(r.rt, r.tier(), env))
 }
@@ -478,12 +596,7 @@ func dropsNetAdmin(rt *agent.RuleTable) bool {
 // per-path grants do not mediate.
 func privilegedTarget(uid int, viaSudo bool, sudoGID string, primaryGID func(int) (int, error)) (int, int, error) {
 	if !viaSudo || uid <= 0 {
-		command, why := selfbin.Sudo("run", func() (string, string) { return selfbin.Named(os.Executable) })
-		if why != "" {
-			command = why
-		}
-		return 0, 0, fmt.Errorf("%w: from your login shell, run it as root (%s), or as the unprivileged user the "+
-			"agent should run as", ErrPrivilegedTarget, command)
+		return 0, 0, fmt.Errorf("%w %s", ErrPrivilegedTarget, noTargetWords(uid, viaSudo, os.Getenv, config.LookupPasswdName))
 	}
 	if gid, ok := parseID(sudoGID); ok {
 		return uid, gid, nil
@@ -494,6 +607,30 @@ func privilegedTarget(uid int, viaSudo bool, sudoGID string, primaryGID func(int
 			ErrPrivilegedTarget, uid, err)
 	}
 	return uid, gid, nil
+}
+
+// noTargetWords says why a root launch has no account to drop to, and what to type, for the refusal: what is true for
+// the tool the person used (sudo, or doas when DOAS_USER is set), and for a doas launch whose caller-set SUDO_UID
+// disagrees with DOAS_USER, which config.AdoptDoasUser removed. Words only: which ids are accepted is decided there.
+func noTargetWords(uid int, viaSudo bool, getenv func(string) string, byName func(string) (*user.User, error)) string {
+	doasUser := getenv("DOAS_USER")
+	var cause string
+	switch u, err := byName(doasUser); {
+	case viaSudo && uid <= 0:
+		cause = "the account that ran it is root itself"
+	case doasUser == "":
+		cause = "started as root, and none of SUDO_UID, DOAS_USER names an account"
+	case err != nil || u == nil:
+		cause = "started as root through doas, and DOAS_USER (" + doasUser + ") names no account here"
+	default:
+		cause = "started as root through doas, and a SUDO_UID in the caller's environment names another account than DOAS_USER (" +
+			doasUser + "); they must agree, so run it without SUDO_UID"
+	}
+	command, why := selfbin.Elevate("run", doasUser != "", func() (string, string) { return selfbin.Named(os.Executable) })
+	if why != "" {
+		command = why
+	}
+	return "(" + cause + "): from your login shell, run it as root (" + command + "), or as the unprivileged user the agent should run as"
 }
 
 // parseID parses one SUDO_* id as SUDO_UID is read: an unsigned 32-bit

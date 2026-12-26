@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # example-restart-myapp.socket: AN EXAMPLE to adapt, not a unit Tego ships or needs. It is the supported way to let a
 # governed agent restart one service (docs/user/built-in-refusals.md, "An agent that must restart a service"). Tego

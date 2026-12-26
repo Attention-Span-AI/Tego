@@ -1,8 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
 import (
+	"math/rand/v2"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
@@ -120,5 +123,50 @@ func TestDenyTargetsAllocateNothing(t *testing.T) {
 		if _, ok := rt.DenyReadMoveTarget(tc.p, tc.ancestors); ok != tc.want {
 			t.Errorf("DenyReadMoveTarget(%q, %v) = %v, want %v", tc.p, tc.ancestors, ok, tc.want)
 		}
+	}
+}
+
+// TestGitDirLiftsIsEveryEntryInsideOne holds GitDirLifts, which walks up from each entry, to its definition: each write
+// entry against each git directory (writeInside).
+func TestGitDirLiftsIsEveryEntryInsideOne(t *testing.T) {
+	places := []string{"/", "/a", "/a/", "/a/.git", "/a/.git/x", "/a/.git/x/y", "/ab", "/ab/.git/x", "/a/b/../.git/z", "rel", "rel/x", ".", ""}
+	kinds := []FSKind{FSWrite, FSWrite, FSWrite, FSDenyWrite, FSAsk}
+	rng := rand.New(rand.NewPCG(1, 2))
+	pick := func() string { return places[rng.IntN(len(places))] }
+	found := 0
+	for range 20_000 {
+		rt := &RuleTable{}
+		for range rng.IntN(4) {
+			rt.GitDirs = append(rt.GitDirs, pick())
+		}
+		for range rng.IntN(5) {
+			r := FSRule{Kind: kinds[rng.IntN(len(kinds))], Path: pick()}
+			if rng.IntN(3) == 0 {
+				r.Resolved = pick()
+			}
+			if rng.IntN(5) == 0 {
+				r.AliasOf = "/a/other"
+			}
+			rt.FS = append(rt.FS, r)
+		}
+		var want []string
+		for _, g := range rt.GitDirs {
+			for i := range rt.FS {
+				if w, ok := writeInside(&rt.FS[i], filepath.Clean(g)); ok {
+					want = append(want, w)
+				}
+			}
+		}
+		slices.Sort(want)
+		want = slices.Compact(want)
+		if got := rt.GitDirLifts(); !slices.Equal(got, want) {
+			t.Fatalf("git directories %q, entries %+v: got %q, want %q", rt.GitDirs, rt.FS, got, want)
+		}
+		if len(want) > 0 {
+			found++
+		}
+	}
+	if found < 1000 {
+		t.Fatalf("%d of 20,000 tables have an entry inside a git directory: too few to hold anything to", found)
 	}
 }

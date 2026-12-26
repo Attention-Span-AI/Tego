@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -19,6 +19,7 @@ import (
 // TestCompileAdditionalCapturedMountTables retains additional captures distinct from the seven chroot fixtures.
 // Only the account name and the project bind's namespace mount point change; root fields and graph edges stay intact.
 func TestCompileAdditionalCapturedMountTables(t *testing.T) {
+	t.Parallel()
 	var layouts []mountLayout
 	for _, name := range []string{"bwrap-user-tmpfs", "bwrap-user-wholeroot", "guest-host", "unshare", "nspawn-selfbind"} {
 		data, err := os.ReadFile(filepath.Join("testdata", "additional-mountinfo", name+".mountinfo"))
@@ -45,6 +46,7 @@ func TestCompileAdditionalCapturedMountTables(t *testing.T) {
 // the 19 ordinary contracts. Home symlinks and project ancestry are real fixture paths; no extra mount is invented
 // to move a project out of its modeled filesystem. The binary stays under the model's system root at usr/local/bin.
 func TestCompileBuiltinDenyReadHostLayouts(t *testing.T) {
+	t.Parallel()
 	var cases []struct {
 		Name, Home, Project, HomeTarget string
 	}
@@ -206,6 +208,7 @@ func additionalLayoutContract(t *testing.T, project, dirName, name, body string)
 // the complete host snapshots. A host binary stays on the captured host disk; unrelated runtime storage is moved
 // as a whole, including /data's holding mount where the FUSE store is on the guest's second disk.
 func TestCompileRemainingContainerMountTables(t *testing.T) {
+	t.Parallel()
 	var layouts []mountLayout
 	for _, name := range []string{"docker-many-layers-70", "containerd-ctr-many-layers", "containerd-ctr-many-layers-volume",
 		"podman-rootless-native-rm", "synthetic-fuse-overlayfs", "overlay-mixed-relative"} {

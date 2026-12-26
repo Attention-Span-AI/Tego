@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # The config.toml of the "user" the session starts from (codex-cli 0.159.2). run.sh fills in the @...@ names and writes
 # the result to <root>/codex-user/config.toml; the contract's CODEX_HOME names that directory, and tego's launcher

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package claudecode
 
@@ -81,7 +81,7 @@ func toldOf(t *testing.T, r result, event string) []string {
 	if r.stdout == "" {
 		return nil
 	}
-	return targetsIn(context(t, r.stdout, event))
+	return targetsIn(additionalContext(t, r.stdout, event))
 }
 
 func eq(a, b []string) bool { return strings.Join(a, ",") == strings.Join(b, ",") }
@@ -159,7 +159,7 @@ func (f *fixture) pendingState(t *testing.T, s State) {
 
 // TestAClaimerKilledBetweenClaimAndPrintIsToldAgain: a hook that claimed and was stopped before it marked its note
 // printed leaves the claim pending; the next hook of the same harness tells those refusals again, once, and a claim
-// of a hook that is still there and not stale, or of another harness, is left alone.
+// of a hook that is still there, however old, or of another harness, is left alone.
 func TestAClaimerKilledBetweenClaimAndPrintIsToldAgain(t *testing.T) {
 	post := payload(t, "post-tool-use-bash")
 	now := time.Now()
@@ -199,14 +199,18 @@ func TestAClaimerKilledBetweenClaimAndPrintIsToldAgain(t *testing.T) {
 			t.Errorf("the live claim was dropped: %+v", s)
 		}
 	})
-	t.Run("claimer there but past the hook timeout", func(t *testing.T) {
+	t.Run("claimer past the hook timeout, there and then ended", func(t *testing.T) {
 		f := newFixture(t)
 		f.ownedRefusals(t, harnessA, harnessA, "")
 		killed(f, harnessA, "999:9", now.Add(-time.Minute), seq(0), seq(1))
 		p := a()
 		p.live = map[string]bool{"999:9": true}
+		if r := f.hookAs(t, p, &bytes.Buffer{}, post); r.stdout != "" {
+			t.Errorf("told a claim whose hook is still there: %q", r.stdout)
+		}
+		p.live = nil
 		if got := toldOf(t, f.hookAs(t, p, &bytes.Buffer{}, post), EventPostToolUse); !eq(got, []string{"00", "01"}) {
-			t.Errorf("told %v, want the stale claim told again", got)
+			t.Errorf("told %v, want the claim told again once its hook ended", got)
 		}
 	})
 	t.Run("another harness's claim", func(t *testing.T) {
@@ -238,11 +242,51 @@ func TestAClaimerKilledBetweenClaimAndPrintIsToldAgain(t *testing.T) {
 		f := newFixture(t)
 		f.ownedRefusals(t, harnessA, harnessA, "")
 		killed(f, harnessA, "999:9", now, seq(0), seq(1), 9999)
-		ctx := context(t, f.hookAs(t, a(), &bytes.Buffer{}, post).stdout, EventPostToolUse)
+		ctx := additionalContext(t, f.hookAs(t, a(), &bytes.Buffer{}, post).stdout, EventPostToolUse)
 		if !strings.Contains(ctx, "1 more not listed.") {
 			t.Errorf("a claimed refusal that left the list is not counted: %q", ctx)
 		}
 	})
+}
+
+// afterPrint is a stdout that calls then once the hook's note was written to it, before the hook marks its claim
+// printed.
+type afterPrint struct {
+	bytes.Buffer
+	then func()
+}
+
+func (w *afterPrint) Write(b []byte) (int, error) {
+	n, err := w.Buffer.Write(b)
+	w.then()
+	return n, err
+}
+
+// TestAHookHeldAfterItsPrintIsNotToldAgain: a hook that printed its note and then stood still for longer than the hook
+// timeout (its run was paused, the machine slept or was too busy to run it) before it marked the claim printed. A
+// second hook of the same harness runs in between and tells nothing again; the first then counts its one delivery.
+func TestAHookHeldAfterItsPrintIsNotToldAgain(t *testing.T) {
+	f := newFixture(t)
+	f.ownedRefusals(t, harnessA, "")
+	post := payload(t, "post-tool-use-bash")
+	now := time.Now()
+	first := &fakeProcs{self: "11:111", harness: harnessA, now: now}
+	second := &fakeProcs{self: "12:112", harness: harnessA, now: now.Add(time.Hour), live: map[string]bool{first.self: true}}
+	var between result
+	out := &afterPrint{}
+	out.then = func() { between = f.hookAs(t, second, &bytes.Buffer{}, post) }
+	if r := f.hookAs(t, first, out, post); r.stderr != "" {
+		t.Fatalf("first hook: %q", r.stderr)
+	}
+	if got := toldOf(t, result{stdout: out.String()}, EventPostToolUse); !eq(got, []string{"00", "01"}) {
+		t.Fatalf("the first hook told %v, want both refusals", got)
+	}
+	if between.stdout != "" || between.stderr != "" {
+		t.Errorf("the second hook told the same refusals: stdout %q, stderr %q", between.stdout, between.stderr)
+	}
+	if s := f.state(t); s.Pending != nil || s.Deliveries != 1 {
+		t.Errorf("state %+v, want one delivery and nothing pending", s)
+	}
 }
 
 // TestAFailedPrintLeavesTheClaimPending: a hook whose output could not be written marks nothing printed, so the next
@@ -274,7 +318,7 @@ func TestAFailedPrintLeavesTheClaimPending(t *testing.T) {
 			r := f.hookAs(t, second, &bytes.Buffer{}, post, "--mode", mode)
 			text := r.stderr
 			if mode == ModeJSON {
-				text = context(t, r.stdout, EventPostToolUse)
+				text = additionalContext(t, r.stdout, EventPostToolUse)
 			}
 			if !eq(targetsIn(text), []string{"00", "01"}) {
 				t.Fatalf("the next hook told %q, want both refusals again", text)
@@ -364,6 +408,7 @@ func TestTheHookFindsItsHarnessAboveTheShells(t *testing.T) {
 		50:  {comm: "tego", ppid: 40, start: 500},
 		40:  {comm: "sh", ppid: 1, start: 400},
 		30:  {comm: "tego", ppid: 29, start: 300},
+		20:  {comm: "tego", ppid: 70, start: 200, ended: true},
 	}
 	read := func(pid int) (procStat, bool) { s, ok := stat[pid]; return s, ok }
 	for pid, want := range map[int]string{100: "70:700", 90: "70:700", 70: "60:600", 50: "", 30: "", 60: ""} {
@@ -377,14 +422,22 @@ func TestTheHookFindsItsHarnessAboveTheShells(t *testing.T) {
 	if !aliveID(read, "70:700") || aliveID(read, "70:701") || aliveID(read, "71:700") || aliveID(read, "x") || aliveID(read, "70") {
 		t.Error("aliveID does not follow pid and start time")
 	}
+	if aliveID(read, "20:200") {
+		t.Error("a hook that ended and that its harness has not waited for counts as there: its claim is never told again")
+	}
 }
 
 // TestParseProcStat: the comm may hold spaces and parentheses; the parent is field 4 and the start field 22.
 func TestParseProcStat(t *testing.T) {
 	line := "4242 (we) ird (name) S 77 4242 4242 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 987654 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52"
 	st, ok := parseProcStat(line)
-	if !ok || st.comm != "we) ird (name" || st.ppid != 77 || st.start != 987654 {
+	if !ok || st.comm != "we) ird (name" || st.ppid != 77 || st.start != 987654 || st.ended {
 		t.Errorf("%+v %v", st, ok)
+	}
+	for _, state := range []string{"Z", "X"} {
+		if st, ok := parseProcStat(strings.Replace(line, ") S ", ") "+state+" ", 1)); !ok || !st.ended {
+			t.Errorf("state %s: %+v %v, want an ended process", state, st, ok)
+		}
 	}
 	for _, bad := range []string{"", "1 comm S 1", "1 (c) S x 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 5", "1 (c) S 1 1"} {
 		if _, ok := parseProcStat(bad); ok {

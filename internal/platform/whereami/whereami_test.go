@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package whereami
 
@@ -46,6 +46,10 @@ func TestDetectEveryPlace(t *testing.T) {
 		{"Podman's mark", facts([]string{"/run/.containerenv"}, nil, false, 0), Container},
 		{"the container variable of process 1", facts(nil, env("PATH=/bin", "container=podman"), true, 0), Container},
 		{"the container variable beside others", facts(nil, env("container=lxc", "HOME=/root"), true, 0), Container},
+		{"a Kubernetes pod's service account folder", facts([]string{"/var/run/secrets/kubernetes.io/"}, nil, false, 0), Container},
+		{"a Kubernetes pod's API server address", facts(nil, env("PATH=/bin", "KUBERNETES_SERVICE_HOST=10.0.0.1"), true, 0), Container},
+		{"an empty API server address is no mark", facts(nil, env("KUBERNETES_SERVICE_HOST="), true, 0), Host},
+		{"a kubelet's own host keeps the host words (systemd at process 1)", facts([]string{"/var/run/secrets/kubernetes.io/", "/run/systemd/system/"}, nil, false, 0), Host},
 		{"no mark at all", facts(nil, env("PATH=/bin"), true, 0), Host},
 		{"nothing readable", facts(nil, nil, false, 0), Host},
 		{"an empty container variable is no mark", facts(nil, env("container="), true, 0), Host},

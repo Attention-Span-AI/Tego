@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package mcprelay
 
@@ -24,9 +24,7 @@ func listReq(id string) string {
 
 func (sh *shim) server(line string) {
 	sh.t.Helper()
-	if err := sh.fw.Write(Frame{S: []byte(line)}); err != nil {
-		sh.t.Fatal(err)
-	}
+	sh.send(Frame{S: []byte(line)})
 }
 
 func hidesDenied(t *testing.T, b []byte) {

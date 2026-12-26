@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package forwarder
 
@@ -51,6 +51,19 @@ func jsonHandler(body string, seen *[][]byte, mu *sync.Mutex) http.HandlerFunc {
 func drain(resp *http.Response) {
 	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
+}
+
+// watched gives evs in order to a new watcher of l, and returns the limit that stopped it and the number, from 1, of
+// the event it stopped at; no limit is "" and 0.
+func watched(l agent.ResolvedLimits, evs []*record.Event) (string, int) {
+	w := limits.NewWatcher(l, nil, nil, cgroup.Cgroup{}, &r2clock{mono: 1}, &r2sink{})
+	for i, ev := range evs {
+		w.Observe(ev)
+		if b, ok := w.Tripped(); ok {
+			return b.Which, i + 1
+		}
+	}
+	return "", 0
 }
 
 // The budget stops the run at the limit it crosses with OpenAI-style answers counted: each answer is 130 tokens (100
@@ -243,6 +256,29 @@ func TestOpenAIAnswersArePricedByTheTable(t *testing.T) {
 	st = run(other)
 	if st.Unpriced != 2 || st.CostUSD != 0 || st.UnpricedMaxUSD <= 0 {
 		t.Fatalf("a model the table does not name: %+v, want both answers unpriced and charged at the dearest rates", st)
+	}
+}
+
+// An answer that reports cache_write_tokens has them priced at the model's cache_write_per_mtok, apart from the input:
+// 120 prompt tokens, 20 cached and 40 written leave 60 at the input price. (Where an entry has no cache write price the
+// answer is unpriced, as for every counter an entry leaves out: pricetable's TestMissingCachePriceIsUnpricedWhenUsed, which the cost budget then charges at the table's dearest rates and records gap unpriced-model.)
+func TestOpenAICacheWritesArePricedAtTheCacheWriteRate(t *testing.T) {
+	const answer = `{"id":"chatcmpl-1","object":"chat.completion","model":"gpt-x-2026","choices":[{"index":0,"message":{"role":"assistant","content":"ok"}}],` +
+		`"usage":{"prompt_tokens":120,"completion_tokens":30,"prompt_tokens_details":{"cached_tokens":20,"cache_write_tokens":40}}}`
+	h := newProviderHarness(t, "openai", jsonHandler(answer, nil, nil), Options{Deriver: oaiDeriver()})
+	drain(h.post("/v1/chat/completions", []byte(oaiChatRequest), nil))
+	evs := h.sink.waitFor(t, record.KindSSLResponse, 1)
+	table := &limits.PriceTable{Version: limits.PriceVersion, Models: map[string]limits.ModelPrice{
+		"gpt-x-2026": {InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.5, CacheWritePerMTok: 2.5},
+	}}
+	w := limits.NewWatcher(agent.ResolvedLimits{CostUSD: 1, Set: agent.BudgetCostUSD}, table, nil, cgroup.Cgroup{}, &r2clock{mono: 1}, &r2sink{})
+	for _, ev := range evs {
+		w.Observe(ev)
+	}
+	st := w.Snapshot()
+	want := (60*2.0 + 30*10.0 + 20*0.5 + 40*2.5) / 1e6
+	if st.Unpriced != 0 || st.CostUSD < want-1e-12 || st.CostUSD > want+1e-12 {
+		t.Fatalf("cost %.9f unpriced %d, want %.9f: 60 input, 20 cache read, 40 cache write, 30 output", st.CostUSD, st.Unpriced, want)
 	}
 }
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -186,5 +186,44 @@ func TestMCPLockedRunRefusesLoosening(t *testing.T) {
 	}
 	if o, err := mcptools.Read(filepath.Join(root, harmRun), harmRun); err != nil || len(o.Tools) != 1 {
 		t.Fatalf("the tightening on a Locked run: %+v %v", o, err)
+	}
+}
+
+// TestCutToolKeepsBothEnds: on the phone's row a long tool name is shortened in its middle, on one line's room, and
+// keeps its start and its end; a name that fits is not touched. The page's row has the name whole in its title.
+func TestCutToolKeepsBothEnds(t *testing.T) {
+	for _, name := range []string{"read_file", "delete_file", strings.Repeat("a", phoneToolRunes)} {
+		if got := cutTool(name); got != name {
+			t.Errorf("cutTool(%q) = %q, a name that fits is shown whole", name, got)
+		}
+	}
+	for _, name := range []string{"create_or_update_pull_request_review_comment", "delete_file_from_the_archive_bucket", strings.Repeat("delete_file_", 5) + "v2"} {
+		got := cutTool(name)
+		head, tail, cut := strings.Cut(got, "…")
+		if !cut || strings.Contains(tail, "…") || len([]rune(got)) != phoneToolRunes {
+			t.Errorf("cutTool(%q) = %q, want one mark in the middle and %d characters", name, got, phoneToolRunes)
+			continue
+		}
+		if len(head) < 8 || len(tail) < 4 || !strings.HasPrefix(name, head) || !strings.HasSuffix(name, tail) {
+			t.Errorf("cutTool(%q) = %q does not keep the name's start and its end", name, got)
+		}
+	}
+	if a, b := cutTool("list_issue_comments_for_repository_v1"), cutTool("list_issue_comments_for_repository_v2"); a == b {
+		t.Errorf("two tools that differ at their end read the same on the phone's row: %q", a)
+	}
+
+	root := mcpFixture(t)
+	long := "delete_file_from_the_archive_bucket"
+	if err := mcptools.WriteSeen(filepath.Join(root, harmRun), mcptools.Seen{"files": {"read_file", long}}); err != nil {
+		t.Fatal(err)
+	}
+	s := newServer(t, root)
+	body := get(t, s, login(t, s), "/mcp?run="+harmRun)
+	// The cut form is what is drawn; the row's name is the whole name, in a visually hidden span beside it.
+	if want := `<span class="phone-who layer-who" title="` + long + `" aria-hidden="true">` + cutTool(long) + `</span><span class="sr">` + long + `</span>`; !strings.Contains(body, want) {
+		t.Errorf("the phone's row lacks %s", want)
+	}
+	if want := `<span class="phone-who layer-who" title="read_file" aria-hidden="true">read_file</span><span class="sr">read_file</span>`; !strings.Contains(body, want) {
+		t.Errorf("the phone's row lacks %s", want)
 	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package backend
 
@@ -209,8 +209,8 @@ func TestNameEntryRowOfADR0043(t *testing.T) {
 	}
 }
 
-// No Landlock ABI has a chmod right, tier 1's filter does not notify chmod and tier 2
-// has no permission event for it, so no row tiers 1 and 2 provide may claim to deny chmod. Tier 3's path_chmod
+// No Landlock ABI has a chmod right, the supervisor asks the deny_write set about a chmod, not the write entries,
+// and tier 2 has no permission event for it, so no row tiers 1 and 2 provide may claim to deny chmod. Tier 3's path_chmod
 // hook refuses a mode change beneath a deny_write target only, not under the
 // contract's write rules, so it claims no chmod deny either, and its cell says what it does.
 func TestChmodDeniedOnlyAtTier3(t *testing.T) {

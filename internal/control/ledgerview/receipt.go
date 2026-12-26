@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -7,6 +7,7 @@ import (
 	"errors"
 	"path/filepath"
 
+	"github.com/attention-span-ai/tego/internal/check/devnames"
 	"github.com/attention-span-ai/tego/internal/check/receipt"
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/pricetable"
@@ -25,6 +26,10 @@ type (
 	ReceiptRefusal   = receipt.Refusal
 )
 
+// ReceiptTriedWords is " (tried N places)" after a refusal that stands for a whole program search, "" for every other
+// (receipt.TriedWords).
+func ReceiptTriedWords(r ReceiptRefusal) string { return receipt.TriedWords(r) }
+
 // ReceiptNoneOverTime is the receipt's refusals-over-time words for a receipt with no refusal (receipt.NoneOverTime).
 const ReceiptNoneOverTime = receipt.NoneOverTime
 
@@ -32,6 +37,22 @@ const ReceiptNoneOverTime = receipt.NoneOverTime
 // refused total lines and whose refused reads leave no line when readsUnrecorded (Run.ReceiptReadsUnrecorded).
 func ReceiptRefusedWords(total int, readsUnrecorded bool) string {
 	return receipt.RefusedSentence(total, readsUnrecorded)
+}
+
+// ReceiptRefusedWordsRuns is ReceiptRefusedWords for a page that adds up runs (receipt.RefusedSentenceRuns): total is
+// the refusals it counts, and the sentence says how a run of runs whose refused reads leave no line
+// (Run.ReceiptReadsUnrecorded) makes that count a floor. "" when no run of runs is one, so the page keeps its own words.
+func ReceiptRefusedWordsRuns(runs []*Run, total int) string {
+	n := 0
+	for _, r := range runs {
+		if r.ReceiptReadsUnrecorded {
+			n++
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	return receipt.RefusedSentenceRuns(total, n)
 }
 
 // BuiltInRefusal is line e's built-in kind as the receipt names it ("built in: kernel TLS", receipt.BuiltInRefusal), or
@@ -132,3 +153,14 @@ func readReceipt(ctx context.Context, root, id string, sensitive Sensitive, pric
 // ApprovalIdentity is the receipt's authenticated actor/role or system cause.
 // It never derives an Owner from the legacy by sentence.
 func ApprovalIdentity(a record.AnswerAuthority) string { return receipt.ApprovalIdentity(a) }
+
+// DevShellLines are the sentences about the files a Nix dev shell is made from that the run of rc changed, or that its record
+// cannot say whether it changed, from the receipt's own lists of files: devnames.ShellLines, the function the terminal's closing
+// lines use. The record does not say whether the run's contract could write those files, so a dev shell's file at or above the
+// run's working folder stands for it (the page reads the disk only to see whether such a file is there).
+func DevShellLines(rc *Receipt) []string {
+	if rc == nil {
+		return nil
+	}
+	return devnames.ShellLines(devnames.ShellInput{Cwd: rc.Cwd, Files: rc.Files, Why: devnames.LostWhy(rc.Coverage.Gaps), MayWrite: devnames.MayWriteUnknown})
+}

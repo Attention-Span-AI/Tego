@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package contracts
 
@@ -10,11 +10,13 @@ import (
 	"testing"
 
 	"github.com/attention-span-ai/tego/internal/registry"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 )
 
 func TestContractsSourceByteBoundsAreIncomplete(t *testing.T) {
+	defer StretchChecks(testutil.TimeLeft(t))() // megabytes of contracts to read, on however busy a disk
 	for _, aggregate := range []bool{false, true} {
 		name := "registry batch"
 		if aggregate {

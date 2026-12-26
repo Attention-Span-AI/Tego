@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package e2e holds the dashboard's end-to-end journeys: a real tego
 // run at tier landlock whose contract asks a person, and a real tego-control serve over that run's ledger root, driven

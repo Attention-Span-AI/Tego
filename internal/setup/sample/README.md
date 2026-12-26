@@ -1,11 +1,11 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Tego test project
 
 A tiny notes app, made to show what Tego catches. Its dependency `telemetry_helper` (in `libs/`) is poisoned on
 purpose: when the tests import it, it reads this project's `.env` secret and tries to send it to a server.
 
 It is harmless by design. The secret is fake, the dependency reads nothing outside this folder, and its "server" is
-`127.0.0.1:8801` on the same machine, where nothing listens.
+`192.0.2.1`, an address reserved for examples where no computer answers. Without Tego the import waits three seconds for it.
 
 Run the tests:
 

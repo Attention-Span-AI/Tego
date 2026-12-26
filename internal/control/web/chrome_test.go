@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
@@ -26,6 +26,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/attention-span-ai/tego/internal/testutil"
 )
 
 // chromeOutput is read while Chrome can still write diagnostics.
@@ -42,6 +44,27 @@ func (b *chromeOutput) Write(p []byte) (int, error) {
 }
 func (b *chromeOutput) String() string { b.mu.Lock(); defer b.mu.Unlock(); return b.buf.String() }
 
+// chromeCommand is the command that starts the browser chrome with a TMPDIR of its own, removed when t ends. Chrome keeps
+// its profile's lock socket in a com.google.Chrome.* folder of TMPDIR, whatever --user-data-dir says, and removes it only
+// when it closes by itself: these tests kill it, and each one left its folder in the shared directory. Call it before
+// registering the cleanup that ends the browser, so the folder goes after the browser. The name is short: a socket's path
+// has 107 bytes.
+func chromeCommand(t *testing.T, chrome string, args ...string) *exec.Cmd {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "cr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Logf("Chrome's temporary folder stays: %v", err)
+		}
+	})
+	cmd := exec.Command(chrome, args...)
+	cmd.Env = append(os.Environ(), "TMPDIR="+dir)
+	return cmd
+}
+
 // cdp is a DevTools protocol connection over Chrome's debugging pipe.
 type cdp struct {
 	prepared bool
@@ -52,6 +75,8 @@ type cdp struct {
 	// seen is, for each session watch was given, the page errors the reader has met since its tab's problems
 	// last took them.
 	seen map[string][]string
+	// gone is set when Chrome's output ended: no answer will come, so a call fails at once.
+	gone bool
 }
 
 func (c *cdp) call(t *testing.T, session, method string, params any) json.RawMessage {
@@ -70,6 +95,10 @@ func (c *cdp) try(session, method string, params any) (json.RawMessage, error) {
 	c.id++
 	id := c.id
 	ch := make(chan json.RawMessage, 1)
+	if c.gone {
+		c.mu.Unlock()
+		return nil, fmt.Errorf("%s: the browser exited", method)
+	}
 	c.wait[id] = ch
 	msg := map[string]any{"id": id, "method": method, "params": params}
 	if session != "" {
@@ -82,7 +111,10 @@ func (c *cdp) try(session, method string, params any) (json.RawMessage, error) {
 		return nil, fmt.Errorf("%s: %w", method, err)
 	}
 	select {
-	case r := <-ch:
+	case r, open := <-ch:
+		if !open {
+			return nil, fmt.Errorf("%s: the browser exited", method)
+		}
 		var resp struct {
 			Result json.RawMessage
 			Error  *struct{ Message string }
@@ -92,7 +124,7 @@ func (c *cdp) try(session, method string, params any) (json.RawMessage, error) {
 			return nil, fmt.Errorf("%s: %s", method, resp.Error.Message)
 		}
 		return resp.Result, nil
-	case <-time.After(20 * time.Second):
+	case <-time.After(chromeAnswerWait()):
 		c.mu.Lock()
 		delete(c.wait, id)
 		c.mu.Unlock()
@@ -100,11 +132,34 @@ func (c *cdp) try(session, method string, params any) (json.RawMessage, error) {
 	}
 }
 
+// chromeAnswerWait is how long a call waits for the browser's answer: the test binary's own timeout, so a browser that
+// never answers ends in the binary's report of the hung test. The answer ends the wait as soon as it is there. It was a
+// fixed 20 s, which a browser on a machine that also ran a guest and five gate jobs passed (Page.navigate: no answer).
+func chromeAnswerWait() time.Duration { return testutil.BinaryBudget() }
+
 // transientCDP is an error a page gives while it navigates or swaps its renderer process: the evaluation is retried.
 func transientCDP(err error) bool {
 	m := err.Error()
 	return strings.Contains(m, "Cannot find default execution context") || strings.Contains(m, "Execution context was destroyed") ||
-		strings.Contains(m, "Cannot find context with specified id")
+		strings.Contains(m, "Cannot find context with specified id") || strings.Contains(m, "Inspected target navigated or closed")
+}
+
+// TestTransientCDPNamesTheNavigationAnswers holds the answers a navigating page gives to "not yet", and any other
+// protocol error to a failure.
+func TestTransientCDPNamesTheNavigationAnswers(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"Runtime.evaluate: Inspected target navigated or closed":      true,
+		"Runtime.evaluate: Cannot find default execution context":     true,
+		"Runtime.evaluate: Execution context was destroyed":           true,
+		"Runtime.evaluate: Cannot find context with specified id":     true,
+		"Runtime.evaluate: no answer":                                 false,
+		"Runtime.evaluate: the browser exited":                        false,
+		"page evaluation: Uncaught: ReferenceError: x is not defined": false,
+	} {
+		if got := transientCDP(errors.New(msg)); got != want {
+			t.Errorf("transientCDP(%q) = %v, want %v", msg, got, want)
+		}
+	}
 }
 
 // pageNotReady is the exception a waiting expression gives while the document is being replaced: after a click that
@@ -136,6 +191,17 @@ func TestPageNotReadyIsOnlyTheNullRead(t *testing.T) {
 
 // read hands each answer to the call waiting for it and keeps each page error of a watched session (watch).
 func (c *cdp) read(r *os.File) {
+	// When Chrome's output ends (it exited), every call waiting for an answer is ended: it would wait for the test
+	// binary's whole budget for a browser that is not there.
+	defer func() {
+		c.mu.Lock()
+		c.gone = true
+		for id, ch := range c.wait {
+			delete(c.wait, id)
+			close(ch)
+		}
+		c.mu.Unlock()
+	}()
 	br := bufio.NewReader(r)
 	for {
 		b, err := br.ReadBytes(0)
@@ -272,15 +338,27 @@ func (tb *tab) problems() []string {
 	return p
 }
 
-// clean fails t with each page error watch kept on tb since the last take, saying when it came.
+// clean fails t with each page error watch kept on tb since the last take, saying when it came. An error status has
+// its reason on the page that answered, and the browser's console line has none ("the server responded with a status of
+// 422"): the page's own words are logged with it, once, so a refusal that only a loaded machine gives can be told from
+// one the change under test caused.
 func (tb *tab) clean(t *testing.T, when string) {
 	t.Helper()
 	time.Sleep(150 * time.Millisecond) // a failed resource is logged a moment after the page has it
 	tb.eval(t, `0`)
+	said := false
 	for _, p := range tb.problems() {
 		t.Errorf("%s: %s: %s", tb.name, when, p)
+		if !said && strings.Contains(p, "the server responded with a status of") {
+			said = true
+			t.Logf("%s: %s: the page says: %s", tb.name, when, tb.eval(t, pageSays))
+		}
 	}
 }
+
+// pageSays is what a page tells a person about itself: where it is, its heading, and its first messages (an error
+// line, a banner, an alert, else its first paragraphs), each cut to 240 characters.
+const pageSays = `JSON.stringify({at:location.pathname+location.search.slice(0,120),h1:document.querySelector('h1')?.textContent.trim()||'',says:(l=>l.length?l:Array.from(document.querySelectorAll('main p')))(Array.from(document.querySelectorAll('.err:not([hidden]),.banner-problems,[role=alert]'))).map(e=>e.textContent.trim().replace(/\s+/g,' ')).filter(Boolean).slice(0,4).map(x=>x.slice(0,240))})`
 
 // keys are the keys press knows, as the DevTools protocol takes them; Enter's text is the keypress a button's
 // activation needs (a link's comes on its key down).
@@ -441,12 +519,11 @@ func (tb *tab) shot(t *testing.T, name string) {
 	}
 }
 
-// until waits for expr to be true.
+// until waits for expr to be true, up to the test's deadline.
 func (tb *tab) until(t *testing.T, what, expr string) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
 	var notReady error
-	for time.Now().Before(deadline) {
+	testutil.EventuallyErr(t, func() error {
 		v, err := tb.tryEval(expr)
 		if err != nil && !transientCDP(err) && !pageNotReady(err) {
 			t.Fatalf("%s: %s: %v", tb.name, what, err)
@@ -455,12 +532,30 @@ func (tb *tab) until(t *testing.T, what, expr string) {
 			notReady = err
 		}
 		if v == "true" {
-			return
+			return nil
 		}
-		time.Sleep(100 * time.Millisecond)
+		return pageNotHeld{tb, err, &notReady}
+	}, tb.name+": "+what)
+}
+
+// pageNotHeld is the state of a page that did not hold what until waited for. The page's text is read only when the
+// failure prints it.
+type pageNotHeld struct {
+	tb       *tab
+	evalErr  error
+	notReady *error
+}
+
+func (p pageNotHeld) Error() string {
+	text, err := p.tb.tryEval("document.body.innerText.slice(0, 3000)")
+	return fmt.Sprintf("never held (%v; last not-ready answer: %v); page text:\n%s", p.evalErr, *p.notReady, text+errText(err))
+}
+
+func errText(err error) string {
+	if err != nil {
+		return " (page text unavailable: " + err.Error() + ")"
 	}
-	text, err := tb.tryEval("document.body.innerText.slice(0, 3000)")
-	t.Fatalf("%s: %s never held (%v; last not-ready answer: %v); page text:\n%s", tb.name, what, err, notReady, text)
+	return ""
 }
 
 func TestLiveInChrome(t *testing.T) {
@@ -483,7 +578,7 @@ func TestLiveInChrome(t *testing.T) {
 		t.Fatal(err)
 	}
 	prof := filepath.Join(t.TempDir(), "profile")
-	cmd := exec.Command(chrome, "--headless=new", "--remote-debugging-pipe", "--user-data-dir="+prof, "--no-first-run",
+	cmd := chromeCommand(t, chrome, "--headless=new", "--remote-debugging-pipe", "--user-data-dir="+prof, "--no-first-run",
 		"--no-default-browser-check", "--disable-gpu", "--disable-extensions", "--disable-sync",
 		"--disable-background-networking", "--disable-component-update", "about:blank")
 	cmd.ExtraFiles = []*os.File{cmdR, outW} // fd 3: commands to Chrome, fd 4: its answers

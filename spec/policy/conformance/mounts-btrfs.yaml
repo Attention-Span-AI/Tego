@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # mounts-btrfs: ADR 0017 space 5, btrfs subvolumes (ADR 0025). The root runner loop-mounts an empty btrfs at tree
 # and makes two subvolumes, allowed and denied, each holding one file: the two files have the same inode number on
 # one superblock, and only their subvolumes' anonymous devices tell them apart. A deny_read on one subvolume refuses

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -40,6 +40,14 @@ func (c *Contract) Canonical() ([]byte, error) {
 		if err := nodeSelfContained(f.n); err != nil {
 			return nil, fmt.Errorf("agent: canonical: %s: %w", f.key, err)
 		}
+	}
+	if c.Net == nil && !c.netLegacy {
+		// A loaded contract has no net: section by `net: {mode: open}` (netDefault): written back as that, since a
+		// contract.yaml without the key would load as the default section (R13). A recorded one from before ADR 0179
+		// keeps its bytes.
+		open := *c
+		open.Net = &NetSection{Mode: NetModeOpen}
+		c = &open
 	}
 	b, err := EncodeYAML(c)
 	if err != nil {

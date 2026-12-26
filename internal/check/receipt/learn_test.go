@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package receipt
 
@@ -10,6 +10,28 @@ import (
 
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
+
+// TestReceiptSaysWhosePortItIs: beside a connect refused because a program outside the run listens there, or cut because it
+// ended elsewhere, the receipt says so, with what to do; it does not advise to run the program again, which would change
+// nothing.
+func TestReceiptSaysWhosePortItIs(t *testing.T) {
+	for what, want := range map[string][2]string{
+		record.WhatOutsidePort: {"a port that a program outside this run listens on", "name the address in net.allow"},
+		record.WhatCut:         {"so the connection was cut", "start the server on another port"},
+	} {
+		ls := []line{{kind: record.KindRunStart, payload: record.RunStartPayload{Tier: "landlock"}},
+			{kind: record.KindNet, verdict: record.VerdictRefused, rule: "unmatched", reason: record.ReasonNetNotAllowed,
+				payload: record.NetPayload{Proto: "tcp", Dst: "127.0.0.1:5432", What: what}}}
+		var b bytes.Buffer
+		if err := compute(t, ls, Options{}).Text(&b); err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Join(strings.Fields(b.String()), " ")
+		if !strings.Contains(text, want[0]) || !strings.Contains(text, want[1]) || strings.Contains(text, "run it again") {
+			t.Errorf("%s: the receipt says:\n%s", what, b.String())
+		}
+	}
+}
 
 func TestReceiptExplainsLearnWithholding(t *testing.T) {
 	var p record.RunStartPayload

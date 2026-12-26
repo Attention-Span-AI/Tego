@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command openbench is the perf suite's raw open(2)+close(2) loop: no interpreter, no allocation in the loop, one
 // OS thread pinned to one CPU, so the per-open cost it prints is the kernel's (LSM hooks included) and not a

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 
 # The run receipt and its binding
 
@@ -33,6 +33,45 @@ never a match. A tego that reads bindings 1 to 3 gives that answer to binding 4.
 
 **The signed CI bundle** (`spec/ci-receipt/v1`) takes bindings 2 and 3 only. A split record's bundle holds the joined
 record as the one file `run/events.jsonl` and the receipt of that file, which is binding 2 or 3.
+
+## What `refusals.total` counts
+
+One refused action, once. A refused line that mirrors a refused action line before it (the supervisor writes both) is that
+action again, and a program search is one refusal, not one per folder: a refused `exec` line is folded into the same process's
+earlier refused `exec` line when both have the same rule and reason, the same program name (the last component of the path),
+the same `argv[0]` as the search's first try, which holds no `/` equal to the path (a start by path is no search), and the same
+arguments after it, at a path (cleaned as text, no link followed) the search has not tried, no more than 5 seconds after the
+search's previous try, with no other line of that process between them (a mirror of a refused start is not another line). The
+record keeps every line. `refusals.folded` is how many lines were folded, absent for none; the first line's entry in
+`refusals.list` carries `tried`, how many places the search tried, and its `target` is the first place. A receipt made by a build
+before this counted every refused `exec` line, so a run that searched a `PATH` has a lower `total` now; no field of the receipt
+changed meaning otherwise, `receipt_v` stays 1, a validator pinned to the schema published before this revision (which refuses
+unknown members) rejects a receipt that carries `tried` or `folded`, while Tego's own check accepts old and new receipts alike,
+and a receipt's numbers are compared by `tego receipt --check` only for the build that made it, so a receipt made earlier checks
+as before.
+
+## The file lists
+
+Each list under `files` holds at most 1,000 paths, and `files.truncated` says that one stopped there: a count taken from a
+full list is then a floor, and the receipt's text says "at least". A save made in one step (a temporary file the run created
+itself, `X.<suffix>`, renamed to `X`) is listed as one write of `X`: its temporary name takes no place in a list.
+
+## Which gaps `--require-ended` counts
+
+`coverage.complete` is false for anything the receipt cannot vouch for. `--check --require-ended` asks something narrower:
+did the run end, and is its record whole. Every gap of `coverage.gaps` fails it, with its field, code and words in the
+`coverage` check, but these:
+
+- a gap of class `declared-tier-limit`: the protection level's own limit, the same for every run at it;
+- code `truncated`: a list of the receipt stops at its cap, and the record holds every line;
+- `capture-off`, `model-time-unseen` and `capture-gap` when the record says that the contract declares no `models:` (a
+  capture gap line with why `no-models`) and holds no other capture gap line. A run of a contract that sets
+  `capture: off` writes no such line, so its token count still counts as unknown.
+
+Everything else counts: lost or uncertain actions, rules the kernel skipped, a record mode that keeps refusals only,
+unmetered or unpriced model responses, dropped messages, unpaired asks and a run with no `run_end`. When only the gaps
+above are there, the result is `match` and the exit status 0, while `coverage_complete` and `complete` stay false, as
+they read the receipt's own field.
 
 ## Vectors
 

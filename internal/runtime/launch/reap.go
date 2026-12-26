@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package launch
 
@@ -141,6 +141,29 @@ func inCgroupTree(line, own string) bool {
 		return false
 	}
 	return strings.HasPrefix(p, strings.TrimSuffix(o, "/")+"/")
+}
+
+// ReapFromScope widens the cgroup ReapOrphans matches from the one the child started in to the one above it. A launched
+// run's child starts in the scope's agent leaf (ADR 0161); the scope and every cgroup beneath it are the run, as
+// cgroup.kill and Remove take them, so a zombie that a tool of the agent moved to another leaf of the scope is still
+// the run's to reap.
+func (c *Child) ReapFromScope() { c.cgroup = parentLine(c.cgroup) }
+
+// parentLine is the "0::/path" line of the cgroup above the one line names; a line that is not one, or already names
+// the root, is returned as it is.
+func parentLine(line string) string {
+	p, ok := strings.CutPrefix(line, "0::")
+	if !ok || strings.ContainsRune(line, '\n') {
+		return line
+	}
+	i := strings.LastIndexByte(strings.TrimSuffix(p, "/"), '/')
+	if i < 0 {
+		return line
+	}
+	if i == 0 {
+		return "0::/"
+	}
+	return "0::" + p[:i]
 }
 
 // ReapOrphans reaps the zombies of descendants the subreaper adopted (R1 of ADR 0006) and returns how many.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -37,12 +37,22 @@ const (
 	CodeLimitBelowStart   = "limit-below-start"
 	// CodeLimitWindowRange is a limits.window outside one minute to 30 days (an error). The code is permanent output of
 	// tego compile --json, which is why the range has its own and does not borrow limit-below-start.
-	CodeLimitWindowRange      = "limit-window-range"
-	CodeContradiction         = "contradiction"
-	CodeEnvRuntimeReserved    = "env-runtime-reserved"
-	CodeRedundantRule         = "redundant-rule"
-	CodeMalformedELF          = "malformed-elf"
-	CodeModelDirectBypass     = "model-direct-bypass"
+	CodeLimitWindowRange   = "limit-window-range"
+	CodeContradiction      = "contradiction"
+	CodeEnvRuntimeReserved = "env-runtime-reserved"
+	CodeRedundantRule      = "redundant-rule"
+	CodeMalformedELF       = "malformed-elf"
+	// CodeSetuidUnreadable warns on an exec entry that is a setuid program the user may start but not read (NixOS's
+	// /run/wrappers/bin/sudo is -r-s--x--x root): the no-root level reads each program the contract names to grant it, so the
+	// run stops at its start there. The same file as CodeMalformedELF's unreadable case, with its own name and words.
+	CodeSetuidUnreadable  = "setuid-unreadable"
+	CodeModelDirectBypass = "model-direct-bypass"
+	// CodeNetDefault says that a contract with no net: section reaches no destination but its own (ADR 0179), and how
+	// to open one. Compile prints it, and the run's start, since a refused connect is the first thing such a run meets.
+	CodeNetDefault = "net-default"
+	// CodeModelUnreached says that a written net: section covers no models: endpoint the agent connects to itself,
+	// so its model calls are refused.
+	CodeModelUnreached        = "model-unreached"
 	CodeExecWritable          = "exec-writable"
 	CodeKernelFSWrite         = "kernel-fs-write"
 	CodeDenyReadDisabled      = "deny-read-disabled"
@@ -59,6 +69,30 @@ const (
 	CodeContainerSocketEscape = "container-socket-escape"
 	CodeLedgerReadable        = "ledger-readable"
 	CodeExecMap               = "exec-map"
+	// CodeDaemonSocketEscape warns on a net.allow entry that reaches a build daemon's socket, the Nix daemon's or
+	// Guix's, whatever the entry's spelling: the daemon builds and downloads as root outside the run's rules, and none
+	// of it is in the run's record. The twin of CodeContainerSocketEscape. It was nix-daemon-socket in the builds
+	// before 2026-12-09 and decided by the entry's text.
+	CodeDaemonSocketEscape = "daemon-socket-escape"
+	// CodeNameService is the note on a net.allow or net.ask entry that reaches the name-service daemon's socket (nscd, NixOS's
+	// nsncd): what the run can then ask the daemon, and which sources of /etc/nsswitch.conf the daemon asks for it. An
+	// error beside net.dns.mode off or broker, which the daemon's resolving contradicts (a warning where the socket does not
+	// exist here). ADR 0174 D13: the socket stays refused by default.
+	CodeNameService = "name-service"
+	// CodeDevShellSudo is the note on a contract that extends tego/nix-dev-shell, started through sudo with none of the dev
+	// shell's variables in the environment it was started with: sudo clears the environment (env_reset) before Tego sees it,
+	// so the preset passes nothing and a build in the run does not find the shell's libraries (ADR 0174 D14).
+	CodeDevShellSudo = "dev-shell-sudo"
+	// CodeStorePath warns on an exec, fs or command entry that names a build in /nix/store: it stops matching at the
+	// next system update or garbage collection.
+	CodeStorePath = "store-path"
+	// CodeWrapper is ADR 0174 D3's finding on an exec.allow name that resolves to a store wrapper: a note naming what
+	// compile derived from it, or a warning naming what it did not follow and what to add by hand.
+	CodeWrapper = "wrapper"
+	// CodeStoreDenyRead warns on a deny_read entry, the contract's or a built-in row, that resolves into /nix/store. Every
+	// user can read the store: a row on a file there stops only that one name, and a row on a folder protects nothing and,
+	// on an optimised store, makes every run of a dynamic program refuse to start (ADR 0174 D5). One finding per row.
+	CodeStoreDenyRead = "store-deny-read"
 	// CodeBudgetUncounted warns that a limits.tokens or limits.cost_usd the contract sets sits beside a models:
 	// entry whose provider declares an API style Tego does not count: the run would end at that model's first
 	// answer, since a budget that cannot be counted is never ignored (ADR 0037). A warning.
@@ -73,6 +107,10 @@ const (
 	// into a process), a constrained tool an implicit grant shadows, an allow entry naming options (required, not
 	// whitelisted).
 	CodeExecRuleCoverage = "exec-rule-coverage"
+	// CodeForwarderOnly warns that a key only Tego's forwarder acts on does nothing, since the run captures nothing
+	// (forwarderonly.go). A tokens, cost_usd or repeats limit there is [budget-unmetered]: its run is refused.
+	CodeForwarderOnly = "forwarder-only"
+
 	// CodeStallReadsUnseen warns that limits.stall_after counts no read where the run lands at tier landlock under
 	// record: summary or off, so an agent that only reads is ended as stalled (SEMANTICS §8).
 	CodeStallReadsUnseen = "stall-reads-unseen"
@@ -100,9 +138,9 @@ const (
 	// mode: the ledger keeps the run's refusals and no exec or allowed action. What the author wrote, weakening no
 	// rule, so it is informational: compile prints it, a run only under -v, and the run's end says record off.
 	CodeRecordOff = "record-off"
-	// CodeSecretEnv warns that a contract with no env.pass hands the agent the launcher's whole environment and that
-	// it holds variables whose names look like credentials, naming them and never their values. A warning: no
-	// variable is removed (SEMANTICS §9, ADR 0067).
+	// CodeSecretEnv warns that a run of a contract with no env.pass leaves out variables of the launcher's that look
+	// like credentials, naming them and never their values. A warning, so a plain run prints it: the agent's own key is
+	// often among them (SEMANTICS §9, ADR 0067 D5).
 	CodeSecretEnv = "secret-env"
 	// CodePathShadow warns that a write entry covers a PATH directory searched before tego, where a file the agent puts
 	// runs in tego's place the next time a person types its name (WithOwnBinaries). A warning: the directory is often
@@ -116,6 +154,53 @@ const (
 	// and a multi-call program that reads argv[0] admit through a listed name (SEMANTICS §4, docs/GAPS.md). A note:
 	// it changes no rule, and `tego run` prints it only under -v.
 	CodeExecMulticall = "exec-multicall"
+	// CodeCargoTarget is the note on a folder the run starts in, or the contract's, that holds a Cargo.toml and no target
+	// folder, when the run's tier is Plus or Max: cargo makes target by renaming a new folder to it, which the
+	// built-in .env protection refuses there. A note: it changes no rule, and `tego run` prints it only under -v.
+	CodeCargoTarget = "cargo-target-missing"
+	// CodeLimitsUnbounded is the finding on a contract that sets neither a process cap nor a memory cap, with no machine
+	// ceiling in their place: a process tree that keeps multiplying, or a program that eats the machine's memory, is then
+	// bounded only by the machine. A warning that changes no rule, and informational: compile prints it, a run only under -v.
+	CodeLimitsUnbounded = "limits-unbounded"
+	// CodeStartAgainWritable warns that a write entry covers places a program is started from again later, outside the
+	// run, which no built-in deny_write row holds: the user's systemd unit folders and environment.d while they do not
+	// exist, the desktop autostart folder, ~/.local/bin on the PATH, and ssh's authorized_keys, rc and config. A
+	// warning: it changes no rule.
+	CodeStartAgainWritable = "start-again-writable"
+	// CodeGitDirCheckout warns that a write entry covers a git directory that holds a checkout of one of its linked
+	// worktrees (a bare repository that keeps its worktrees inside itself): the git directories' rule on links
+	// (GitDirLinkRule) holds in that checkout too, so a symbolic link made in it in a run is refused, until a write entry
+	// names the checkout, which the warning says. A warning: it changes no rule.
+	CodeGitDirCheckout = "git-dir-checkout"
+	// CodeOwnRootOnly is the note on a guessed place a layer beneath tego's binaries might be shown that lies under a
+	// folder only root can search, which R10 takes as absent (ADR 0174 D16): the place, the folder and the mount. A note:
+	// the run's start line lists the place among its stated limits.
+	CodeOwnRootOnly = "own-root-only"
+	// CodePackage is ADR 0174 D12's finding on an exec.allow package:<name> entry: a note naming the package and the
+	// programs it granted and left out, or a warning saying why the entry grants nothing (the name is not on PATH, is
+	// reached through a user-owned link, lies outside the store, or its hand-off file is not followed).
+	CodePackage = "package"
+	// CodePackageNotToolchain is the error on a package: entry whose name is not a compiler toolchain's (no orig-cc or
+	// orig-bintools, no share/go/pkg/tool, no lib/rustlib behind its wrapper): the form is for toolchains only.
+	CodePackageNotToolchain = "package-not-toolchain"
+	// CodePackageTooLarge is the error on a package: entry past its bounds (files, folder entries), or on a table whose
+	// exec rows or tier-1 descriptors pass what the run can hold, with the count and what to remove.
+	CodePackageTooLarge = "package-too-large"
+	// CodeDevShellWritable warns on a contract whose write or ask entries reach a dev shell's file (flake.nix,
+	// flake.lock, shell.nix, default.nix, .envrc, devenv.nix) in the working directory or above it: an edit there runs
+	// in the person's next shell, outside Tego, and chooses where the next run's names lead (ADR 0174 D12 condition 9).
+	CodeDevShellWritable = "dev-shell-writable"
+	// CodeNixConfigWritable warns, on a system with a Nix store, on a contract whose write or ask entries reach the folder
+	// the system's configuration is built from: what the agent writes there chooses what a name leads to after the
+	// person's next nixos-rebuild.
+	CodeNixConfigWritable = "nixos-config-writable"
+
+	// CodeLinkedDeny warns of a written deny_read, ask_read or deny_write entry whose way goes through a link an agent
+	// may change: this run holds the place the link leads to, and a later one may hold another (ADR 0207).
+	CodeLinkedDeny = "linked-deny"
+
+	// CodeAskNamesUDP warns of a host in net.ask with no protocol: a name lookup then asks once for each of its addresses.
+	CodeAskNamesUDP = "ask-names-udp"
 
 	// The live: section's findings (ADR 0125), all errors but CodeLiveFenceLocal.
 
@@ -170,12 +255,28 @@ type Diagnostic struct {
 	// in a few tiers, and in no other, names the first here and the rest in Tiers (ForTier reads them all).
 	Tier backend.Tier
 
+	// OfLevel marks a warning, of a code that is not a level note as a whole (levelCodes), as a note on how exactly a
+	// protection level enforces a rule (LevelNote). No JSON output carries it.
+	OfLevel bool `json:"-"`
+
 	// also are the tiers past Tier the finding holds in (only, Tiers).
 	also []backend.Tier
 
 	// note marks a warning that only says how a rule the contract wrote applies and enforces nothing less than the
 	// contract wrote (Informational).
 	note bool
+
+	// plain marks a note that is only information, nothing for the person to act on or to weigh: the diagnostics
+	// writer prints it as "note:" and not "warning:". Its severity, code, exit status and every machine reader are
+	// those of a warning; only the word at the start of the printed line differs (Class).
+	plain bool
+
+	// alike names the reason a warning shares with others of the same rule list, one for each entry, whose fix is the
+	// same: the diagnostics writer prints a long run of them in short (WriteDiagnostics). "" is a warning of its own.
+	alike string
+
+	// everyTier marks a refusal that a compile for another tier would give again (HoldsAtEveryTier).
+	everyTier bool
 
 	// overlap marks the R10 contradiction so firstError can wrap ErrContractOverlap.
 	overlap bool
@@ -212,6 +313,41 @@ func (d Diagnostic) Informational() bool {
 
 // IsError reports whether the diagnostic blocks the run.
 func (d Diagnostic) IsError() bool { return d.Severity == SeverityError }
+
+// HoldsAtEveryTier reports a refusal that compiling for another tier cannot lift: a scan made for every tier ran out of
+// its time or its work budget, and another compile would only make the same scan again.
+func (d Diagnostic) HoldsAtEveryTier() bool { return d.everyTier }
+
+// levelCodes are the codes whose every warning only says how exactly a protection level enforces a rule.
+var levelCodes = []string{CodeExecMap, CodeHeldReads, CodeIOUring, CodeLandlockTopology, CodeStallReadsUnseen}
+
+// LevelNote reports whether d is such a warning. A run's start in a terminal counts these in one line and prints every
+// other warning whole: what makes the run protect less than the defaults, or a rule not do what it reads as, is the
+// person's to change.
+func (d Diagnostic) LevelNote() bool {
+	return !d.IsError() && (d.OfLevel || slices.Contains(levelCodes, d.Code))
+}
+
+// ofLevel marks the warning just added as a level note.
+func (d *Diagnostic) ofLevel() *Diagnostic {
+	d.OfLevel = true
+	return d
+}
+
+// ClassNote is the word the writer prints before a diagnostic that is only information. It is a class of the printed
+// line, not a Severity: a note's Severity is SeverityWarning, so nothing that counts, filters or exits on warnings
+// changes (ADR 0174 D3's wrapper line was the first).
+const ClassNote = "note"
+
+// Class is the word that starts the diagnostic's printed line: its severity, or ClassNote for a warning that is only
+// information. Only a diagnostic compile marked plain (Diagnostic.plain) is a note; every Informational one that asks
+// the person to weigh something (a multi-call program, live: adjustable) stays a warning.
+func (d Diagnostic) Class() string {
+	if d.plain && d.Severity == SeverityWarning {
+		return ClassNote
+	}
+	return d.Severity
+}
 
 // Sentinel errors. The error chain is the Go-idiomatic channel; Diagnostic.Code
 // is the machine-readable one.
@@ -264,13 +400,54 @@ func SortDiagnostics(ds []Diagnostic, topFile string) {
 	})
 }
 
-// WriteDiagnostics writes one line per diagnostic in Error() form, followed by
+// maxAlike is how many warnings with one reason WriteDiagnostics writes one by one, and alikeShown how many it writes of
+// more than that.
+const (
+	maxAlike   = 8
+	alikeShown = 3
+)
+
+// grouped is n, which is not negative, with a comma between its thousands.
+func grouped(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
+// WriteDiagnostics writes one line per diagnostic in Error() form after its class (error:, warning: or note:), followed by
 // an indented "fix: ..." line when a Fix is set. It is the shared renderer for
-// the CLI and the golden tests; this package never prints on its own.
+// the CLI and the golden tests; this package never prints on its own. Of more than maxAlike warnings with one reason
+// (Diagnostic.alike) it writes the first alikeShown, how many more there are, and their one fix; the list itself keeps
+// every one for a reader that takes them by position. An error is always written.
 func WriteDiagnostics(w io.Writer, ds []Diagnostic) error {
+	alike, written := map[string]int{}, map[string]int{}
 	for _, d := range ds {
-		if _, err := fmt.Fprintf(w, "%s: %s\n", d.Severity, record.Printable(d.Error())); err != nil {
+		if d.alike != "" && !d.IsError() {
+			alike[d.alike]++
+		}
+	}
+	for _, d := range ds {
+		rest := 0 // how many more of its reason follow the last one written
+		if n := alike[d.alike]; n > maxAlike && !d.IsError() {
+			written[d.alike]++
+			switch at := written[d.alike]; {
+			case at > alikeShown:
+				continue
+			case at == alikeShown:
+				rest = n - alikeShown
+			default:
+				d.Fix = ""
+			}
+		}
+		if _, err := fmt.Fprintf(w, "%s: %s\n", d.Class(), record.Printable(d.Error())); err != nil {
 			return err
+		}
+		if rest > 0 {
+			if _, err := fmt.Fprintf(w, "  and %s more entries\n", grouped(rest)); err != nil {
+				return err
+			}
 		}
 		if d.Fix != "" {
 			if _, err := fmt.Fprintf(w, "  fix: %s\n", record.Printable(d.Fix)); err != nil {
@@ -330,8 +507,22 @@ func (d *Diagnostic) fix(format string, args ...any) *Diagnostic {
 	return d
 }
 
+// fixByLevels is fix for advice that names a tier that needs root. without is its words, on the same args, in an edition
+// that has no such tier (backend.RootLevelsHere): there a contract that followed the first words is refused.
+func (d *Diagnostic) fixByLevels(with, without string, args ...any) *Diagnostic {
+	if !backend.RootLevelsHere() {
+		with = without
+	}
+	return d.fix(with, args...)
+}
+
 // info marks the diagnostic just added as a note (Informational). It ends a chain.
 func (d *Diagnostic) info() { d.note = true }
+
+// plainNote marks the diagnostic just added as information only: Informational, and printed as "note:" (Class). Only for a
+// finding that asks nothing of the person and enforces nothing less than the contract wrote; when unsure use info(),
+// which keeps the line a warning. It ends a chain.
+func (d *Diagnostic) plainNote() { d.note, d.plain = true, true }
 
 // only marks the diagnostic just added as holding in the tiers ts alone (Diagnostic.Tier, Tiers), at least one.
 // It ends a chain.

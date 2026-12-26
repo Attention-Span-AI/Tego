@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ask
 
@@ -29,6 +29,7 @@ func localBroker(t *testing.T, change func(*Options)) (*Broker, string) {
 	return testBroker(t, func(o *Options) {
 		o.OwnerOnly = &OwnerOnlyAuthority{AgentUID: 1001, Check: func() error { return nil }, readSnapshot: func(p Peer, authorize func(Peer) error) (Peer, error) { return p, authorize(p) }}
 		o.Timeout = 5 * time.Second
+		newDeadlineClock().use(o) // frozen: no deadline passes unless the test moves its own clock
 		o.Authorize = func(p Peer) error {
 			if p.Cgroup != "/outside" || p.CgroupNS != 1 {
 				return ErrUnauthorized
@@ -235,7 +236,7 @@ func TestLocalRolesRecordFailureAndAuthorityLossNeverRelease(t *testing.T) {
 				b.shutdown()
 			case "deadline during recording":
 				b.mu.Lock()
-				b.pending[id].started = time.Now().Add(-time.Minute)
+				b.pending[id].started = b.mono().Add(-time.Minute)
 				b.mu.Unlock()
 			}
 			close(resume)

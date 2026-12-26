@@ -59,9 +59,20 @@ changed. Four ways to tell the person were weighed:
    - *Text:* the agent's name (from the person's contract), the operation tego named and the run id. Control
      bytes are made visible and `& < >` escaped for the notification markup. Never the target or the rule, which
      the agent chooses. The argv has no shell, and a `--` before the text.
+     Amendment 2026-12-24: the operation is the word the pages show. A held file open read "open"; it now reads
+     "write" under `fs.ask` and "read" under `fs.ask_read`, which is worked out before the notice is given its text,
+     so the rule still does not reach it. No contract changes.
    - *Process:* only the session-bus and display variables of tego's environment are passed. No standard stream of
      tego's is passed, so it cannot write into the agent's terminal. It runs in its own session, outside the
      terminal's foreground group. It is killed after 5 s.
+   - *Ends with the launcher (amendment 2026-12-23):* the launcher does not start the notifier itself. It hands it
+     to a check helper of tego's own program, which starts it, and a helper ends with its caller (ADR 0144, "A
+     worker ends with its caller"): the helper kills a notifier that hangs when its time is up or when the launcher
+     has gone, a killed launcher included. Before, the 5 s was the launcher's own, and a hung notifier outlived a
+     launcher that was killed. The helper is in the launcher's process group, so what the terminal sends that group
+     (Ctrl-C, Ctrl-\, a terminal that closes) reaches it and not the notifier: while it has a notifier, it takes
+     those signals and SIGTERM and goes on. The helper is waited for, since the launcher is a child subreaper while its
+     run goes. A notice that no helper could give is named in tego's own log.
    - *Never holds the agent:* the broker's goroutine only queues the request. At most one notifier runs, with one
      request waiting behind it, and a burst of asks gives two notices (`tego ask` lists them all).
    - A machine with no trusted notifier says why in tego's own log, not on the terminal.
@@ -86,3 +97,21 @@ changed. Four ways to tell the person were weighed:
   `TEGO_TEST_NOTIFY_SEND`, and runs none when that variable is unset.
 - `ask.Summary` gains `rule_truncated` on the wire (omitted when false). The ask wire golden's list-truncated frame
   is amended for it.
+
+## Amendment, 2026-12-26: the start of an ask id
+
+Before: `tego approve`, `deny`, `alternate` and `ask forget` took only the whole id (`q-` and 32 hex digits); with no
+id they repeated the usage. A person at the first terminal had to copy 34 characters.
+
+Now:
+
+1. Each also takes `q-` and at least 6 hex digits, when exactly one waiting request (for `forget`, one standing answer)
+   of the runs in question begins with them. Two are both listed and nothing is answered. A run whose broker is gone
+   holds nothing and is passed over; one that cannot be asked for another reason stops the command, since one match is
+   then not known to be the only one.
+2. The command resolves the start and prints the request it stands for, as `tego ask` lists it, above the answer's own
+   line, so a mistyped start is seen. The ask socket's protocol is unchanged and carries only whole ids.
+3. `tego approve` and `tego deny` with no id say what to type and list what waits. They never answer the one request
+   that waits: another may have taken its place since the person looked. The exit code stays 2.
+
+A script that gives whole ids changes nothing.

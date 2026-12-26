@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -36,6 +36,7 @@ func r10WalkLayout(t *testing.T, f *fixture) (w, beside string) {
 // price table, profiles, machine config or contract the agent wrote there. An entry below the name
 // (<w>/sub/deeper itself) reads no name the walk takes and compiles, as does one beside every walk.
 func TestAWriteOverADirectoryTheWalkReadsANameInIsRefused(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	w, beside := r10WalkLayout(t, f)
 	if err := os.Symlink("sub/deeper/../../reg", filepath.Join(w, "lnk")); err != nil {
@@ -164,7 +165,7 @@ func TestWalkTargetReadsEveryNameOnTheWay(t *testing.T) {
 		{w + "/new/agents", filepath.Join(w, "new", "agents"), true, []string{filepath.Join(w, "new")}, nil},
 		{loop, loop, false, nil, nil},
 	} {
-		got := walkTarget(c.p)
+		got := outsideCompile.walkTarget(c.p)
 		if got.place != c.place || got.placed != c.placed {
 			t.Errorf("walkTarget(%s) = %s, %v; want %s, %v", c.p, got.place, got.placed, c.place, c.placed)
 		}
@@ -185,7 +186,7 @@ func TestWalkTargetReadsEveryNameOnTheWay(t *testing.T) {
 			t.Errorf("walkTarget(%s).links = %v; want %v", c.p, got.links, c.links)
 		}
 	}
-	if got := walkTarget("rel/path"); got.placed {
+	if got := outsideCompile.walkTarget("rel/path"); got.placed {
 		t.Errorf("walkTarget of a relative path placed it at %s", got.place)
 	}
 }

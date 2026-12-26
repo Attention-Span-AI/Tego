@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -238,6 +238,7 @@ func TestHoursPage(t *testing.T) {
 // A run whose events were cut: its counts are lower bounds, say so, and the complete record is linked. An agent name
 // is the run's own text and is escaped.
 func TestHoursLowerBoundAndEscaping(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	now := time.Date(2026, 11, 13, 12, 30, 0, 0, time.UTC)
 	hour := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)

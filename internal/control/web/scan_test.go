@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -23,6 +23,7 @@ import (
 var updateScan = flag.Bool("update-scan", false, "rewrite Overview scan guide goldens")
 
 func TestOverviewScanGuideGoldens(t *testing.T) {
+	t.Parallel()
 	for _, state := range guidetest.ScanCases {
 		t.Run(state, func(t *testing.T) {
 			f := guidetest.Make(t, guidetest.Fresh)
@@ -70,6 +71,7 @@ func TestOverviewScanGuideGoldens(t *testing.T) {
 	}
 }
 func TestOverviewScanReplacementInvalidatesGuide(t *testing.T) {
+	t.Parallel()
 	f := guidetest.Make(t, guidetest.Fresh)
 	if e := guide.StoreCheck(f.Home, f.Probe); e != nil {
 		t.Fatal(e)
@@ -93,6 +95,7 @@ func TestOverviewScanReplacementInvalidatesGuide(t *testing.T) {
 }
 
 func TestOverviewStoredCheckReplacementInvalidatesGuide(t *testing.T) {
+	t.Parallel()
 	f := guidetest.Make(t, guidetest.Fresh)
 	s := guideServer(t, f)
 	cookie := login(t, s)

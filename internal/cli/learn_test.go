@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/check/learn"
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/testutil/ledgertest"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
@@ -268,6 +269,22 @@ func TestLearnWarnsWhenTheFileLiesInsideItself(t *testing.T) {
 	}
 }
 
+// TestLearnWarnsInsideTheProjectTempFolder: the proposal's own temp folder is written relative to the run's working
+// folder, and a file written into it is warned about as a file inside any other fs.write entry is.
+func TestLearnWarnsInsideTheProjectTempFolder(t *testing.T) {
+	p := &learn.Proposal{Cwd: "/w/proj", Write: []learn.Item{{Value: "./.tego/tmp/"}}}
+	var buf bytes.Buffer
+	warnWritable(&buf, "/w/proj/.tego/tmp/c.yaml", p)
+	if !strings.Contains(buf.String(), "lies inside its own fs.write entry") {
+		t.Errorf("a file in the project temp folder: %q, want the warning", buf.String())
+	}
+	buf.Reset()
+	warnWritable(&buf, "/w/proj/c.yaml", p)
+	if buf.Len() != 0 {
+		t.Errorf("a file beside the temp folder was warned about: %q", buf.String())
+	}
+}
+
 // learnWriteRun writes an ended run with working directory cwd into root, its events added by add.
 func learnWriteRun(t *testing.T, root, cwd string, add func(*ledger.Writer)) string {
 	t.Helper()
@@ -387,12 +404,15 @@ func TestLearnProposalsLoadAndCompile(t *testing.T) {
 			// A learned Claude Code contract's exec allow list does not name the hook, and its run grants the hook's
 			// exact argv (ADR 0064), so it compiles with no warning, as every other learned contract does. The one
 			// exception is a fact about the host, not the contract: on Ubuntu 25.10 and later the coreutils a run
-			// started (cut, tr) are one multi-call file, and compile notes it [exec-multicall].
+			// started (cut, tr) are one multi-call file, and compile notes it [exec-multicall]. A proposal carries no
+			// limits: block, so compile also says [limits-unbounded], an informational finding about what the proposal
+			// leaves out.
 			code, stdout, errs := run(t, "compile", out, "--offline")
 			warned := slices.ContainsFunc(strings.Split(errs, "\n"), func(l string) bool {
-				return strings.HasPrefix(l, "warning:") && !strings.HasSuffix(l, "[exec-multicall]")
+				return strings.HasPrefix(l, "warning:") && !strings.HasSuffix(l, "[exec-multicall]") && !strings.HasSuffix(l, "[limits-unbounded]")
 			})
-			if code != identity.ExitOK || warned {
+			unbounded := strings.Contains(errs, "[limits-unbounded]") // a proposal carries no limits block
+			if code != identity.ExitOK || warned || !unbounded {
 				t.Errorf("compile: exit %d, stderr %q\n%s", code, errs, stdout)
 			}
 		})

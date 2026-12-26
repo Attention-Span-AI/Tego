@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -18,6 +18,7 @@ import (
 )
 
 func TestBaselineRecordedReplay(t *testing.T) {
+	t.Parallel()
 	for _, observe := range []bool{false, true} {
 		t.Run(map[bool]string{false: "applied", true: "not-applied"}[observe], func(t *testing.T) {
 			f := newFixture(t)
@@ -130,6 +131,7 @@ func TestBaselineRecordAbsentWithoutBaseline(t *testing.T) {
 }
 
 func TestEveryRecordedBaselineFactRejectsAnEdit(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	c := f.load("version: 0\nname: facts\ncommand: [python]\n")
 	m := baselineMachine(t, f, "  exec: {deny: ['git push']}\n  env: {deny: [TOKEN]}\n")
@@ -236,6 +238,7 @@ func TestEveryRecordedBaselineFactRejectsAnEdit(t *testing.T) {
 }
 
 func TestBaselineReplayRejectsResealedContradictions(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	c := f.load("version: 0\nname: contradictions\ncommand: [python]\n")
 	m := baselineMachine(t, f, "  exec: {deny: ['git push']}\n")
@@ -356,12 +359,21 @@ func TestBaselineFrozenRecordInsertionReplay(t *testing.T) {
 			if err := e.DecodePayload(&p); err != nil {
 				t.Fatal(err)
 			}
-			c, ds, err := LoadBytes("/srv/agent.yaml", p.Baseline.SourceContract, nil)
+			// The frozen records were written before ADR 0179, with no net: key: a run's recorded bytes load as recorded.
+			c, ds, err := LoadRecordedBytes("/srv/agent.yaml", p.Baseline.SourceContract, nil)
 			if err != nil {
 				t.Fatalf("%v %v", err, ds)
 			}
 			if _, err := ReplayRecordedBaseline(c, p); err != nil {
 				t.Fatalf("frozen %s insertion/coverage changed: %v", name, err)
+			}
+			// Loaded as an authored file, the same bytes get the default section, which the record does not hold.
+			c, ds, err = LoadBytes("/srv/agent.yaml", p.Baseline.SourceContract, nil)
+			if err != nil {
+				t.Fatalf("%v %v", err, ds)
+			}
+			if _, err := ReplayRecordedBaseline(c, p); err == nil {
+				t.Fatalf("frozen %s: an authored load of a pre-0179 record reproduced its bytes", name)
 			}
 		})
 	}

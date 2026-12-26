@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -116,6 +116,8 @@ type heldPlan struct {
 	pending *deputy.Pending
 	// repinned is set once D4's one re-pin was made (mayRepin).
 	repinned bool
+	// noTTY is an open of /dev/tty by a task with no controlling terminal: the kernel's answer is ENXIO (heldTTY).
+	noTTY bool
 }
 
 // heldOpen is D3 for an open whose gate kind escalates under gate.completion: held, or for a read-capable open of a
@@ -238,15 +240,18 @@ func (l *Loop) heldOpen(n *notif, r *reader, q pathQuery, flags int, d fsDecided
 			}
 		}
 		h.d.gate = g
-		if g != nil {
-			switch g.Verdict {
-			case gate.Refused:
-				l.heldRefuse(h, g.Rule, record.ReasonFSGate, g)
-				return true
-			case gate.Ask:
-				l.heldAsk(h, g)
-				return true
-			}
+		if g != nil && g.Verdict == gate.Refused {
+			l.heldRefuse(h, g.Rule, record.ReasonFSGate, g)
+			return true
+		}
+		if h.noTTY {
+			// No line: the rules allow the open, and it finds no terminal, as it would with no rules at all.
+			l.respond(n, respMiss(unix.ENXIO))
+			return true
+		}
+		if g != nil && g.Verdict == gate.Ask {
+			l.heldAsk(h, g)
+			return true
 		}
 		// D3 steps 5 and 6: the deputy opens in the run; the descriptor must be the pinned inode.
 		if !l.openHeld(h) {
@@ -269,7 +274,7 @@ func (h *heldPlan) repin(l *Loop, base fsDecided, flags int) {
 		l.closeDup(h.opened) // a read-only open made with the pin: no effect but atime, never delivered
 	}
 	h.pin, h.leaf, h.st, h.resolved, h.d, h.flags, h.repinned = -1, "", unix.Stat_t{}, "", base, flags, true
-	h.opened, h.openErr = -1, nil
+	h.opened, h.openErr, h.noTTY = -1, nil, false
 }
 
 // tmpfileBit is __O_TMPFILE, O_TMPFILE without the O_DIRECTORY it carries.
@@ -369,12 +374,15 @@ func (l *Loop) pinHeld(h *heldPlan) (ok, repin bool) {
 	var opened int
 	var openErr, err error
 	if h.pending != nil {
+		l.at(n, stageDeputy)
 		p, opened, openErr, err = h.pending.Finish(l.heldWait(n))
 		h.pending = nil
 	} else {
+		l.at(n, stageDeputy)
 		p, err = l.deputy.Pin(pq, l.heldWait(n))
 		opened = -1
 	}
+	l.at(n, stageDeciding)
 	pin, leaf := p.FD, p.Leaf
 	if opened >= 0 {
 		h.opened = opened
@@ -403,6 +411,12 @@ func (l *Loop) pinHeld(h *heldPlan) (ok, repin bool) {
 	if err != nil {
 		var errno unix.Errno
 		if !errors.Is(err, deputy.ErrUnavailable) && errors.As(err, &errno) && errno != 0 {
+			switch errno {
+			case unix.ENOENT:
+				l.missingHeld(h)
+			case unix.EACCES: // the walk itself needs the right to search fdinfo
+				h.d = l.tracedRefusal(h.d, l.landed(n, fsEnd{p: h.q.joined, q: h.q}))
+			}
 			l.heldAnswer(h, errno)
 			return false, false
 		}
@@ -525,6 +539,26 @@ func stickyCreate(dir, file *unix.Stat_t, fsuid uint32, level int) error {
 	return nil
 }
 
+// stickyFolder reads what stickyCreate needs about the folder of the file at resolved: its fstat and the sysctl's level
+// for a file of type t. sticky is false for a folder that is not sticky, or that this view cannot read: there is nothing
+// to check, and the kernel's open decides.
+func stickyFolder(resolved string, t uint32) (dir unix.Stat_t, level int, sticky bool) {
+	if unix.Stat(filepath.Dir(resolved), &dir) != nil || dir.Mode&unix.S_ISVTX == 0 {
+		return dir, 0, false
+	}
+	sysctl := "/proc/sys/fs/protected_regular"
+	if t == unix.S_IFIFO {
+		sysctl = "/proc/sys/fs/protected_fifos"
+	}
+	level = 1 // every distribution's default where the value cannot be read
+	if b, err := os.ReadFile(sysctl); err == nil {
+		if v, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+			level = v
+		}
+	}
+	return dir, level, true
+}
+
 // heldStickyCreate is stickyCreate for a held O_CREAT open (no O_EXCL) of an existing regular file or FIFO: the
 // deputy reopens the pin through /proc/self/fd, whose directory is no sticky one, so the kernel's check of the file's
 // own directory is made here, on the directory the pinned path names, as the task's own open makes it. It reads the
@@ -534,19 +568,9 @@ func (l *Loop) heldStickyCreate(h *heldPlan) bool {
 	if h.flags&unix.O_CREAT == 0 || h.flags&unix.O_EXCL != 0 || h.leaf != "" || h.resolved == "" || (t != unix.S_IFREG && t != unix.S_IFIFO) {
 		return true
 	}
-	var dir unix.Stat_t
-	if unix.Stat(filepath.Dir(h.resolved), &dir) != nil || dir.Mode&unix.S_ISVTX == 0 {
-		return true // no sticky directory to check (or none this view can read: the kernel's open decides as before)
-	}
-	sysctl := "/proc/sys/fs/protected_regular"
-	if t == unix.S_IFIFO {
-		sysctl = "/proc/sys/fs/protected_fifos"
-	}
-	level := 1 // every distribution's default where the value cannot be read
-	if b, err := os.ReadFile(sysctl); err == nil {
-		if v, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
-			level = v
-		}
+	dir, level, sticky := stickyFolder(h.resolved, t)
+	if !sticky {
+		return true
 	}
 	procReads.Add(1)
 	creds, err := sys.ReadTaskCreds(h.n.pid)
@@ -595,6 +619,8 @@ func (l *Loop) heldClass(h *heldPlan) bool {
 // heldTTY is the tty class (D4): the open always takes O_NOCTTY, so the deputy never acquires a controlling
 // terminal; it is refused where the task's own open would have acquired one (a session leader with none, whose call
 // lacks O_NOCTTY), and /dev/tty, whose open names the opener's controlling terminal, unless the task's is the run's.
+// /dev/tty never gives a task a terminal: opened with none, it answers ENXIO, a session leader included. That is
+// noTTY, which waits for the floors and the gate, as the kernel asks its own permission checks before the driver.
 // A /proc/<tid>/stat read (readStat's: up to three while the line is a released task's), for this class only.
 func (l *Loop) heldTTY(h *heldPlan, major, minor uint32) bool {
 	session, tty, err := sessionTTY(h.n.pid)
@@ -602,11 +628,16 @@ func (l *Loop) heldTTY(h *heldPlan, major, minor uint32) bool {
 		l.heldUnavailable(h, err)
 		return false
 	}
+	devTTY := major == ttyAuxMajor && minor == 0
+	if devTTY && tty == 0 {
+		h.noTTY = true
+		return l.valid(h.n) // a live notification says the line read was the trapped task's
+	}
 	if h.flags&unix.O_NOCTTY == 0 && session == l.tgidOfNotif(h.n) && tty == 0 {
 		l.heldRefuse(h, ruleHeldUnsupported, record.ReasonFSGate, h.d.gate)
 		return false
 	}
-	if major == ttyAuxMajor && minor == 0 {
+	if devTTY {
 		_, own, err := sessionTTY(unix.Getpid())
 		if err != nil || own != tty {
 			l.heldRefuse(h, ruleHeldUnsupported, record.ReasonFSGate, h.d.gate)
@@ -808,8 +839,12 @@ func (l *Loop) openHeld(h *heldPlan) (repin bool) {
 	// thread's next notification is ordered after this one's line (R23a): sent is set before the ioctl, where admit
 	// can see it. A delivery that fails is answered by respond below, which sets it as well.
 	atomic.StoreUint32(&n.sent, 1)
+	l.at(n, stageSend)
 	got, err := k.DeliverHeld(n.id, fd, h.flags)
 	l.closeDup(fd)
+	if err == nil || replyLost(err) {
+		l.settle(n) // ADDFD|SEND is one ioctl: the task is released, or the kernel holds the notification as answered
+	}
 	if err != nil {
 		// A read-only open performed and not delivered changed nothing: no orphan, no line (E35 is about a side
 		// effect). Any other open's effect happened, and its line says it was not delivered.
@@ -885,6 +920,8 @@ func (l *Loop) deputyOpen(h *heldPlan) (int, error) {
 		}
 		umask = m
 	}
+	l.at(n, stageDeputy)
+	defer l.at(n, stageDeciding)
 	return l.deputy.Open(h.pin, h.leaf, h.flags, mode, umask, l.heldWait(n))
 }
 
@@ -955,6 +992,7 @@ func (l *Loop) heldWait(n *notif) func() bool {
 		}
 		if !live {
 			n.gone = true
+			l.settle(n)
 		}
 		return live
 	}
@@ -999,6 +1037,9 @@ func (l *Loop) heldKernelErrno(h *heldPlan, errno unix.Errno) {
 				// The deputy opens in the run's own domain: a name made after launch beside a deny_read ancestor is
 				// refused it by the same ruleset as the task's own open (snapshotRead).
 				model = agent.EvalResult{Verdict: agent.VerdictRefused, Rule: ruleDenyReadSnapshot, Reason: record.ReasonReadDenied}
+			}
+			if model.Verdict != agent.VerdictRefused && errno == unix.EACCES && l.tracedOutside(h.resolved) {
+				model = agent.EvalResult{Verdict: agent.VerdictRefused, Rule: ruleProcessScope, Reason: record.ReasonLandlockTopology}
 			}
 			if model.Verdict != agent.VerdictRefused {
 				return record.VerdictAllow, ""

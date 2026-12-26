@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # fd-churn.sh — a package's tests raced and repeated beside a descriptor and filesystem churn in another
 # process: the gate each ADR 0023 package migration runs (C4 and "Each package migration

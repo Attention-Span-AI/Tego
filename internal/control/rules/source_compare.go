@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -71,7 +71,7 @@ func (s *Service) CompareSource(ctx context.Context, run string) SourceCompariso
 	cc := CheckContext{Contract: st.Contract, Cwd: cwd, Tier: st.Tier, RunCommandGrant: st.Grant, runDir: runDir}
 	ctx = draftcompile.WithBudget(ctx)
 	// The comparison goes through the one site that compares compiled tables (compareSnapshots): no process start of its own.
-	plan := &ChangePlan{}
+	plan := &ChangePlan{beforeRecorded: true}
 	if _, err = s.compareSnapshots(ctx, cc, before, cur.Text, plan); err != nil {
 		// An error here may quote contract text: say only what happened.
 		if words, ok := rule.NotFinishedWords(err); ok {

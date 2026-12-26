@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package tego_test
 
@@ -117,5 +117,48 @@ func TestUnsignedReceiptNeedsNoOIDCPermission(t *testing.T) {
 				t.Errorf("%s requests %s: %s", name, permission, value)
 			}
 		}
+	}
+}
+
+// TestScheduledWorkflowsStartInOneRepositoryOnly: a workflow that starts by the clock takes hours of machine time. Its
+// first jobs name the one repository in which they start by themselves, so a fork or a private copy of the tree starts
+// none of them. A person starts them by hand anywhere.
+func TestScheduledWorkflowsStartInOneRepositoryOnly(t *testing.T) {
+	const want = "github.event_name == 'workflow_dispatch' || github.repository == 'Attention-Span-AI/Tego'"
+	files, err := filepath.Glob(".github/workflows/*.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scheduled []string
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var w struct {
+			On   map[string]any
+			Jobs map[string]struct {
+				If    string
+				Needs any
+			}
+		}
+		if err := yaml.Unmarshal(b, &w); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		if _, clock := w.On["schedule"]; !clock {
+			continue
+		}
+		scheduled = append(scheduled, filepath.Base(f))
+		if _, hand := w.On["workflow_dispatch"]; !hand {
+			t.Errorf("%s: no person can start it by hand", f)
+		}
+		for name, j := range w.Jobs {
+			if j.Needs == nil && j.If != want {
+				t.Errorf("%s: job %s starts in every copy of the repository: if: %q, want %q", f, name, j.If, want)
+			}
+		}
+	}
+	if len(scheduled) < 3 { // four here; the public tree runs vm-matrix.yml by hand only
+		t.Errorf("found %v only: does this test still read how a workflow starts?", scheduled)
 	}
 }

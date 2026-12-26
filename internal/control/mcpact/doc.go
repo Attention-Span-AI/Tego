@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package mcpact is the dashboard's MCP tools service (ADR 0126 §6): what the MCP tools page shows of a run's MCP
 // servers, and the live per-tool switches it changes. State reads the run's contract copy (its mcp[] entries and

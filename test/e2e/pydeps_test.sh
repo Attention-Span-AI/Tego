@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Tests the supply-chain pins of pydeps.sh (no network): pip's bootstrapper is refused unless it matches its
 # pinned sha256, is fetched from a commit-pinned URL and never from the moving bootstrap.pypa.io copy, and the

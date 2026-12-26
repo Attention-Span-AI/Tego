@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -21,6 +21,8 @@ import (
 	"github.com/attention-span-ai/tego/internal/control/ledgerview"
 	"github.com/attention-span-ai/tego/internal/control/linewords"
 	"github.com/attention-span-ai/tego/internal/control/rulesview"
+	"github.com/attention-span-ai/tego/pkg/spec/agent"
+	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 // The line page's facts column (templates/evfacts.tmpl), built on ledgerview.Explain: the line in one sentence, the
@@ -96,6 +98,8 @@ type askCard struct {
 	// Rule is the rule key that asked, written as runText writes it; RuleFull the key as the ledger has it, for the
 	// title, "" when Rule is the same.
 	Rule, RuleFull string
+	// RuleHere says the rule that asked is the line's own, whose full key the Rule row holds: "asked by" then links to it.
+	RuleHere bool
 }
 
 // buildFacts explains line seq of rr for the page. It never fails the page: a line Explain cannot read leaves the
@@ -104,7 +108,11 @@ func (s *Server) buildFacts(ctx context.Context, rr *ledgerview.Run, at *ledgerv
 	f := &factsView{}
 	home := ledgerview.RunHome(rr)
 	f.RuleKey, f.RuleKeyFull = shownKey(at.Rule, home, rr.Cwd)
-	f.Target, f.TargetFull = shownKey(mask(at.Target), home, rr.Cwd)
+	target := at.Target
+	if asked := at.AskTarget(); at.Kind == "ask" && asked != "" {
+		target = strings.Replace(target, asked, record.AskTargetWords(at.Rule, asked), 1) // it stands behind the operation
+	}
+	f.Target, f.TargetFull = shownKey(mask(target), home, rr.Cwd)
 	lv, err := ledgerview.Explain(s.cfg.Ledger, rr, at.Seq)
 	if err != nil {
 		f.Err = "Line unreadable · showing its row only"
@@ -185,6 +193,7 @@ func (s *Server) buildFacts(ctx context.Context, rr *ledgerview.Run, at *ledgerv
 
 	if lv.Ask != nil {
 		f.Ask = askCardOf(rr, lv.Ask)
+		f.Ask.RuleHere = lv.Ask.Rule == at.Rule
 	}
 	c := ledgerview.VerifyRun(ctx, s.cfg.Ledger, rr.ID, s.cfg.Anchor, rr)
 	f.Chain, f.ChainState = ledgerview.ChainWords(c), c.State
@@ -234,7 +243,7 @@ func lineChainWords(c ledgerview.Chain, seq uint64) (words, at string) {
 	switch {
 	case seq < c.Line:
 		return "Verified up to here · broken later at #" + strconv.FormatUint(c.Line, 10), "before"
-	case seq == c.Line && strings.Contains(c.Reason, "id does not match"):
+	case seq == c.Line && c.Code == "id-mismatch":
 		return "Changed after it was written", "here"
 	case seq == c.Line:
 		return "The chain breaks at this line: " + c.Reason + ".", "here"
@@ -322,7 +331,10 @@ func msWords(d time.Duration) string {
 // askCardOf is a's card: the times of its ask and answer lines read from the run, and its outcome in words.
 func askCardOf(rr *ledgerview.Run, a *ledgerview.AskFacts) *askCard {
 	c := &askCard{AskFacts: a, Pending: !a.Answered && rr.Live}
-	c.Rule, c.RuleFull = shownKey(a.Rule, ledgerview.RunHome(rr), rr.Cwd)
+	c.Rule = runText(ledgerview.RuleShort(a.Rule), ledgerview.RunHome(rr), rr.Cwd)
+	if c.Rule != a.Rule {
+		c.RuleFull = a.Rule
+	}
 	evs := rr.AllEvents()
 	at := func(seq uint64) string {
 		i := sort.Search(len(evs), func(k int) bool { return evs[k].Seq >= seq })
@@ -343,7 +355,7 @@ func askCardOf(rr *ledgerview.Run, a *ledgerview.AskFacts) *askCard {
 	case a.Alternate != "":
 		c.Outcome = "Answered with another file"
 	case a.Approved != nil && *a.Approved && strings.HasSuffix(a.By, " always"):
-		c.Outcome = "Allowed for the rest of the run"
+		c.Outcome = "Allowed always, " + linewords.AlwaysScope
 	case a.Approved != nil && *a.Approved && a.Managed:
 		c.Outcome = "Approval recorded; operation completion is separate"
 	case a.Approved != nil && *a.Approved:
@@ -371,13 +383,46 @@ func actErrWords(msg string) string {
 }
 
 // askActWords is the Act panel's line on an ask line: a question is not an action, so a rule is made from the line
-// its answer let through or refused, named when the record has it.
+// its answer let through or refused, named when the record has it. It says only what the record shows: the line the
+// answer decided (a model request's own line, a refusal after an approval, an MCP call's line), or why there is none.
 func askActWords(f *factsView) string {
 	out := "A question, not an action · no rule from it"
-	if f != nil && f.Ask != nil && len(f.Ask.ConsequenceSeqs) > 0 {
-		return out + " Make the rule from line #" + strconv.FormatUint(f.Ask.ConsequenceSeqs[0], 10) + ", the action its answer decided."
+	if f == nil || f.Ask == nil {
+		return out + " Once it is answered, make the rule from the action its answer decided."
 	}
-	return out + " Once it is answered, make the rule from the action its answer decided."
+	a := f.Ask
+	switch {
+	case a.NoOutcomeLine:
+		switch a.NoOutcomeWhy {
+		case ledgerview.NoOutcomeRecordOff:
+			return out + " Answered. This run was recorded with record: off, which writes no line for what an approval let through, so there is no line to make a rule from."
+		case ledgerview.NoOutcomeRunEnded:
+			return out + " Answered by the run ending, not by a person, so the record has no line for what it decided."
+		case ledgerview.NoOutcomeNotRun:
+			return out + " Approved. The operation ended before it ran (its task left), so the record has no line for what the approval let through and there is no line to make a rule from."
+		}
+		return out + " Answered. This record has no line for what the answer decided, so there is no line to make a rule from."
+	case len(a.ConsequenceSeqs) == 0:
+		return out + " Once it is answered, make the rule from the action its answer decided."
+	case a.ConsequenceGuessed:
+		return out + " Make the rule from line #" + strconv.FormatUint(a.ConsequenceSeqs[0], 10) + ", the action its answer most likely decided (this older record does not say which it was)."
+	}
+	line := " line #" + strconv.FormatUint(a.ConsequenceSeqs[0], 10)
+	approved := a.Approved != nil && *a.Approved
+	if a.Hold == string(agent.AskHoldRequest) {
+		const noRule = "a rule for a model request is not made from the dashboard yet"
+		switch {
+		case a.Op != "http_request": // the MCP relay holds at "request" too
+			return out + " The tool call's line is" + line + "."
+		case a.ConsequenceVerdict == string(record.VerdictRefused) && approved:
+			return out + " Approved, then refused by " + a.ConsequenceRule + ":" + line + " (the request was stopped after the answer); " + noRule + "."
+		case a.ConsequenceVerdict == string(record.VerdictRefused):
+			return out + " Refused:" + line + "; " + noRule + "."
+		case a.ConsequenceKind == string(record.KindSSLRequest) && approved:
+			return out + " The request went on as" + line + ", but " + noRule + ", so there is nothing to make from it."
+		}
+	}
+	return out + " Make the rule from" + line + ", the action its answer decided."
 }
 
 // serveBlob answers GET /runs/<run>/lines/<seq>?blob=<sha>: the blob this line names, as a download. Only a sha one

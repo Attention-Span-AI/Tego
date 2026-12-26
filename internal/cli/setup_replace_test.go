@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/attention-span-ai/tego/internal/rulefile"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 	"golang.org/x/sys/unix"
@@ -20,16 +21,23 @@ func TestReplaceAgentPreservesOldOnWriteFailure(t *testing.T) {
 		dir := os.Getenv("TEGO_TEST_REPLACE_DIR")
 		m := config.Builtin()
 		m.Registry.Value = dir
+		m.LedgerRoot.Value = filepath.Join(dir, "runs")
 		var limit unix.Rlimit
 		if err := unix.Getrlimit(unix.RLIMIT_FSIZE, &limit); err != nil {
 			t.Fatal(err)
 		}
+		newText, _ := ownRules("helper", filepath.Join(dir, "new.yaml"), io.Discard)
+		over, err := openReplaced(m, filepath.Join(dir, "agents", "helper.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		over.compare(t.Context(), m, newText, dir)
 		small := limit
 		small.Cur = 64
 		if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &small); err != nil {
 			t.Fatal(err)
 		}
-		_, code := saveOwnRules(m, "helper", filepath.Join(dir, "project"), filepath.Join(dir, "new.yaml"), true, io.Discard)
+		_, code := saveOwnRules(t.Context(), m, "helper", filepath.Join(dir, "project"), newText, over, rulefile.Change{}, io.Discard)
 		if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &limit); err != nil {
 			t.Fatal(err)
 		}

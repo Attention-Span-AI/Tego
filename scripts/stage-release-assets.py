@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Stage checksummed release assets by their published names, without executing them.
 
     stage-release-assets.py CHECKSUMS DESTINATION

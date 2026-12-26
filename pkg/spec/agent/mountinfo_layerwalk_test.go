@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -10,6 +10,7 @@ import (
 )
 
 func TestCompileRefusesAmbiguousLayerSpellings(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"parent component", "upperdir", "workdir"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newFixture(t)

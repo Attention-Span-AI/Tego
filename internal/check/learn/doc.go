@@ -1,12 +1,13 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package learn is C9 learn mode (docs/FEATURES.md, with E65): it reads what a finished run did, from its ledger, and
 // proposes a boundary contract that allows that and no more, for a person to review. It is deterministic over the
 // record, calls no model, and never removes fs.deny_read: the built-in list is left to apply.
 //
-// A Learner takes the run's events one at a time (Add) and answers with a Proposal (Proposal), whose Contract is the
-// text of the proposed file. Nothing here does I/O: internal/cli reads the ledger and writes the file, so the whole
-// of the choosing is a function of the events and Options.
+// A Learner takes the run's events one at a time (Add) and answers with a Proposal (Proposal), whose Text is the
+// proposed file, loaded again and compared with the proposal before it is handed out (readback.go). Nothing here
+// does I/O: internal/cli reads the ledger and writes the file, so the whole of the choosing is a function of the events
+// and Options.
 //
 // What is proposed, and what never is:
 //
@@ -36,11 +37,13 @@
 // rule goes by names and closeness and has limits, which leak.go and the proposal state. The optional learn key
 // preserves the exact withheld TCP/UDP endpoints through compile, as editable history, never a permission. The dashboard, which holds a
 // verdict of its own, turns it off with Options.LeaveLeaksToCaller. The proposal also says what it leaves open: env (it
-// writes no env section) and reads.
+// writes no env.pass, only env.keep with the sign-in variables of an agent the agent table knows, and the temporary
+// folder's env.set) and reads.
 //
 // The record is the agent's own behaviour, so every string taken from it is checked before it is written into the
-// proposal: one that is not a plain path or endpoint is reported, never copied into a list.
+// proposal: one that is not a plain path or endpoint is reported, never copied into a list, and a comment that names one
+// is one line whatever the name holds (render.go, comment).
 //
-// Imports: internal/check/mirror, internal/check/secretpath, internal/check/syslookup, pkg/spec
+// Imports: internal/agentknow, internal/check/mirror, internal/check/secretpath, internal/check/syslookup, pkg/spec
 // Must not import: internal/runtime
 package learn

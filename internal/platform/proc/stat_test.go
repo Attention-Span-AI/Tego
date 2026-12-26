@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package proc
 
@@ -96,6 +96,23 @@ func TestParseStat(t *testing.T) {
 				t.Errorf("got %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestStatFlags: what the flags of a line say of its task. The kernel thread's are kthreadd's, read on 6.17.
+func TestStatFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name, flags       string
+		exiting, ofKernel bool
+	}{
+		{"a program", " 4194304 ", false, false},
+		{"a program that ends", " 4194308 ", true, false},
+		{"a kernel thread", " 2129984 ", false, true},
+	} {
+		st, err := ParseStat([]byte(strings.Replace(statLine(9, "a", 1, 1, 5), " 4194304 ", tc.flags, 1)))
+		if err != nil || st.Exiting() != tc.exiting || st.KernelThread() != tc.ofKernel {
+			t.Errorf("%s: exiting %v, kernel thread %v (%v); want %v, %v", tc.name, st.Exiting(), st.KernelThread(), err, tc.exiting, tc.ofKernel)
+		}
 	}
 }
 

@@ -85,6 +85,7 @@ Each entry is one of two sources:
 - `new`: access the contract does not have.
 - `deny`: exactly one of the contract's own refusals, which the fence takes out. It must be an `fs.deny_read` entry,
   or an `exec.deny` entry that names a whole program.
+  (An `exec.deny` entry whose tool has other names, such as `python3.12`, is refused as a take-out on every system, with or without a Nix store: a fence entry holds one name and one file, the deny a whole tool.)
 
 Compile refuses an entry when:
 

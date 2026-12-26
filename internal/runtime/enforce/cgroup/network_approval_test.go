@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -52,6 +52,63 @@ func TestConnectApprovalKeyIsExactAndTransportScoped(t *testing.T) {
 				t.Fatalf("identity aliased baseline: %+v %v", got, err)
 			}
 		})
+	}
+}
+
+// TestProbeGrantIsKeyedAsTheAddressIsSpelled: a lookup probe's credit is keyed by the family of its sockaddr, whatever
+// the socket's domain, because that chooses connect4 or connect6, and it alone may name port 0. No other grant does.
+func TestProbeGrantIsKeyedAsTheAddressIsSpelled(t *testing.T) {
+	udp4, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(udp4)
+	for _, tc := range []struct {
+		name   string
+		cookie uint64
+		dst    string
+		family uint8 // 0: no grant
+	}{
+		{"glibc's port 0", 7, "192.0.2.4:0", unix.AF_INET},
+		{"the mapped spelling", 7, "[::ffff:192.0.2.4]:65535", unix.AF_INET6},
+		{"IPv6", 7, "[2001:db8::4]:0", unix.AF_INET6},
+		{"no socket identity", 0, "192.0.2.4:9", 0},
+		{"the unspecified address", 7, "0.0.0.0:9", 0},
+		{"the unspecified address, mapped", 7, "[::ffff:0.0.0.0]:9", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, k := creditHandle()
+			dst := netip.MustParseAddrPort(tc.dst)
+			revoke, err := h.GrantProbe(nil, tc.cookie, dst)
+			if tc.family == 0 {
+				if err == nil || k.connects.writes != 0 {
+					t.Fatalf("a grant was made: %v, %d rows", err, k.connects.writes)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for key := range k.connects.rows {
+				if got := key.(bpf.ConnectApprovalKey); got.Family != tc.family || got.Port != dst.Port() || got.Proto != bpf.ProtoUDP || got.Cookie != tc.cookie {
+					t.Errorf("the credit's key is %+v, want family %d, port %d and cookie %d", got, tc.family, dst.Port(), tc.cookie)
+				}
+			}
+			if untaken, err := revoke(); err != nil || !untaken || len(k.connects.rows) != 0 {
+				t.Errorf("revoke: untaken=%v %v, %d rows left", untaken, err, len(k.connects.rows))
+			}
+		})
+	}
+	h, k := creditHandle()
+	zero := netip.MustParseAddrPort("192.0.2.4:0")
+	if _, err := h.GrantConnect(nil, udp4, zero, agent.ProtoUDP); err == nil {
+		t.Error("a person's approval of a connect was granted for port 0")
+	}
+	if _, err := h.GrantDatagram(nil, 7, unix.AF_INET, zero); err == nil {
+		t.Error("a person's approval of a datagram was granted for port 0")
+	}
+	if k.connects.writes != 0 {
+		t.Errorf("%d credits written for port 0", k.connects.writes)
 	}
 }
 

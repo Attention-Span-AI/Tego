@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package liveblock
 
@@ -10,24 +10,22 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 // The budget of one RealPath. A governed agent can plant the folders and links an operator's path runs through, so the
-// walk's work is bounded in calls and in time: the writer puts the block in force with its value alone before it
-// calls RealPath, and a walk that runs out of budget leaves it so (ErrRealBudget). Measured on the probe that found it
-// (a 1000-deep folder and dangling links of ~780 "../a/" hops each), the unbounded walk took 1 min 24 s for 60 links.
+// walk's work is bounded in calls: the writer puts the block in force with its value alone before it calls RealPath,
+// and a walk that runs out of calls leaves it so (ErrRealBudget). The bound is the number of calls and nothing else,
+// so what a block covers is the same on a busy or network-backed machine as on an idle one. Without it the probe that
+// found the need (a 1000-deep folder and dangling links of ~780 "../a/" hops each) took 1 min 24 s for 60 links.
 const (
 	// maxRealCalls bounds the lstat and readlink calls of one walk.
 	maxRealCalls = 512
-	// realWait bounds one walk's time.
-	realWait = 250 * time.Millisecond
 	// maxRealLinks is how many links one walk follows, the kernel's MAXSYMLINKS: a path that needs more fails with
 	// ELOOP for the agent too, so it leads nowhere and has no real path.
 	maxRealLinks = 40
 )
 
-// ErrRealBudget is a path RealPath could not resolve within its budget (maxRealCalls calls, realWait): the block then
+// ErrRealBudget is a path RealPath could not resolve within its budget (maxRealCalls calls): the block then
 // refuses its value alone, and the writer says the real path is not covered.
 var ErrRealBudget = errors.New("liveblock: the path's links took more work than a block waits for")
 
@@ -37,22 +35,28 @@ var ErrRealBudget = errors.New("liveblock: the path's links took more work than 
 // not exist (a dangling link's target included) the rest appended as written. It is "" when that is the value itself,
 // or when the walk cannot go on (a folder that cannot be searched, a file with elements after it, more than
 // maxRealLinks links): the block then refuses its value alone, as before Entry.Real, never less. A walk that needs more
-// than maxRealCalls lstat and readlink calls, or more than realWait, stops with ErrRealBudget.
+// than maxRealCalls lstat and readlink calls stops with ErrRealBudget.
 //
 // The writer calls it once, after the block is in force, when a block is added (`tego block`, runact.BlockUntil), so a
 // link made or moved later does not change what the block refuses; the supervisor's own walk of each action decides
 // the rest.
 func RealPath(value string) (string, error) {
-	return realPath(value, maxRealCalls, time.Now().Add(realWait))
+	return realPath(value, maxRealCalls)
 }
 
-// realPath is RealPath with its budget: calls lstat and readlink calls, until the deadline.
-func realPath(value string, calls int, deadline time.Time) (string, error) {
+// lstat and readlink are the walk's two calls on the file system, replaced in tests that count them or make them slow.
+var (
+	lstat    = os.Lstat
+	readlink = os.Readlink
+)
+
+// realPath is RealPath with its budget: at most calls lstat and readlink calls.
+func realPath(value string, calls int) (string, error) {
 	if !filepath.IsAbs(value) || filepath.Clean(value) != value {
 		return "", nil
 	}
 	budget := func() error {
-		if calls <= 0 || !time.Now().Before(deadline) {
+		if calls <= 0 {
 			return fmt.Errorf("%w (%s)", ErrRealBudget, value)
 		}
 		calls--
@@ -78,7 +82,7 @@ func realPath(value string, calls int, deadline time.Time) (string, error) {
 		if err := budget(); err != nil {
 			return "", err
 		}
-		st, err := os.Lstat(next)
+		st, err := lstat(next)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			missing, at = true, next // what would be made here is made at this path: the rest is appended
@@ -98,7 +102,7 @@ func realPath(value string, calls int, deadline time.Time) (string, error) {
 		if err := budget(); err != nil {
 			return "", err
 		}
-		target, err := os.Readlink(next)
+		target, err := readlink(next)
 		if err != nil || target == "" {
 			return "", nil
 		}
@@ -130,26 +134,35 @@ type RealOutcome struct {
 	Unknown bool
 }
 
-// AddReal is the second step of adding a path, read or write block of kind on value to the run in dir, after the
-// Update that put held (the block the overlay holds, Kind "" for none) in force with its value alone: it resolves the
-// value's real path with RealPath's budget, outside the lock, and stores it with SetReal in a second Update, which
-// only narrows. An exec or net block, a block no longer held, and a value that is its own real path leave it at the
-// zero RealOutcome; a held block that has a Real keeps it. A real path is stored only for a run whose launcher reads it
-// (TakesReal); for an older one it is reported as Uncovered. A failed second Update is Unknown, with its error.
+// AddReal is the second step of adding a block of kind on value (normalized) to the run in dir, after the Update that
+// put held (the block the overlay holds, Kind "" for none) in force with its value alone: it resolves the value's real
+// path with RealPath's budget, outside the lock, and stores it with SetReal in a second Update, which only narrows. It
+// does so for a path, read or write block and for a folder of programs. Any other block, a block no longer held and a
+// value that is its own real path leave it at the zero RealOutcome; a held block that has a Real keeps it. A real path
+// is stored only for a run whose launcher reads it (TakesReal, and TakesExecReal for a folder of programs); for an
+// older one it is reported as Uncovered. A failed second Update is Unknown, with its error.
 func AddReal(ctx context.Context, dir, run string, kind Kind, value string, held Entry) (RealOutcome, error) {
-	if kind.Access() == 0 || held.Kind == "" {
+	if !takesRealPath(kind, value) || held.Kind == "" {
 		return RealOutcome{}, nil
 	}
 	if held.Real != "" {
 		return RealOutcome{Real: held.Real}, nil
 	}
-	resolved, err := RealPath(value)
+	folder, takes := folderOfPrograms(kind, value), TakesReal
+	walk := value
+	if folder {
+		takes, walk = TakesExecReal, strings.TrimSuffix(value, "/")
+	}
+	resolved, err := RealPath(walk)
+	if folder && resolved != "" && resolved != "/" {
+		resolved += "/"
+	}
 	switch {
 	case err != nil:
 		return RealOutcome{Unknown: true}, nil
 	case resolved == "":
 		return RealOutcome{}, nil
-	case !TakesReal(dir):
+	case !takes(dir):
 		return RealOutcome{Uncovered: resolved}, nil
 	}
 	var out RealOutcome

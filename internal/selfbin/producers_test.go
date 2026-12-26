@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package selfbin
 
@@ -39,26 +39,30 @@ func TestRunLaterProducers(t *testing.T) {
 		ownLock        = "makes nothing: a lock file of Tego's own state whose name ends .timer"
 		sameUserTimer  = "same user: retain_timer.go's transient timer tego-gc in the person's own service manager, started with the running program's path as the dashboard's unit is"
 		uninstallReads = "makes nothing: tego uninstall names units and profile lines to find and remove them (user manager and own home only); a system-wide install is only reported"
+		sameUserAsk    = "makes nothing: systemctl --user asks about, stops or starts a unit that is already there, for the dashboard, tego uninstall and tego doctor"
 	)
 	want := map[string]string{
 		"internal/cli/retain_timer.go:retentionTimerArgv":        sameUserTimer,
 		"internal/cli/retain_timer.go:ensureRetentionTimer":      sameUserTimer,
 		"internal/cli/uninstall.go:declarations":                 uninstallReads,
 		"internal/cli/uninstall_scan.go:declarations":            uninstallReads,
+		"internal/cli/uninstall_scan.go:declaredUnitOption":      uninstallReads,
+		"internal/cli/uninstall_scan.go:appendDeclaredStop":      uninstallReads,
 		"internal/cli/uninstall_scan.go:exampleCopies":           uninstallReads,
 		"internal/cli/uninstall_scan.go:scanBackups":             uninstallReads,
 		"internal/cli/uninstall_scan.go:scanOwnUnitsThatRunTego": uninstallReads,
 		"internal/cli/uninstall_scan.go:stopUnit":                uninstallReads,
 		"internal/cli/uninstall_scan.go:timerTarget":             uninstallReads,
-		"internal/cli/uninstall_scan.go:newRealUninstallEnv":     uninstallReads,
 		"internal/cli/uninstall_scan.go:scanShellLines":          uninstallReads,
 		"internal/cli/uninstall_scan.go:scanSystem":              uninstallReads,
 		"internal/cli/uninstall_scan.go:scanUnits":               uninstallReads,
-		"internal/cli/uninstall_scan.go:userSystemctl":           uninstallReads,
+		"internal/cli/dashboard_unit.go:askUserManager":          sameUserAsk,
+		"internal/cli/refused_services.go:servicesIn":            reads,
 		"internal/cli/setup_guide_dashboard.go:declarations":     sameUserUnit,
 		"internal/cli/setup_old_login_line.go:declarations":      oldLineRemoval,
 		"internal/cli/scan.go:declarations":                      reads,
 		"internal/control/ledgerview/severity.go:declarations":   reads,
+		"pkg/spec/agent/compile_startagain.go:declarations":      reads,
 		"internal/guide/here.go:inUserManager":                   reads,
 		"internal/runscope/rule.go:ManagerCgroup":                reads,
 		"internal/runtime/cgroup/detect.go:canonicalSubtreeIn":   reads,
@@ -68,6 +72,7 @@ func TestRunLaterProducers(t *testing.T) {
 		"internal/runtime/enforce/cgroup/proclocks.go:timerPID":  ownLock,
 		"internal/scan/execstart.go:applyLine":                   reads,
 		"internal/scan/result/decode.go:unitShape":               reads,
+		"internal/platform/nixos/nixos.go:UserManagerDelegates":  reads,
 		"internal/scan/units.go:indexUnits":                      reads,
 		"internal/scan/units.go:mergeUnit":                       reads,
 		"internal/scan/units.go:readChain":                       reads,

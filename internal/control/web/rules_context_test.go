@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -14,6 +14,7 @@ import (
 // relative entry and an automatic tier mean something else in each place and a change is checked as the newest run
 // started. A file whose runs all started in one place says nothing of the kind.
 func TestRulesPageSaysWhichLaunchContextItShows(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	// A third run of rulesSource, from another folder at another tier, the newest of the file.
 	elsewhere := f.proj + "/elsewhere"

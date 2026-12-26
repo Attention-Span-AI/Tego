@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 /* live.css: the run page's Block now panel (r-run-live, livechip.go). Each live block shows its state now as a badge
    (app.css .b-*) with a plain line beside it. Colours come from tokens.css only, so light and dark both hold. */
 .live-list .live-st { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }

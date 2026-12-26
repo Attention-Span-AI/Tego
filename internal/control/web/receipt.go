@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -179,6 +179,19 @@ func (v *receiptView) OutcomeWord() string {
 	return "Ended"
 }
 
+// OutcomeDetail is what the receipt's outcome words add to the badge beside them: nothing while the run is running,
+// where the badge says all there is, and only the reason when no end was recorded.
+func (v *receiptView) OutcomeDetail() string {
+	rc := v.R
+	switch {
+	case !rc.Ended && rc.Time.Note == "":
+		return ""
+	case !rc.Ended:
+		return strings.TrimSuffix(strings.TrimPrefix(rc.Outcome(), "no end recorded ("), ")")
+	}
+	return rc.Outcome()
+}
+
 // ruleBar is one rule's refusals, with its bar's length as a percentage of the largest rule's count. Label, when set,
 // names a built-in refusal the record files under the default deny (tego's refusal of setsockopt(TCP_ULP)).
 type ruleBar struct {
@@ -288,6 +301,17 @@ func (v *receiptView) Files() []fileRow {
 	return out
 }
 
+// DevShellLines are the sentences about the files a Nix dev shell is made from that the run changed, or that its record cannot say
+// whether it changed (ledgerview.DevShellLines over devnames.ShellLines, the function the terminal's closing lines use), from the receipt's own lists. The
+// record does not say whether the run's contract could write them, so a shell folder at or above the run's working folder stands
+// for it. Nothing when the receipt could not be read.
+func (v *receiptView) DevShellLines() []string {
+	if v == nil || v.R == nil {
+		return nil
+	}
+	return ledgerview.DevShellLines(v.R)
+}
+
 // MoreFiles is how many file rows Files left out.
 func (v *receiptView) MoreFiles() int {
 	f := v.R.Files
@@ -298,6 +322,11 @@ func (v *receiptView) MoreFiles() int {
 func (v *receiptView) Refused() []ledgerview.ReceiptRefusal {
 	l := v.R.Refusals.List
 	return l[:min(len(l), receiptRefShown)]
+}
+
+// Tried is " (tried N places)" for a refusal that stands for a whole program search, "" for every other.
+func (v *receiptView) Tried(r ledgerview.ReceiptRefusal) string {
+	return ledgerview.ReceiptTriedWords(r)
 }
 
 // MoreRefused is how many refused actions Refused left out.

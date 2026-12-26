@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 $ErrorActionPreference = 'Stop'
 Import-Module Pester -MinimumVersion 5.7.1 -ErrorAction Stop
 Import-Module PSScriptAnalyzer -MinimumVersion 1.25.0 -ErrorAction Stop

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # A Python agent on the Claude Agent SDK under tego: the contract kill test 7 (a) runs (docs/FEATURES.md
 # I3 and "Kill test 7": "a Claude Agent SDK (Python) agent with `capture: forwarder` and `env.set:
@@ -11,7 +11,8 @@
 # its traffic. The forwarder's listener is named in ANTHROPIC_BASE_URL, which the SDK hands on to Claude
 # Code, and every request is recorded as `ssl_request source=forwarder` (spec/record/v1/README.md, ssl_request).
 # `net.allow` is present and empty, so a direct connect to the model host around the forwarder is refused
-# (spec/policy/SEMANTICS.md §1); a contract with no `net:` at all would restrict nothing.
+# (spec/policy/SEMANTICS.md §1); a contract with no `net:` at all refuses the same (ADR 0179), and the empty
+# section says so in the file.
 #
 # Where the SDK lives: installed into the project with `pip install --target .deps claude-agent-sdk` and
 # run with PYTHONPATH=.deps, which is how the kill test installs it. The bundled Claude Code is then

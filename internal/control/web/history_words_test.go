@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -16,6 +16,7 @@ import (
 // (HistoryEntry.Undoable). `tego rules history` prints the same words and the same Undo rule from the same service, so
 // the page and the terminal list one history.
 func TestHistoryListIsTheServicesWords(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	for _, e := range []rules.Edit{{Op: "add", Key: "fs.write", Entry: "./more/"}, {Op: "add", Key: "exec.allow", Entry: anyProgram}} {
 		c := f.ref(t, f.source)

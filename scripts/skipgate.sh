@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # skipgate.sh — reads `go test -json` streams and fails on a skip nobody decided to allow, or, with
 # --must-pass, on a test that was expected to run and did not pass.
@@ -109,20 +109,28 @@ fi
 # that is not JSON (a panic that tore the stream, or go's own messages on a mixed stream) is passed over.
 jq -Rr 'fromjson? | objects | select(.Test != null and (.Action == "pass" or .Action == "fail" or .Action == "skip"))
 	| "\(.Action) \(.Package) \(.Test)"' "$tmp/events" >"$tmp/results"
+# First, so that a stream of nothing but a build that failed says what does not compile.
+echo "== packages"
+jq -Rrj 'fromjson? | objects | select((.Action == "output" and .Test == null and (.Output | test("^(ok|FAIL|\\?|---)")))
+	or .Action == "build-output") | .Output' "$tmp/events"
+
 if [ ! -s "$tmp/results" ]; then
 	echo "skipgate: no test result in the stream: a gate that read nothing would pass vacuously" >&2
 	exit 2
 fi
 
-# output PACKAGE TEST: what the test printed, indented, without go's own RUN/PAUSE/CONT lines.
+# output PACKAGE TEST: what the test printed, indented, without go's own RUN/PAUSE/CONT lines. The first call puts the output
+# of every test that failed or skipped into a file of its own: a whole pass's stream is 50 MB, and one reading of it per
+# failed test made a red report take minutes.
 output() {
-	jq -Rrj --arg p "$1" --arg t "$2" 'fromjson? | objects | select(.Action == "output" and .Package == $p and .Test == $t)
-		| .Output | select(test("^=== (RUN|PAUSE|CONT|NAME)") | not)' "$tmp/events" | sed 's/^/    /'
+	if [ ! -f "$tmp/told" ]; then
+		awk '$1 != "pass" { sub(/^[^ ]+ /, ""); print }' "$tmp/results" >"$tmp/names"
+		jq -Rnc --rawfile names "$tmp/names" '(reduce ($names | split("\n")[]) as $n ({}; .[$n] = true)) as $told
+			| inputs | fromjson? | objects | select(.Action == "output" and $told["\(.Package) \(.Test)"])' "$tmp/events" >"$tmp/told"
+	fi
+	jq -rj --arg p "$1" --arg t "$2" 'select(.Package == $p and .Test == $t)
+		| .Output | select(test("^=== (RUN|PAUSE|CONT|NAME)") | not)' "$tmp/told" | sed 's/^/    /'
 }
-
-echo "== packages"
-jq -Rrj 'fromjson? | objects | select((.Action == "output" and .Test == null and (.Output | test("^(ok|FAIL|\\?|---)")))
-	or .Action == "build-output") | .Output' "$tmp/events"
 
 failed=$(awk '$1 == "fail"' "$tmp/results")
 if [ -n "$failed" ]; then

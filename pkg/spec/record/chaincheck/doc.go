@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package chaincheck is the chain check of one run's record as a pure function of bytes: spec/record/v1/CHAIN.md.
 // It reads a run's events.jsonl, framed into lines (ScanLines), and the run's line in chain.log (AnchorHeads),

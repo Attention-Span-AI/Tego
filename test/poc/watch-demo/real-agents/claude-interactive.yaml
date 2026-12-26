@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # A boundary for the REAL interactive Claude Code (2.1.290), at tier landlock with no root. Verified on
 # 2026-10-06 ONLY as far as its first-run screen, with no credentials (README.md): the full-screen interface starts

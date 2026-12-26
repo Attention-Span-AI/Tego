@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration && linux
 
@@ -13,8 +13,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/attention-span-ai/tego/internal/testutil"
 )
 
 // gateSpellingProbe dials the servers at ports p and q in the spellings of this host and sends a datagram to the group
@@ -89,7 +92,7 @@ func TestIntegrationGateNetToEverySpelling(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ name, section string }{
-		{"no net section", ""},
+		{"net: {mode: open}", "net: {mode: open}\n"},
 		{"every address by CIDR", "net:\n  allow: [\"0.0.0.0/0:%[1]d\", \"[::/0]:%[1]d\", \"0.0.0.0/0:%[2]d\", \"[::/0]:%[2]d\", \"0.0.0.0/0:%[3]d\"]\n"},
 		{"loopback by CIDR", "net:\n  allow: [\"127.0.0.0/8:%[1]d\", \"[::1/128]:%[1]d\", \"127.0.0.0/8:%[2]d\", \"[::1/128]:%[2]d\", \"127.0.0.1:%[3]d\"]\n"},
 	} {
@@ -115,7 +118,7 @@ func TestIntegrationGateNetToEverySpelling(t *testing.T) {
 			var ruled, open atomic.Int64
 			p, q, r := serve(&ruled), serve(&ruled), serve(&open)
 			section := tc.section
-			if section != "" {
+			if strings.Contains(section, "%[") { // the entries name the servers' ports
 				section = fmt.Sprintf(section, p, q, r)
 			}
 			gate := fmt.Sprintf("gate:\n  rules:\n    - \"net to 127.0.0.1:%d\": 100\n    - \"net to [::1]:%d\": 100\n  thresholds: {allow: 50, ask: 80}\n", p, q)
@@ -150,6 +153,8 @@ func TestIntegrationGateNetToEverySpelling(t *testing.T) {
 			if n := ruled.Load(); n != 0 {
 				t.Errorf("the servers the rules name took %d connections (%v)", n, got)
 			}
+			// The probe's connect returns before this process has taken the connection up.
+			testutil.Eventually(t, func() bool { return open.Load() != 0 }, "the server no rule names takes the probe's connection")
 			if n := open.Load(); n != 1 {
 				t.Errorf("the server no rule names took %d connections, want 1", n)
 			}

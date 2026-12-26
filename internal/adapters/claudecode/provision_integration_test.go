@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -240,12 +240,12 @@ limits:
 			t.Errorf("a refusal the hook or the provision caused: %s", l)
 		}
 	}
-	if err := json.Unmarshal([]byte(refused[0]), &first); err != nil || first.Rule == "" || first.Path == "" {
+	if err := json.Unmarshal([]byte(refused[0]), &first); err != nil || first.Rule != "unmatched" || first.Path == "" {
 		t.Fatalf("refused line %s: %v", refused[0], err)
 	}
-	// The request after the refused write carries the refusal, as the hook rendered it.
+	// The request after the refused write carries the refusal, as the hook rendered it: no entry names the target.
 	next := stubUserText(t, stubLog, 1)
-	for _, want := range []string{"Tego refused", first.Path, "(rule " + first.Rule + ")"} {
+	for _, want := range []string{"Tego refused", first.Path, "(no rule allows it)"} {
 		if !strings.Contains(next, want) {
 			t.Errorf("the next request does not carry %q:\n%s", want, next)
 		}

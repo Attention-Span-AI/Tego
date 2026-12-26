@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -92,11 +92,11 @@ func (k *compiler) baselineTopology() {
 					mt, _, mountErr = ReadMountSnapshot(bt.MountInfo)
 				}
 			}
-			e.topology = inspectBaselineTopology(e, mt, mountErr)
+			e.topology = inspectBaselineTopology(e, mt, mountErr, k.scanGuard(scanBaseline))
 			if e.State != config.LayerAbsent {
 				for _, p := range []string{e.Expanded, e.Target} {
 					bt.identities[p] = fileKey{e.Device, e.Inode}
-					if walked, ok := WalkedPath(p); ok {
+					if walked, ok := k.walked(p); ok {
 						bt.identities[walked] = fileKey{e.Device, e.Inode}
 					}
 				}
@@ -159,7 +159,7 @@ func (k *compiler) baselineTopology() {
 			e := &bt.Entries[i]
 			for _, row := range e.Coverage {
 				if row.Held == "refuse-launch" && e.topology.problem == "" {
-					d := k.ds.errorf(baselineEntryPos(e), CodeBaselinePlacement, "baseline.%s %q from %v (owner uid %d): no reachable tier/plane can hold the configured baseline; %s/%s: %s", e.Key, e.Value, e.Sources, bt.Owner.UID, row.Tier, row.Plane, strings.Join(row.Conditions, "; ")).fix("use a supported decision plane/layout, or remove this baseline entry")
+					d := k.ds.errorf(baselineEntryPos(e), CodeBaselinePlacement, "baseline.%s %q from %v (owner uid %d): no reachable tier/plane can hold the configured baseline; %s/%s: %s", e.Key, e.Value, e.Sources, bt.Owner.UID, row.Tier, row.Plane, strings.Join(row.Conditions, "; ")).fixByLevels("use a supported decision plane/layout, or remove this baseline entry", "remove this baseline entry")
 					d.BaselinePlacement = &BaselinePlacementDiagnostic{Entry: e, Owner: bt.Owner}
 					break
 				}
@@ -176,7 +176,10 @@ func baselineEntryPos(e *BaselineRule) Pos {
 	return Pos{File: s.File, Line: s.Line, Col: 1}
 }
 
-func inspectBaselineTopology(e *BaselineRule, mt *MountTable, mountErr error) baselineTopologyFacts {
+// inspectBaselineTopology reads what the baseline entry e needs of the machine: its mount, its other names and, for a
+// folder, every file beneath it with another hard link (the link inventory), which runs under guard, the entry's own
+// (scanGuardTime: the compile's, or the recheck's before a run is prepared).
+func inspectBaselineTopology(e *BaselineRule, mt *MountTable, mountErr error, guard scanGuard) baselineTopologyFacts {
 	f := baselineTopologyFacts{caseExact: true}
 	if mountErr != nil {
 		f.problem = "mount inventory cannot establish baseline coverage: " + mountErr.Error()
@@ -231,7 +234,7 @@ func inspectBaselineTopology(e *BaselineRule, mt *MountTable, mountErr error) ba
 	}
 	// Every linked descendant must be found, including outside all write grants:
 	// a later fallback cannot inherit a plane's inode coverage.
-	search := &baselineReadInventory{left: maxDenyWriteLinkEntries, end: time.Now().Add(maxDenyWriteLinkTime), mt: mt, exact: true, files: map[fileKey]*baselineLinkedCount{}}
+	search := &baselineReadInventory{left: maxDenyWriteLinkEntries, guard: guard, mt: mt, exact: true, files: map[fileKey]*baselineLinkedCount{}}
 	search.walk(p, 0)
 	f.caseExact, f.problem = search.exact, search.problem
 	for _, key := range search.order {
@@ -266,7 +269,7 @@ type baselineLinkedCount struct {
 }
 type baselineReadInventory struct {
 	left    int
-	end     time.Time
+	guard   scanGuard
 	mt      *MountTable
 	exact   bool
 	files   map[fileKey]*baselineLinkedCount
@@ -274,12 +277,27 @@ type baselineReadInventory struct {
 	problem string
 }
 
+// baselineOutOfTime is the inventory's problem when its guard ended while it read p: the limit by its value, as the
+// other scans' refusals name it.
+func baselineOutOfTime(p string) string {
+	return "baseline link inventory was still running after its time limit, " + scanGuardTime.String() + ", at " + p +
+		" (compile again; if it is refused again, look for what makes reading that folder slow)"
+}
+
 func (s *baselineReadInventory) walk(p string, depth int) {
 	if s.problem != "" {
 		return
 	}
-	if depth > maxDenyWriteLinkDepth || s.left <= 0 || time.Now().After(s.end) {
-		s.problem = "baseline link inventory exhausted its entry, depth or time bound"
+	// Each bound says which it is: a count the same tree reaches every time, or the guard, which another try may not.
+	switch {
+	case depth > maxDenyWriteLinkDepth:
+		s.problem = "baseline link inventory stops at " + strconv.Itoa(maxDenyWriteLinkDepth) + " levels beneath the entry, and " + p + " lies deeper"
+		return
+	case s.left <= 0:
+		s.problem = "baseline link inventory read its " + strconv.Itoa(maxDenyWriteLinkEntries) + " directory entries and left more unread at " + p
+		return
+	case s.guard.over():
+		s.problem = baselineOutOfTime(p)
 		return
 	}
 	s.exact = s.exact && baselineCaseExact(s.mt, p)
@@ -290,8 +308,8 @@ func (s *baselineReadInventory) walk(p string, depth int) {
 		return
 	}
 	for _, entry := range es {
-		if time.Now().After(s.end) {
-			s.problem = "baseline link inventory exhausted its time bound"
+		if s.guard.over() {
+			s.problem = baselineOutOfTime(p)
 			return
 		}
 		child := filepath.Join(p, entry.Name())
@@ -669,7 +687,7 @@ func (rt *RuleTable) RecheckBaseline() error {
 			// The target may remain absent while a link redirects its spelling.
 			// Partial parent creation is safe only when the final placed name
 			// still agrees with the compiled ancestor/name guard.
-			walk := walkTarget(e.Expanded)
+			walk := outsideCompile.walkTarget(e.Expanded)
 			if !walk.placed || walk.place != filepath.Join(e.Ancestor, e.Missing) {
 				return fmt.Errorf("baseline.%s %q: absent target walk changed before preparation", e.Key, e.Value)
 			}
@@ -689,7 +707,7 @@ func (rt *RuleTable) RecheckBaseline() error {
 		if mt == nil && mountErr == nil {
 			mt, _, mountErr = ReadMountSnapshot(rt.Baseline.MountInfo)
 		}
-		fresh := inspectBaselineTopology(e, mt, mountErr)
+		fresh := inspectBaselineTopology(e, mt, mountErr, guardFrom(time.Now, scanGuardTime))
 		if fresh.problem != "" || fresh.caseExact != e.topology.caseExact || !slices.Equal(fresh.aliases, e.topology.aliases) || !slices.Equal(fresh.detached, e.topology.detached) || !slices.Equal(fresh.linked, e.topology.linked) {
 			return fmt.Errorf("baseline.%s %q: topology or link inventory changed before preparation: %s", e.Key, e.Value, fresh.problem)
 		}
@@ -745,7 +763,7 @@ func (b *fsBuilder) absentBaseline(e *BaselineRule, writes []writePath) {
 		return
 	}
 	res := filepath.Join(e.Ancestor, e.Missing)
-	at, ok := absentAt(res)
+	at, ok := absentAt(res, b.k.look)
 	if !ok {
 		b.k.ds.errorf(baselineEntryPos(e), CodeBaselinePlacement, "baseline.%s %q: absent target cannot be placed", e.Key, e.Value)
 		return

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package secretpath
 
@@ -13,6 +13,13 @@ func TestIs(t *testing.T) {
 		"/home/u/.ssh":                              true,
 		"/home/u/.ssh/id_rsa":                       true,
 		"/home/u/.ssh/id_rsa.pub":                   false,
+		"/home/u/.ssh/known_hosts":                  false,
+		"/home/u/.ssh/known_hosts.old":              false,
+		"/home/u/.ssh/known_hosts2":                 true,
+		"/home/u/.ssh/config":                       true,
+		"/home/u/.ssh/authorized_keys":              true,
+		"/home/u/.ssh/sub/known_hosts":              true,
+		"/home/u/proj/known_hosts":                  false,
 		"/home/u/.aws/credentials":                  true,
 		"/home/u/proj/.env":                         true,
 		"/home/u/proj/.env.local":                   true,
@@ -33,6 +40,76 @@ func TestIs(t *testing.T) {
 	} {
 		if got := Is(p); got != want {
 			t.Errorf("Is(%q) = %v, want %v", p, got, want)
+		}
+	}
+}
+
+// TestNixOSCertificateBundlesAreNotSecrets: a curl on NixOS opens /etc/ssl/certs/ca-certificates.crt, which links to
+// /etc/static/ssl/certs/ca-certificates.crt and then to the cacert package's ca-bundle.crt in the store. No name in
+// that chain ends in a key extension and cert.pem is public by name, so none is a secret; a private key in the same
+// folders still is one.
+func TestNixOSCertificateBundlesAreNotSecrets(t *testing.T) {
+	const store = "/nix/store/b6gvzjyb2pg0kjfwrjmg1vfhh54ad73z-nss-cacert-3.101"
+	for p, want := range map[string]bool{
+		"/etc/ssl/certs/ca-certificates.crt":          false,
+		"/etc/static/ssl/certs/ca-certificates.crt":   false,
+		store + "/etc/ssl/certs/ca-bundle.crt":        false,
+		"/etc/static/ssl/certs/ca-bundle.crt":         false,
+		store + "/etc/ssl/cert.pem":                   false,
+		"/etc/static/ssl/private/server.key":          true,
+		store + "/etc/ssl/trust-source/private/a.key": true,
+	} {
+		if got := Is(p); got != want {
+			t.Errorf("Is(%q) = %v, want %v", p, got, want)
+		}
+	}
+}
+
+// A read of ~/.ssh/known_hosts is no secret read: the file holds public host keys and host names, and curl on some
+// systems (libssh2) opens it on every start. A rule that guards the folder still refuses it (GuardRule): that is the
+// run's rules, not a finding.
+func TestKnownHostsIsNotASecret(t *testing.T) {
+	for p, want := range map[string]bool{
+		"/home/u/.ssh/known_hosts":         true,
+		"/home/u/.ssh/known_hosts.old":     true,
+		"/home/u/.ssh/known_hosts2":        false,
+		"/home/u/.ssh/id_ed25519":          false,
+		"/home/u/.ssh/sub/known_hosts":     false,
+		"/home/u/known_hosts":              false,
+		"/home/u/.ssh/../.ssh/known_hosts": true,
+	} {
+		if got := Public(p); got != want {
+			t.Errorf("Public(%q) = %v, want %v", p, got, want)
+		}
+	}
+	if Guards("fs.deny_read[/home/u/.ssh/]", "/home/u/.ssh/known_hosts") {
+		t.Error("a rule guarding ~/.ssh makes known_hosts a secret")
+	}
+	if !Guards("fs.deny_read[/home/u/.ssh/]", "/home/u/.ssh/id_ed25519") {
+		t.Error("a rule guarding ~/.ssh no longer guards the keys")
+	}
+	if Guards("fs.write[./src/]", "/home/u/.ssh/id_ed25519") {
+		t.Error("a write rule guards a secret")
+	}
+}
+
+// A rule that names known_hosts itself was written by the person for that file: it guards it. Only a rule that names
+// a folder above it (or a pattern) leaves the public file out.
+func TestARuleNamingKnownHostsGuardsIt(t *testing.T) {
+	for _, tc := range []struct {
+		rule, path string
+		want       bool
+	}{
+		{"fs.deny_read[~/.ssh/known_hosts]", "/home/u/.ssh/known_hosts", true},
+		{"fs.deny_read[/home/u/.ssh/known_hosts]", "/home/u/.ssh/known_hosts", true},
+		{"fs.ask_read[~/.ssh/known_hosts.old]", "/home/u/.ssh/known_hosts.old", true},
+		{"fs.deny_read[~/.ssh/known_hosts]", "/home/u/.ssh/known_hosts.old", false},
+		{"fs.deny_read[~/.ssh/]", "/home/u/.ssh/known_hosts", false},
+		{"fs.deny_read[~/.ssh/*]", "/home/u/.ssh/known_hosts", false},
+		{"fs.write[~/.ssh/known_hosts]", "/home/u/.ssh/known_hosts", false},
+	} {
+		if got := Guards(tc.rule, tc.path); got != tc.want {
+			t.Errorf("Guards(%q, %q) = %v, want %v", tc.rule, tc.path, got, tc.want)
 		}
 	}
 }
@@ -80,7 +157,7 @@ func TestReadOpen(t *testing.T) {
 		{"a read-only open of a deny_read folder", "open", "fs.deny_read[/s/secret/]" + record.DirNamesSuffix, 0, 0, false, false},
 		{"a read under a deny_read rule that let it through", "open", "fs.deny_read[secrets/]" + " (unenforced: parent writable)", 0, 0, false, true},
 	} {
-		if got := ReadOpen(c.op, c.flags, c.errno, c.created, record.NamesOnly(c.rule)); got != c.want {
+		if got := ReadOpen(c.op, c.flags, c.errno != 0, c.created, record.NamesOnly(c.rule)); got != c.want {
 			t.Errorf("%s: ReadOpen = %v, want %v", c.name, got, c.want)
 		}
 	}

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rule
 
@@ -46,10 +46,9 @@ func applyEdits(t *testing.T, text string, home string, edits ...Edit) (*EditRes
 		Via: "dashboard", Date: "2026-10-26", Check: okCheck})
 }
 
-// TestDirectionTable: a deny added narrows and removed widens; a grant added widens and removed narrows; an ask entry
-// goes by what it covers (a question where the run could act narrows, one where it was refused widens, one that
-// relaxes a built-in protection widens); a "never" narrows; two edits that disagree are Mixed.
-func TestDirectionTable(t *testing.T) {
+// TestEditSentenceWords: the file's own reading words each kind of change, the words a person reads where the compiled
+// rows cannot say (the dashboard words a side they can read from them).
+func TestEditSentenceWords(t *testing.T) {
 	add := func(k, e string) Edit { return Edit{Op: OpAdd, Key: k, Entry: e} }
 	rm := func(k, e string) Edit { return Edit{Op: OpRemove, Key: k, Entry: e} }
 	never := func(k, e string) Edit { return Edit{Op: OpNever, Key: k, Entry: e} }
@@ -57,35 +56,34 @@ func TestDirectionTable(t *testing.T) {
 		name          string
 		home          string
 		edits         []Edit
-		want          Direction
 		before, after string // the first sentence
 	}{
-		{"deny_read add", "/h", []Edit{add("fs.deny_read", "./notes/")}, Narrows, "May read ./notes/", "Can never read ./notes/"},
-		{"deny_read remove", "/h", []Edit{rm("fs.deny_read", "./secrets/")}, Widens, "Can never read ./secrets/", "May read ./secrets/"},
-		{"write add", "/h", []Edit{add("fs.write", "./tmp/")}, Widens, "Cannot change ./tmp/", "May change ./tmp/"},
-		{"write remove", "/h", []Edit{rm("fs.write", "./out/")}, Narrows, "May change ./out/", "Cannot change ./out/"},
-		{"deny_write add", "/h", []Edit{add("fs.deny_write", "./out/gen/")}, Narrows, "May change ./out/gen/", "Can never change ./out/gen/"},
-		{"exec add", "/h", []Edit{add("exec.allow", "git")}, Widens, "Cannot run git", "May run git"},
-		{"exec remove", "/h", []Edit{rm("exec.allow", "ls")}, Narrows, "May run ls", "Cannot run ls"},
-		{"net add", "/h", []Edit{add("net.allow", "pypi.org:443")}, Widens, "Cannot connect to pypi.org:443", "May connect to pypi.org:443"},
-		{"net remove", "/h", []Edit{rm("net.allow", "api.example.com:443")}, Narrows, "May connect to api.example.com:443", "Cannot connect to api.example.com:443"},
-		{"ask_read add where reads go ahead", "/h", []Edit{add("fs.ask_read", "./docs/")}, Narrows, "May read ./docs/", "Asks you before it reads ./docs/"},
-		{"ask_read add relaxing a built-in", "/h", []Edit{add("fs.ask_read", "~/.ssh/")}, Widens, "Can never read ~/.ssh/", "Asks you before it reads ~/.ssh/"},
-		{"ask_read add inside a built-in", "/h", []Edit{add("fs.ask_read", "/h/.aws/config")}, Widens, "Can never read /h/.aws/config", "Asks you before it reads /h/.aws/config"},
-		{"ask_read add relaxing the built-in .env scan", "/h", []Edit{add("fs.ask_read", "./.env")}, Widens, "Can never read ./.env", "Asks you before it reads ./.env"},
-		{"ask_read add with no home", "", []Edit{add("fs.ask_read", "./docs/")}, Mixed, "May read ./docs/", "Asks you before it reads ./docs/"},
-		{"ask_read remove", "/h", []Edit{rm("fs.ask_read", "./confidential/")}, Widens, "Asks you before it reads ./confidential/", "May read ./confidential/"},
-		{"fs.ask add outside the write entries", "/h", []Edit{add("fs.ask", "./drafts/")}, Widens, "Cannot change ./drafts/", "Asks you before it changes ./drafts/"},
-		{"fs.ask add beneath a write entry", "/h", []Edit{add("fs.ask", "./out/sub/")}, Narrows, "May change ./out/sub/", "May change ./out/sub/"},
-		{"fs.ask remove", "/h", []Edit{rm("fs.ask", "./held/")}, Narrows, "Asks you before it changes ./held/", "Cannot change ./held/"},
-		{"net.ask add", "/h", []Edit{add("net.ask", "tcp://new.example.com:443")}, Widens, "Cannot connect to tcp://new.example.com:443", "Asks you before it connects to tcp://new.example.com:443"},
-		{"net.ask add where an allow decides", "/h", []Edit{add("net.ask", "tcp://api.example.com:443")}, Narrows, "May connect to tcp://api.example.com:443", "May connect to tcp://api.example.com:443"},
-		{"net.ask remove", "/h", []Edit{rm("net.ask", "tcp://upload.example.com:443")}, Narrows, "Asks you before it connects to tcp://upload.example.com:443", "Cannot connect to tcp://upload.example.com:443"},
-		{"never ask_read", "/h", []Edit{never("fs.ask_read", "./confidential/")}, Narrows, "Asks you before it reads ./confidential/", "Can never read ./confidential/"},
-		{"never fs.ask", "/h", []Edit{never("fs.ask", "./held/")}, Narrows, "Asks you before it changes ./held/", "Cannot change ./held/"},
-		{"never net.ask", "/h", []Edit{never("net.ask", "tcp://upload.example.com:443")}, Narrows, "Asks you before it connects to tcp://upload.example.com:443", "Cannot connect to tcp://upload.example.com:443"},
-		{"deny_read over an ask_read drops it", "/h", []Edit{add("fs.deny_read", "./")}, Narrows, "Asks you before it reads ./confidential/", "Can never read ./confidential/"},
-		{"a grant and a removal", "/h", []Edit{add("fs.write", "./tmp/"), rm("exec.allow", "ls")}, Mixed, "May run ls", "Cannot run ls"},
+		{"deny_read add", "/h", []Edit{add("fs.deny_read", "./notes/")}, "May read ./notes/", "Can never read ./notes/"},
+		{"deny_read remove", "/h", []Edit{rm("fs.deny_read", "./secrets/")}, "Can never read ./secrets/", "May read ./secrets/"},
+		{"write add", "/h", []Edit{add("fs.write", "./tmp/")}, "Cannot change ./tmp/", "May change ./tmp/"},
+		{"write remove", "/h", []Edit{rm("fs.write", "./out/")}, "May change ./out/", "Cannot change ./out/"},
+		{"deny_write add", "/h", []Edit{add("fs.deny_write", "./out/gen/")}, "May change ./out/gen/", "Can never change ./out/gen/"},
+		{"exec add", "/h", []Edit{add("exec.allow", "git")}, "Cannot run git", "May run git"},
+		{"exec remove", "/h", []Edit{rm("exec.allow", "ls")}, "May run ls", "Cannot run ls"},
+		{"net add", "/h", []Edit{add("net.allow", "pypi.org:443")}, "Cannot connect to pypi.org:443", "May connect to pypi.org:443"},
+		{"net remove", "/h", []Edit{rm("net.allow", "api.example.com:443")}, "May connect to api.example.com:443", "Cannot connect to api.example.com:443"},
+		{"ask_read add where reads go ahead", "/h", []Edit{add("fs.ask_read", "./docs/")}, "May read ./docs/", "Asks you before it reads ./docs/"},
+		{"ask_read add relaxing a built-in", "/h", []Edit{add("fs.ask_read", "~/.ssh/")}, "Can never read ~/.ssh/", "Asks you before it reads ~/.ssh/"},
+		{"ask_read add inside a built-in", "/h", []Edit{add("fs.ask_read", "/h/.aws/config")}, "Can never read /h/.aws/config", "Asks you before it reads /h/.aws/config"},
+		{"ask_read add relaxing the built-in .env scan", "/h", []Edit{add("fs.ask_read", "./.env")}, "Can never read ./.env", "Asks you before it reads ./.env"},
+		{"ask_read add with no home", "", []Edit{add("fs.ask_read", "./docs/")}, "May read ./docs/", "Asks you before it reads ./docs/"},
+		{"ask_read remove", "/h", []Edit{rm("fs.ask_read", "./confidential/")}, "Asks you before it reads ./confidential/", "May read ./confidential/"},
+		{"fs.ask add outside the write entries", "/h", []Edit{add("fs.ask", "./drafts/")}, "Cannot change ./drafts/", "Asks you before it changes ./drafts/"},
+		{"fs.ask add beneath a write entry", "/h", []Edit{add("fs.ask", "./out/sub/")}, "May change ./out/sub/", "May change ./out/sub/"},
+		{"fs.ask remove", "/h", []Edit{rm("fs.ask", "./held/")}, "Asks you before it changes ./held/", "Cannot change ./held/"},
+		{"net.ask add", "/h", []Edit{add("net.ask", "tcp://new.example.com:443")}, "Cannot connect to tcp://new.example.com:443", "Asks you before it connects to tcp://new.example.com:443"},
+		{"net.ask add where an allow decides", "/h", []Edit{add("net.ask", "tcp://api.example.com:443")}, "May connect to tcp://api.example.com:443", "May connect to tcp://api.example.com:443"},
+		{"net.ask remove", "/h", []Edit{rm("net.ask", "tcp://upload.example.com:443")}, "Asks you before it connects to tcp://upload.example.com:443", "Cannot connect to tcp://upload.example.com:443"},
+		{"never ask_read", "/h", []Edit{never("fs.ask_read", "./confidential/")}, "Asks you before it reads ./confidential/", "Can never read ./confidential/"},
+		{"never fs.ask", "/h", []Edit{never("fs.ask", "./held/")}, "Asks you before it changes ./held/", "Cannot change ./held/"},
+		{"never net.ask", "/h", []Edit{never("net.ask", "tcp://upload.example.com:443")}, "Asks you before it connects to tcp://upload.example.com:443", "Cannot connect to tcp://upload.example.com:443"},
+		{"deny_read over an ask_read drops it", "/h", []Edit{add("fs.deny_read", "./")}, "Asks you before it reads ./confidential/", "Can never read ./confidential/"},
+		{"a grant and a removal", "/h", []Edit{add("fs.write", "./tmp/"), rm("exec.allow", "ls")}, "May run ls", "Cannot run ls"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -93,14 +91,11 @@ func TestDirectionTable(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if res.Direction != c.want {
-				t.Errorf("direction = %s, want %s (why: %s)", res.Direction, c.want, res.Why)
-			}
 			if len(res.Sentences) == 0 || res.Sentences[0].Before != c.before || res.Sentences[0].After != c.after {
 				t.Errorf("sentences = %+v, want %q -> %q", res.Sentences, c.before, c.after)
 			}
-			if res.Why == "" || res.Diff == "" {
-				t.Errorf("no why or diff: %+v", res)
+			if res.Diff == "" {
+				t.Errorf("no diff: %+v", res)
 			}
 		})
 	}
@@ -115,13 +110,14 @@ func TestNeverUnderWriteGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, top, _ := parse(res.Text)
-	if hasString(top, "fs.ask", "./out/held/") || !hasString(top, "fs.deny_write", "./out/held/") || res.Direction != Narrows {
-		t.Errorf("direction %s, text:\n%s", res.Direction, res.Text)
+	if hasString(top, "fs.ask", "./out/held/") || !hasString(top, "fs.deny_write", "./out/held/") {
+		t.Errorf("text:\n%s", res.Text)
 	}
 }
 
-// TestEditRefusesAbsentSection: the first entry of an absent net: section or exec.allow list would refuse every
-// other destination or program, so it is refused; a removal from a present one is not.
+// TestEditRefusesAbsentSection: the first entry of an absent net: section would replace the default section and its
+// models' hosts (ADR 0179), and the first of an absent exec.allow list would refuse every other program, so each is
+// refused; a removal from a present one is not.
 func TestEditRefusesAbsentSection(t *testing.T) {
 	noNet := strings.Replace(editBase, "net:\n  allow:\n    - api.example.com:443 # the API\n  ask:\n    - tcp://upload.example.com:443\n", "", 1)
 	nullNet := strings.Replace(noNet, "exec:\n", "net:\nexec:\n", 1)
@@ -144,6 +140,24 @@ func TestEditRefusesAbsentSection(t *testing.T) {
 	}
 	if _, err := applyEdits(t, editBase, "/h", Edit{OpRemove, "net.allow", "api.example.com:443"}); err != nil {
 		t.Errorf("removal from a present net: %v", err)
+	}
+}
+
+// TestEditBesideOwnServers: the rules made for an agent may hold a net: section with own_servers and no list yet. The first
+// host goes beside the key, and nothing else of the section changes.
+func TestEditBesideOwnServers(t *testing.T) {
+	const key = "  own_servers: true   # its own servers\n"
+	text := strings.Replace(editBase, "net:\n  allow:\n    - api.example.com:443 # the API\n  ask:\n    - tcp://upload.example.com:443\n", "net:\n"+key, 1)
+	if !strings.Contains(text, key) {
+		t.Fatal("the fixture's net: section moved")
+	}
+	res, err := applyEdits(t, text, "/h", Edit{OpAdd, "net.allow", "pypi.org:443"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(res.Text)
+	if want := strings.Replace(text, key, "  allow:\n    - pypi.org:443 # added via dashboard, 2026-10-26\n"+key, 1); got != want {
+		t.Errorf("the edited file:\n%s\nwant:\n%s", got, want)
 	}
 }
 
@@ -192,15 +206,11 @@ func TestEditNeverWritesUncompilable(t *testing.T) {
 		t.Errorf("ask_read beneath a write entry: %v", err)
 	}
 	req.Edits = []Edit{{OpAdd, "fs.ask_read", "./docs/"}}
-	res, err := ApplyEdits(req)
-	if err != nil {
+	if _, err := ApplyEdits(req); err != nil {
 		t.Fatal(err)
 	}
-	if res.Direction != Narrows {
-		t.Errorf("ask_read on readable docs: %s", res.Direction)
-	}
 	req.Edits = []Edit{{OpAdd, "fs.deny_read", filepath.Join(home, ".config")}}
-	if res, err = ApplyEdits(req); err != nil || strings.Contains(string(res.Text), "ask_read") {
+	if res, err := ApplyEdits(req); err != nil || strings.Contains(string(res.Text), "ask_read") {
 		t.Errorf("deny_read over the ask_read entry: %v\n%s", err, res.Text)
 	}
 }
@@ -280,6 +290,7 @@ func TestEditRefusals(t *testing.T) {
 		{"no edits", EditRequest{}, ErrRefused},
 		{"already listed", EditRequest{Edits: []Edit{{OpAdd, "exec.allow", "cat"}}}, ErrNothing},
 		{"already listed, resolved", EditRequest{Edits: []Edit{{OpAdd, "fs.write", "out"}}}, ErrNothing},
+		{"already listed for TCP and UDP", EditRequest{Edits: []Edit{{OpAdd, "net.allow", "tcp://api.example.com:443"}}}, ErrNothing},
 	}
 	for _, c := range cases {
 		r := c.req
@@ -344,31 +355,4 @@ func FuzzApplyEdits(f *testing.F) {
 			t.Fatalf("%s %q not in the text, or the compiler saw another:\n%s", key, entry, res.Text)
 		}
 	})
-}
-
-// TestRelaxesHookWidens: an fs.ask_read entry the lexical model reads as a narrowing (./lnk/credentials, ./lnk a
-// link to ~/.aws) is Widens once the compiler says the new text relaxes more built-in deny_read entries.
-func TestRelaxesHookWidens(t *testing.T) {
-	relaxes := func(b []byte) (int, error) { return strings.Count(string(b), "./lnk/"), nil }
-	edit := Edit{Op: OpAdd, Key: "fs.ask_read", Entry: "./lnk/credentials"}
-	req := EditRequest{Contract: []byte(editBase), ContractPath: editPath, Cwd: "/p/proj", Home: "/h", Edits: []Edit{edit},
-		Check: okCheck}
-	res, err := ApplyEdits(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Direction != Narrows {
-		t.Fatalf("lexical direction = %s, want narrows", res.Direction)
-	}
-	req.Relaxes = relaxes
-	if res, err = ApplyEdits(req); err != nil {
-		t.Fatal(err)
-	}
-	if res.Direction != Mixed || !strings.Contains(res.Why, "relaxes 1 built-in") {
-		t.Errorf("direction = %s, why %q; want mixed (narrows by the file, widens by the compiler)", res.Direction, res.Why)
-	}
-	req.Edits = []Edit{{Op: OpAdd, Key: "fs.write", Entry: "./tmp/"}}
-	if res, err = ApplyEdits(req); err != nil || res.Direction != Widens || strings.Contains(res.Why, "relaxes") {
-		t.Errorf("an edit relaxing nothing more: %v %+v", err, res)
-	}
 }

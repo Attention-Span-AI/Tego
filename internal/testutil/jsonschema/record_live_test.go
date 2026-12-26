@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package jsonschema
 
@@ -164,6 +164,18 @@ func TestLiveBoundariesAgreeWithGo(t *testing.T) {
 		}, true},
 		{"until at 25", func(t *testing.T) map[string]any {
 			return netAdd(t, 25, func(b map[string]any) { b["until"] = "2026-10-30T12:03:00Z" })
+		}, false},
+		{"a net block at 21", func(t *testing.T) map[string]any { return netAdd(t, 21, func(map[string]any) {}) }, true},
+		{"a net block at 20", func(t *testing.T) map[string]any { return netAdd(t, 20, func(map[string]any) {}) }, false},
+		{"a live block's rule at 21", func(t *testing.T) map[string]any {
+			d := liveDocOf(t, "refused-path-rule-at-21.json")
+			d["minor"] = 21.0
+			return d
+		}, true},
+		{"a live block's rule at 20", func(t *testing.T) map[string]any {
+			d := liveDocOf(t, "refused-path-rule-at-21.json")
+			d["minor"] = 20.0
+			return d
 		}, false},
 		{"a read block at 24", func(t *testing.T) map[string]any {
 			return netAdd(t, 24, func(b map[string]any) { b["kind"], b["rule"] = "read", "live.block[read:example.test:443]" })

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -16,6 +16,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/policy/decide"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
+	"github.com/attention-span-ai/tego/pkg/spec/config"
 	"github.com/attention-span-ai/tego/pkg/spec/harness"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -35,6 +36,17 @@ type HookDecision struct {
 	// Why is the HarnessStart.Why of a hook the run does not admit, and Rule the rule that decided; both "" when
 	// it admits the hook, or there is none. Detail says, for a grant that cannot be made, why not.
 	Why, Rule, Detail string
+	// LinkExemptions are the hook's program and loader that have several names and were admitted because the agent
+	// cannot change them (ADR 0174 D5), for run_start.link_exemptions; nil unless Granted.
+	LinkExemptions []agent.LinkExemption
+}
+
+// RuleWords names the rule that refused the hook as a warning says it: "rule exec.deny[tego]", or that none allows it.
+func (d HookDecision) RuleWords() string {
+	if d.Rule == UnmatchedRule {
+		return "no rule allows it"
+	}
+	return "rule " + d.Rule
 }
 
 // AdmitHook decides a provision's hook for a run of rt at tier, by the decision compile --test's exec row uses (the
@@ -80,6 +92,11 @@ const sysBlockPath = "/sys/dev/block"
 type hookHost struct {
 	mounts func() ([]byte, error)
 	block  string
+	// stat and initialNS answer ADR 0174 D5's question of a file with several names: who owns it, and whether that
+	// owner is the machine's root. nil means unix.Stat and config.InitialUserNamespace; tests stand in a root-owned
+	// file, which they cannot make.
+	stat      func(path string, st *unix.Stat_t) error
+	initialNS func() bool
 }
 
 // admitHook is AdmitHook reading the machine through h.
@@ -96,7 +113,7 @@ func admitHook(rt *agent.RuleTable, tier backend.Tier, tegoExe string, hook *har
 		d.Detail = fmt.Sprintf("%s is not the tego binary (%s), and the launcher grants only its own", hook.Argv[0], tegoExe)
 		return d
 	}
-	names, beneath, unseen := h.names(hook.Argv[0])
+	names, beneath, unseen, exempt := h.names(hook.Argv[0], rt.AgentMayBeRoot())
 	if entry, path, ok := hookCovered(rt, names); ok {
 		d.Rule = entry.RuleName()
 		if entry.Kind == agent.FSDenyRead {
@@ -127,7 +144,7 @@ func admitHook(rt *agent.RuleTable, tier backend.Tier, tegoExe string, hook *har
 	if d.Why, d.Rule = hookRuled(granted, tier, hook); d.Why != "" {
 		return d
 	}
-	return HookDecision{Table: granted, Granted: true}
+	return HookDecision{Table: granted, Granted: true, LinkExemptions: exempt}
 }
 
 // hookRuled is whether rt's exec rules admit hook's exact argv, as the supervisor's gateExec decides an exec: the
@@ -159,7 +176,7 @@ func hookRuled(rt *agent.RuleTable, tier backend.Tier, hook *harness.Hook) (why,
 // (a hard link's other names cannot be listed) or that cannot be examined, a mount table it cannot read, or one that
 // shows no mount holding a resolved file (its place within its filesystem is unknown, so a bind the table shows cannot
 // be matched to it), or what hookScan.under cannot see. The mount table is read once, after the files resolve.
-func (h hookHost) names(exe string) (names []string, beneath []beneathName, unseen string) {
+func (h hookHost) names(exe string, mayBeRoot bool) (names []string, beneath []beneathName, unseen string, exempt []agent.LinkExemption) {
 	names = []string{exe}
 	var resolved []string
 	if r, err := filepath.EvalSymlinks(exe); err == nil {
@@ -171,7 +188,7 @@ func (h hookHost) names(exe string) (names []string, beneath []beneathName, unse
 			}
 		}
 	}
-	s := &hookScan{h: h, visited: map[string]bool{}}
+	s := &hookScan{h: h, visited: map[string]bool{}, mayBeRoot: mayBeRoot}
 	for _, f := range resolved {
 		s.links(f)
 	}
@@ -182,7 +199,7 @@ func (h hookHost) names(exe string) (names []string, beneath []beneathName, unse
 	}
 	if err != nil {
 		s.see(fmt.Sprintf("the mount table %s cannot be read (%v), so the names a bind mount gives a file are unknown", mountInfoPath, err))
-		return names, nil, s.unseen
+		return names, nil, s.unseen, nil
 	}
 	s.table = mt
 	for _, f := range resolved {
@@ -194,7 +211,7 @@ func (h hookHost) names(exe string) (names []string, beneath []beneathName, unse
 		names = append(names, fm.Aliases...)
 		s.under(fm, f, 0)
 	}
-	return names, s.beneath, s.unseen
+	return names, s.beneath, s.unseen, s.exempt
 }
 
 // beneathName is a layer, image or tree beneath the filesystem holding of, the hook's binary or its loader, whose
@@ -208,6 +225,10 @@ type hookScan struct {
 	beneath []beneathName
 	visited map[string]bool
 	unseen  string
+	// mayBeRoot says the agent may hold root's ids (agent.RuleTable.AgentMayBeRoot), and exempt lists the files with several names
+	// links admitted because no name of them lets the agent write them (ADR 0174 D5).
+	mayBeRoot bool
+	exempt    []agent.LinkExemption
 }
 
 // maxBeneath bounds how many filesystems deep the scan follows one beneath another (an overlay's layer on a loop
@@ -224,14 +245,39 @@ func (s *hookScan) see(why string) {
 	}
 }
 
-// links notes a resolved file with a name no table shows: more than one link, or a link count it cannot read.
+// links notes a resolved file with a name no table shows: more than one link, or a link count it cannot read. A file
+// with several names is admitted when the agent cannot change it by any of them (agent.RootOnlyWritable, the test
+// compile_own.go applies to a write entry over a hard-linked file, ADR 0174 D5): the risk this check stands for is
+// the agent rewriting the hook's bytes through a name under a write entry, and the file's mode refuses that write
+// whatever the name. An installed NixOS whose store is optimised links tego's own file and its loader there. The
+// mount and the layers beneath the file are still held to the run's entries (under), as for any hook.
 func (s *hookScan) links(f string) {
-	var st unix.Stat_t
-	if err := unix.Stat(f, &st); err != nil {
-		s.see(fmt.Sprintf("%s cannot be examined (%v), so its links cannot be counted", f, err))
-	} else if st.Nlink != 1 {
-		s.see(fmt.Sprintf("%s has %d links, whose other names cannot be listed", f, st.Nlink))
+	stat, initialNS := s.h.stat, s.h.initialNS
+	if stat == nil {
+		stat = unix.Stat
 	}
+	if initialNS == nil {
+		initialNS = config.InitialUserNamespace
+	}
+	var st unix.Stat_t
+	if err := stat(f, &st); err != nil {
+		s.see(fmt.Sprintf("%s cannot be examined (%v), so its links cannot be counted", f, err))
+		return
+	}
+	if st.Nlink == 1 {
+		return
+	}
+	if why := agent.RootOnlyWritable(st.Uid, st.Mode, initialNS(), s.mayBeRoot); why != "" {
+		s.see(fmt.Sprintf("%s has %d links, whose other names cannot be listed, and the agent may be able to change it: %s", f, st.Nlink, why))
+		return
+	}
+	// The same facts as a loader's item: the real mount and its file system, read from the file (no condition rests on
+	// them here: the hook's test is who can write the file).
+	facts, _, _ := agent.StoreLinkFactsAt(f, agent.NixStore)
+	s.exempt = append(s.exempt, agent.LinkExemption{
+		Site: agent.LinkSiteHarnessHook, Path: f, Dev: uint64(st.Dev), Ino: uint64(st.Ino), Nlink: uint64(st.Nlink), UID: st.Uid, Mode: st.Mode & 0o7777,
+		Mount: agent.MountPointOf(facts.MountID), FSType: facts.FSName, ProtectedHardlinks: agent.ProtectedHardlinks(),
+	})
 }
 
 // under adds what lies beneath fm, the filesystem holding of's file, depth filesystems down: an

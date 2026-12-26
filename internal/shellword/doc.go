@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package shellword writes a string as one word of a shell command line, for the lines Tego prints for a person to
 // paste into a terminal: the dashboard's terminal twins ("Same in a terminal": tego block, tego lift, tego compile,

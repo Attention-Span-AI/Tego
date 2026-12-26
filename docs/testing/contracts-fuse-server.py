@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Guest-only read-only FUSE fixture. It normally answers, then accepts SIGSTOP.
 
 Use: python3 -I contracts-fuse-server.py MOUNTPOINT UID GID SOURCE

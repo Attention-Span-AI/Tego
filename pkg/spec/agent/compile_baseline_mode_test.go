@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -11,6 +11,7 @@ import (
 )
 
 func TestBaselineAppliedModeMatrix(t *testing.T) {
+	t.Parallel()
 	type input struct {
 		name, contractTier, machineTier string
 		observe                         bool

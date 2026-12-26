@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -8,6 +8,9 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"github.com/attention-span-ai/tego/internal/platform/nixos"
+	"github.com/attention-span-ai/tego/internal/platform/whereami"
 )
 
 // Sentinel errors, one per failure class (§9 "Naming"); every one is wrapped with %w around the
@@ -151,12 +154,30 @@ func EnableFix(missing []string, root string, privileged bool, offered map[strin
 		if slices.Contains(missing, ControllerCPU) {
 			direct = "under systemd, which undoes a direct write there: CPUWeight=100 under [Slice] in " +
 				"/etc/systemd/system/system.slice.d/, then reboot; without systemd: " + direct
+			if nixos.Is() {
+				// that folder is generated on NixOS: the same property goes through the system configuration
+				return fmt.Sprintf("add %q to cgroup.subtree_control of %s (root: set CPUWeight=100 on system.slice, which keeps cpu on across a "+
+					"daemon-reload; %s; reboot)", add, root, nixos.SystemSliceCPUHow)
+			}
 		}
 		return fmt.Sprintf("add %q to cgroup.subtree_control of %s (root: %s)", add, root, direct)
+	}
+	if whereami.Here() == whereami.Container {
+		// No systemd runs in a container, so there is no user@.service to give a drop-in to: the cure is what the
+		// container is given (docs/user/container.md), as the delegation refusal says there (detect.go).
+		return whereami.ContainerCgroupCure
 	}
 	how := "as root: Delegate=cpu memory pids in /etc/systemd/system/user@.service.d/"
 	if slices.Contains(missing, ControllerCPU) {
 		how += ", and CPUWeight=100 under [Slice] in /etc/systemd/user/app.slice.d/ so the user manager enables cpu"
+	}
+	if nixos.Is() {
+		if allDelegated(missing) {
+			// Nothing to write: the unit already lists them, so this manager started before it did, or without it.
+			return fmt.Sprintf("%s is already in Delegate= of user@.service on this system, so changing that line would do nothing; "+
+				"this user's manager was started without it: log out and in again, or reboot, so a new one starts", strings.Join(missing, ", "))
+		}
+		how = nixos.DelegateHow
 	}
 	if offered == nil {
 		return fmt.Sprintf("%s; then reboot (%s/cgroup.controllers could not be read, so whether this user can add "+
@@ -179,3 +200,14 @@ func EnableFix(missing []string, root string, privileged bool, offered map[strin
 
 // Unwrap exposes both the class sentinel and the errno.
 func (e *MissingControllerError) Unwrap() []error { return []error{ErrControllerMissing, e.Errno} }
+
+// allDelegated is true when the user manager's unit already delegates every missing controller, which only NixOS's
+// fix lines ask (nixos.UserManagerDelegates); a variable so a test chooses.
+var allDelegated = func(missing []string) bool {
+	for _, c := range missing {
+		if !nixos.UserManagerDelegates(c) {
+			return false
+		}
+	}
+	return len(missing) > 0
+}

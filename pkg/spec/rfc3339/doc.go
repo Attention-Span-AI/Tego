@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package rfc3339 reads a record line's timestamp: the RFC 3339 date-time profile of spec/record/v1/CHAIN.md §3,
 // which the run record and the governance record share. time.Parse(time.RFC3339Nano) alone is looser than RFC 3339

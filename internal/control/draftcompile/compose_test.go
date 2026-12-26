@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package draftcompile
 
@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/platform/beneath"
 	"github.com/attention-span-ai/tego/internal/setup"
 )
 
@@ -98,7 +99,12 @@ func TestComposePreservesSetupMetadata(t *testing.T) {
 	}
 	// Create uses only exported metadata; the private compose filter state is
 	// unnecessary when compilation uses the explicit planned-directory list.
-	if _, err := setup.CreateContext(t.Context(), got, dir); err != nil {
+	root, err := beneath.Root(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if _, err := setup.CreateAt(t.Context(), root, got, dir); err != nil {
 		t.Fatalf("round-tripped composition cannot create its planned folders: %v", err)
 	}
 }

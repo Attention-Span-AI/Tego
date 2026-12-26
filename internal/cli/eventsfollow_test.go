@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 )
 
@@ -85,13 +87,12 @@ func TestEventsFollowPrintsEachLineAndExitsAtRunEnd(t *testing.T) {
 	go func() { done <- Main([]string{"tego", "events", dir, "--follow", "--json"}, &out, &errb) }()
 	waitOut := func(want string) {
 		t.Helper()
-		deadline := time.Now().Add(10 * time.Second)
-		for out.String() != want {
-			if time.Now().After(deadline) {
-				t.Fatalf("stdout\n%s\nwant\n%s\n(stderr %q)", out.String(), want, errb.String())
+		testutil.EventuallyErr(t, func() error {
+			if out.String() != want {
+				return fmt.Errorf("stdout\n%s\nwant\n%s\n(stderr %q)", out.String(), want, errb.String())
 			}
-			time.Sleep(10 * time.Millisecond)
-		}
+			return nil
+		}, "stdout holds the lines so far")
 	}
 	waitOut(strings.Join(lines[:len(lines)-held], ""))
 	appendLines(lines[len(lines)-held : len(lines)-1])

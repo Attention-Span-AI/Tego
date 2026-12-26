@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulefile
 
@@ -411,6 +411,29 @@ func TestJournalFaultSaysWritten(t *testing.T) {
 		t.Fatalf("Replace: %v, %+v", err, e)
 	}
 	if got := mustRead(t, path); got != textB {
+		t.Errorf("file holds %q", got)
+	}
+}
+
+// TestAWrittenChangeIsJournaled: the caller's time runs out once the file is written. The change has its line all the
+// same, so it can be undone.
+func TestAWrittenChangeIsJournaled(t *testing.T) {
+	g, path := fixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	setHook(t, func(s string) error {
+		if s == "journal" {
+			cancel()
+		}
+		return nil
+	})
+	if e, err := Replace(ctx, g, path, Sum([]byte(textA)), []byte(textB), Change{}); err != nil || e == nil {
+		t.Fatalf("Replace: %v, %+v", err, e)
+	}
+	setHook(t, nil)
+	if _, err := Undo(context.Background(), g, path, RevertOptions{}); err != nil {
+		t.Errorf("Undo: %v", err)
+	}
+	if got := mustRead(t, path); got != textA {
 		t.Errorf("file holds %q", got)
 	}
 }

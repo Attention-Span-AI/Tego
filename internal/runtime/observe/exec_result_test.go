@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package observe
 
@@ -253,6 +253,50 @@ func TestExecSuccessJoinsOriginalThreadAndVerifiedCwd(t *testing.T) {
 	mp := payload[record.MCPPayload](t, mcp[0])
 	if mp.Name != "tools" || mp.Transport != "stdio" || !slices.Equal(mp.Command, n.Argv) || mcp[0].Source != record.SourceKernel {
 		t.Fatalf("MCP start = %+v / %+v", mcp[0], mp)
+	}
+}
+
+// TestExecOfARelayedServerNamesItsProgram: the kernel's filename of a server the MCP relay's stage ran through its own
+// descriptor is /proc/self/fd/<n>; the line names the program the supervisor's decision walked to, and its entry. An
+// exec the supervisor did not mark as a relayed server's keeps the kernel's filename, and so does one whose filename is
+// not the pathname the supervisor read.
+func TestExecOfARelayedServerNamesItsProgram(t *testing.T) {
+	const byFD = "/proc/self/fd/7"
+	for _, tc := range []struct {
+		name    string
+		relayed bool
+		raw     string
+		named   bool
+	}{
+		{"a relayed server", true, byFD, true},
+		{"another exec by a descriptor", false, byFD, false},
+		{"another pathname than the supervisor read", true, "/proc/self/fd/8", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.rules, _ = planeTable(f)
+			n := outcomeNaming(10)
+			n.Path, n.RawPath, n.RelayedServer = filepath.Join(f.dir, "bin/t"), tc.raw, tc.relayed
+			h := execOutcomeHeader(20)
+			h.Kind, h.RetOK = KindOpen, true
+			success := execOutcomeHeader(30)
+			e, err := bpf.Decode[bpf.ExecEvent](execSample(success, success.Start, "7", byFD, n.Argv, false))
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.OldTID = 51
+			_, sink := runRecorder(t, f, Options{ExecResults: true,
+				ContinuedExec: func(int, int, uint64, uint64) (supervisor.ExecNaming, bool) { return n, true }},
+				execOpenSample(h, n.Path), wire(&e))
+			ev, p := oneExecOutcome(t, sink)
+			path, rule := byFD, RuleUnmatched
+			if tc.named {
+				path, rule = n.Path, f.rules.Exec[0].RuleName()
+			}
+			if p.Path != path || ev.Rule != rule {
+				t.Fatalf("the line names %q by rule %s, want %q by %s", p.Path, ev.Rule, path, rule)
+			}
+		})
 	}
 }
 

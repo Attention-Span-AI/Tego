@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -79,6 +79,7 @@ func genPlaneTables(fn func(desc string, rt *agent.RuleTable)) int {
 // check over the name rows (PlaneRows.DecideObject, ScopeMoveRefused) answer as Evaluate does, the object a file or
 // a directory.
 func TestPlaneRowsMatchEvaluate(t *testing.T) {
+	t.Parallel()
 	bad := 0
 	fail := func(format string, args ...any) {
 		bad++

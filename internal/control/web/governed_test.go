@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -172,6 +172,7 @@ func TestGovernedCheckCachesOutside(t *testing.T) {
 // Stop, a rules change) and the ?t= sign-in get 403 naming the run, and nothing is written; a GET of a page is
 // answered (200). The same POST from the person's own terminal is served.
 func TestGovernedPeerRefused(t *testing.T) {
+	t.Parallel()
 	s, c, contract, _ := askServer(t)
 	tree := newCgroupTree(t, 1000)
 	from := tree.scope

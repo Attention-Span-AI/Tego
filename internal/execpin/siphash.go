@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package execpin holds the userspace half of ADR 0048 P2's exec pins: the keyed MAC the supervisor writes into a pin
 // and the decision plane recomputes over the kernel's own copy of argv (bpf/include/exec_pin.h is the other half).

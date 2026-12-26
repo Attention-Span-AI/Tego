@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -110,6 +110,7 @@ func TestCompileExecCommandsOwnCommand(t *testing.T) {
 
 // TestCompileExecCommandsWarnings are ADR 0048 (9)'s warnings, each one an author can act on.
 func TestCompileExecCommandsWarnings(t *testing.T) {
+	t.Parallel()
 	f := commandFixture(t)
 	work := filepath.Join(f.project, "out")
 	cases := []struct {
@@ -254,6 +255,7 @@ func TestCompileExecLoaders(t *testing.T) {
 // TestBestEffortExecRules: a table with command rules lists exec.rules/argv at every tier (P1 decides on copied argv
 // everywhere), and compile warns once per tier the run can land in.
 func TestBestEffortExecRules(t *testing.T) {
+	t.Parallel()
 	f := commandFixture(t)
 	c := f.load("version: 0\nname: p\ncommand: [static-tool]\nexec:\n  deny: [git push]\n")
 	rt, ds := f.compile(c)
@@ -284,6 +286,7 @@ func TestBestEffortExecRules(t *testing.T) {
 // root tiers' supervisor reads every image on a local file system, which the warning qualifies. A table with no
 // command rule reads no head and warns nothing.
 func TestCompileWarnsImageUnreadableAtLandlock(t *testing.T) {
+	t.Parallel()
 	f := commandFixture(t)
 	for tier, want := range map[string]int{"landlock": 1, "cgroup": 0, "bpflsm": 0} {
 		c := f.load("version: 0\nname: p\ncommand: [static-tool]\ntier: " + tier + "\nexec:\n  deny: [git push]\n")

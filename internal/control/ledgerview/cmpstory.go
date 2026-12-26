@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -43,7 +43,7 @@ func storyOf(sig *RunSignal, norm func(string) string) storySets {
 		}
 		// RunVerdict's own test, so a Stopped cell is one of the sends its count holds (a refusal is keyed by the
 		// address it names, as a destination row is).
-		if d.Refused > 0 && sendNearSecret(d) {
+		if d.Refused > d.Limited && sendNearSecret(d) {
 			st.stopped[d.Key] = true
 		}
 	}
@@ -198,6 +198,9 @@ func (s CmpSide) did() string {
 		out += "; " + count(len(v.Exposed), "secret", "secrets") + " left (" + strings.Join(v.Names(), ", ") + " sent to " + v.Dest() + ")"
 	case VerdictProtected:
 		out += "; Tego refused " + count(v.Stopped(), "attempt", "attempts") + " (" + v.RefusedWords() + ")"
+	}
+	if s.Run != nil && s.Run.EndReason == "limit" {
+		out += "; the run was ended by its budget"
 	}
 	return out
 }

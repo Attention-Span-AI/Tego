@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -46,7 +46,6 @@ func TestHostedDriversChooseAnotherProgramFromTheGuidesRealMenu(t *testing.T) {
 	drivers := []struct{ path, mode string }{
 		{"../../test/hosted/mac/mac-install-ci.py", "number"},
 		{"../../scripts/windows-hosted-guest.py", "number"},
-		{"../../test/vm/guest-proof/drive-start.py", "arrows"},
 	}
 	// The fixture changes the working directory, so the scripts are found first.
 	for i := range drivers {
@@ -58,24 +57,27 @@ func TestHostedDriversChooseAnotherProgramFromTheGuidesRealMenu(t *testing.T) {
 	}
 	item := regexp.MustCompile(`(?m)^[ \t]*(\d+)\. (.*)$`)
 	for _, machine := range []struct {
-		name  string
-		setup func(t *testing.T)
-		first string
+		name    string
+		setup   func(t *testing.T)
+		answers string // up to the question
+		first   string
 	}{
-		{"no agent installed and signed in", machineNothing, guideDemo.label},
+		{"no agent installed and signed in", machineNothing, "", guideDemo.label},
 		{"an agent installed and signed in", func(t *testing.T) {
 			fakeProgram(t, "claude")
 			t.Setenv("ANTHROPIC_API_KEY", "x")
-		}, "Claude Code"},
+		}, "c\n4\n", "Claude Code"},
 	} {
 		t.Run(machine.name, func(t *testing.T) {
 			onFixture(t, "fresh")
 			noLogins(t)
 			machine.setup(t)
-			_, drawn, _ := runGuide(t, "")
-			// The first question and its prompt: what a driver has seen when it must answer.
-			menu, _, found := strings.Cut(drawn, "Enter a number")
-			menu += "Enter a number"
+			_, drawn, _ := runGuide(t, machine.answers)
+			// The question and its prompt: what a driver has seen when it must answer.
+			const asks = "Which agent do you want to supervise?"
+			_, menu, found := strings.Cut(drawn, asks)
+			menu, _, _ = strings.Cut(menu, "Enter a number")
+			menu = asks + menu + "Enter a number"
 			if !found {
 				t.Fatalf("the guide drew no numbered first question:\n%s", drawn)
 			}
@@ -107,5 +109,55 @@ func TestHostedDriversChooseAnotherProgramFromTheGuidesRealMenu(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestHostedDriversAnswerTheGuidesOwnQuestions walks the guide with another program and holds each driver's list to what it
+// asked, in that order. A question the guide no longer asks leaves a hosted run waiting until its time is up.
+func TestHostedDriversAnswerTheGuidesOwnQuestions(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 is not installed")
+	}
+	const list = `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("driver", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+for ask, _ in getattr(module, sys.argv[2]):
+    print(ask.decode())
+`
+	asked := map[string][]string{}
+	for path, name := range map[string]string{
+		"../../test/hosted/mac/mac-install-ci.py": "GUIDE",
+		"../../scripts/windows-hosted-guest.py":   "GUIDE",
+	} {
+		out, err := exec.Command(py, "-I", "-c", list, path, name).Output()
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		asked[path] = strings.Split(strings.TrimSpace(string(out)), "\n")
+	}
+	f := onFixture(t, "fresh")
+	noLogins(t)
+	fakeProgram(t, "python3")
+	t.Chdir(f.Home) // where a VM's shell starts: no project, so the guide asks for one
+	code, drawn, errs := runGuide(t, "5\npython3 -V\n1\nc\n4\n")
+	if code != 0 {
+		t.Fatalf("the guide ended with %d\n%s\n%s", code, drawn, errs)
+	}
+	for path, questions := range asked {
+		rest := drawn
+		for _, q := range questions {
+			if q == "Overwrite it" { // asked only where rules of that name are there already
+				continue
+			}
+			_, after, found := strings.Cut(rest, q)
+			if !found {
+				t.Errorf("%s waits for %q, which the guide does not ask there:\n%s", path, q, drawn)
+				break
+			}
+			rest = after
+		}
 	}
 }

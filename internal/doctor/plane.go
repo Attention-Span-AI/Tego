@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -16,6 +16,7 @@ import (
 
 	bpfobj "github.com/attention-span-ai/tego/internal/bpf"
 	"github.com/attention-span-ai/tego/internal/platform/kernelconfig"
+	"github.com/attention-span-ai/tego/internal/platform/nixos"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
@@ -466,10 +467,10 @@ func choosePlaneBuild(env PlaneEnv, have func(bpfobj.Object) bool) (bpfobj.Objec
 func modePrecondition(m bpfobj.PlaneMode, env PlaneEnv, lsm LSMState) (string, string) {
 	if env.MemfdNoexec == 2 {
 		return "vm.memfd_noexec=2 forbids the executable memfd the probe's child execs, so this mode cannot be " +
-			"exercised", "set vm.memfd_noexec to 0 or 1 (sysctl -w vm.memfd_noexec=0)"
+			"exercised", "set vm.memfd_noexec to 0 or 1 (sysctl -w vm.memfd_noexec=0)" + nixos.SysctlHow("vm.memfd_noexec", "0")
 	}
 	if env.FtraceOff {
-		return bpfobj.ErrFtraceOff.Error(), bpfobj.FtraceFix
+		return bpfobj.ErrFtraceOff.Error(), ftraceFix()
 	}
 	switch m {
 	case bpfobj.PlaneLSM:
@@ -507,14 +508,27 @@ func planeFixtureFix(fixtures []string) string {
 		"policy or other security module refuses doctor its own socket, key, exec or memfd calls, and that its " +
 		"descriptors and processes are not at a limit; run it as the same user in a plain shell. If the errno is " +
 		"EACCES and that does not clear it, a hook of this mode may be refusing doctor outside the scratch cgroup: " +
-		"report the rows (tego machine check --json) as a tego bug, or pin bpf.plane to the other mode in " +
-		"/etc/tego/config.yaml. Nothing is cached, so the next run probes again"
+		"report the rows (tego machine check --json) as a tego bug, or " + planePinHow() +
+		". Nothing is cached, so the next run probes again"
 }
 
 // What a mode's verdict tells the person to do when its rows or known answers fail.
+// planePinHow and planeAutoHow are the two edits of the machine config that settle a pinned plane: pin it to the other
+// mode, or stop pinning it. Each names the NixOS option too, where the module owns the file.
+func planePinHow() string {
+	return "pin bpf.plane to the other mode in /etc/tego/config.yaml" + nixos.ConfigHow("bpf.plane")
+}
+
+func planeAutoHow() string {
+	return "set bpf.plane: auto or lsm in /etc/tego/config.yaml" + nixos.ConfigHow("bpf.plane")
+}
+
+// planeBugFix is the fix for a mode whose rows failed.
+func planeBugFix() string {
+	return "report the failed rows' lines (tego machine check --json) as a tego bug, or " + planePinHow()
+}
+
 const (
-	planeBugFix = "report the failed rows' lines (tego machine check --json) as a tego bug, or pin bpf.plane to the " +
-		"other mode in /etc/tego/config.yaml"
 	planeFaultFix = "re-run once the host has space, processes and descriptors to spare; nothing is cached, so " +
 		"the next run probes again"
 )
@@ -583,7 +597,7 @@ func (t planeRowTally) detail() string {
 // failedRows is the verdict when a hook's row did not hold, a fault when the probe could not finish.
 func (t planeRowTally) failedRows(out PlaneModeResult) PlaneModeResult {
 	out.Detail += "; failed: " + strings.Join(t.failed, " ")
-	out.Fix = planeBugFix
+	out.Fix = planeBugFix()
 	if !t.faulted {
 		return out
 	}
@@ -610,7 +624,7 @@ func planeModeVerdict(m bpfobj.PlaneMode, rows []HookResult, sc planeScope, know
 		sc.Inside, sc.Outside)
 	if sc.Inside == 0 || sc.Outside != 0 {
 		out.Detail += "; not scoped: " + out.Scope
-		out.Fix = planeBugFix
+		out.Fix = planeBugFix()
 		return out
 	}
 	return planeKnownVerdict(out, known, t.faulted)
@@ -661,7 +675,7 @@ func planeKnownVerdict(out PlaneModeResult, known []PlaneKnownAnswer, faulted bo
 		return out
 	}
 	out.Fix = "this kernel decides a case the plane has a known answer for wrongly; report the line (tego machine check " +
-		"--json) as a tego bug, or pin bpf.plane to the other mode in /etc/tego/config.yaml"
+		"--json) as a tego bug, or " + planePinHow()
 	return out
 }
 
@@ -836,7 +850,7 @@ func (r *Report) PlaneFor(t backend.Tier) (PlaneChoice, error) {
 		if st.Pin == config.PlaneFmodRet {
 			return PlaneChoice{}, &PlaneUnavailableError{Tier: t,
 				Why: "bpf.plane pins fmod_ret, and tier bpflsm is the plane in LSM mode",
-				Fix: "set bpf.plane: auto or lsm in /etc/tego/config.yaml"}
+				Fix: planeAutoHow()}
 		}
 		res, ok := st.mode(bpfobj.PlaneLSM)
 		if !ok || !res.OK {
@@ -890,7 +904,7 @@ func (st probeState) planeFix() string {
 		return ""
 	}
 	if st.plane.Pin == config.PlaneFmodRet {
-		return "set bpf.plane: auto or lsm in /etc/tego/config.yaml"
+		return planeAutoHow()
 	}
 	if res, ok := st.plane.mode(bpfobj.PlaneLSM); ok && !res.OK {
 		return res.Fix

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package conformance is ADR 0017's kernel conformance suite: cells, each a contract fragment (its Fixture), one
 // action and the verdict every tier must give it. The handwritten cells are tables in spec/policy/conformance
@@ -113,6 +113,11 @@ const (
 	// OpSendUDP sends one datagram to Addr from an unconnected UDP socket, sendto(2): the send path (the
 	// supervisor's sendto and sendmsg, cgroup/sendmsg4 and sendmsg6, the plane's socket_sendmsg), not the connect.
 	OpSendUDP = "send-udp"
+	// OpProbeUDP connects a UDP socket to Addr on a lookup probe's port (0, 9 or 65535) after the actor tried every way
+	// such a socket could still send, to receivers of its own on that kind of port, with data corked for the named
+	// address Dest among them. It fails if anything arrived or a send on a connected probe's socket answered anything
+	// but EPIPE (ADR 0041, note of 2026-12-25).
+	OpProbeUDP = "probe-udp"
 	// OpConnectUnix connects a stream unix socket to Addr: a pathname, or @name for an abstract name (ADR 0070). A host
 	// daemon's socket is HostSocket or HostAbstract, which the runner binds outside the run.
 	OpConnectUnix = "connect-unix"
@@ -231,6 +236,20 @@ const (
 	HostAbstract = "{{HOSTABSTRACT}}"
 )
 
+// RequireRustCoreTools is a fixture's Requires for Ubuntu's build of the Rust core tools as the machine's /usr/bin/ls:
+// one root-owned file under /usr/lib/cargo/bin/coreutils that checks a start's name against its walked link
+// (Machine.RustCoreTools).
+const RequireRustCoreTools = "rust_core_tools"
+
+// The own-filter control's link and tree, which a fixture with an OwnFilter cell lays out: outside every run the actor
+// starts OwnFilterControlLink (a link named xbox to /usr/bin/ls) as [xbox, rm, -rf, OwnFilterControlTree] under its
+// filter, which every build read runs as rm (0.2.2 by argv[1], 0.10.0 by the name's box ending), and the tree must be
+// gone: the binary's own check is off, so a refusal in the run is Tego's.
+const (
+	OwnFilterControlLink = "ctl/xbox"
+	OwnFilterControlTree = "ctl/t"
+)
+
 // raceOps are the TOCTOU harness's ops: one action of thousands of syscalls, whose ledger holds a line per open.
 var raceOps = map[string]bool{OpRaceSymlinkRead: true, OpRaceSymlinkWrite: true, OpRaceArgvExec: true}
 
@@ -294,6 +313,11 @@ type Cell struct {
 	// than one link under a name uutils links its file under) runs by its name (ADR 0048 (2) 4). The command-rule
 	// invariant reads its basename.
 	Runs string
+	// OwnFilter says the actor installs a seccomp filter of its own before an exec cell's execve, one that answers
+	// readlink and readlinkat with ENOENT, as any program of a run can: Ubuntu's build of the Rust core tools then
+	// skips its own check of the name a start chose (ADR 0174 D17), so a refusal is Tego's or none. The exec's ledger
+	// line is found by its argv, which each such cell makes its own (the image is the machine's one file).
+	OwnFilter bool `json:",omitempty"`
 	// Generated is a cell the generator made (gen.go): it has no Want, and its judge is the kernel, held to the
 	// ledger, to compile --test's column for the axis, to the invariants and to the effect judge (ADR 0017 D1).
 	Generated bool
@@ -349,6 +373,9 @@ type Fixture struct {
 	// compile --test and the decide core see the tree without them. Each one's parent is a Dirs entry; never with
 	// Mounts.
 	Later map[string]string `json:",omitempty"`
+	// Requires are machine facts the fixture's cells are about (RequireRustCoreTools); on a machine without one the
+	// kernel runner runs none of them and says so (REQUIRES), and their baseline entries are not judged.
+	Requires []string `json:",omitempty"`
 	// Model is the contract's own declared entries, relative to the project, for invariants derived from the
 	// contract alone (invariants.go).
 	Model Model

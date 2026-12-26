@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -12,6 +12,7 @@ import (
 // A repeated source does not establish filesystem identity. Keep it a warning, and pin the limit that a second
 // superblock is outside the alias search even when its network source has exactly the same spelling.
 func TestCompileWarnsForRepeatedNetworkSourceSeparateFilesystems(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, fs, dev, source string
 		warn                  bool

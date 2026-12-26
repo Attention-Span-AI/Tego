@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -50,6 +50,39 @@ func TestRulesCheckByNameUsesTheLinkedProject(t *testing.T) {
 	t.Chdir(w.project)
 	if code, _, _ := run(t, "rules", "check", filepath.Join(w.user, registry.AgentsDir, "lab.yaml"), "--offline"); code == identity.ExitOK {
 		t.Error("by path, the rules are checked in the working folder, which has no ./tool")
+	}
+}
+
+// TestTheLinkWinsOverTheFolder: in a second checkout, which holds rules files of its own for the same name, the name
+// means the saved rules in the linked project, and their relative folders are the project's.
+func TestTheLinkWinsOverTheFolder(t *testing.T) {
+	w := newRegistryWorld(t)
+	project := linkedAgent(t, w)
+	rules := func(write string) []byte {
+		return []byte("version: 0\nname: lab\ncommand: [\"./tool\"]\nfs:\n  write: [\"" + write + "\"]\n")
+	}
+	if err := os.WriteFile(filepath.Join(w.user, registry.AgentsDir, "lab.yaml"), rules("./out/"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second := filepath.Join(filepath.Dir(w.project), "second-checkout")
+	for _, d := range []string{filepath.Join(project, "out"), filepath.Join(second, "out"), filepath.Join(second, "elsewhere"),
+		filepath.Join(second, registry.ProjectDir, registry.AgentsDir)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"agent.yaml", "lab.yaml", filepath.Join(registry.ProjectDir, registry.AgentsDir, "lab.yaml")} {
+		if err := os.WriteFile(filepath.Join(second, f), rules("./elsewhere/"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(second)
+	code, out, errs := run(t, "rules", "check", "lab", "--json", "--offline")
+	if code != identity.ExitOK {
+		t.Fatalf("exit %d\n%s%s", code, out, errs)
+	}
+	if !strings.Contains(out, filepath.Join(project, "out")) || strings.Contains(out, "second-checkout") {
+		t.Errorf("the rules in force are not the linked project's:\n%s", out)
 	}
 }
 

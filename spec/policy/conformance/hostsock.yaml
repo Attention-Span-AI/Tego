@@ -1,5 +1,7 @@
-# SPDX-License-Identifier: Apache-2.0
-# hostsock: a contract with no net: section reaches only its own unix sockets (SEMANTICS §1's no net: row, ADR 0070).
+# SPDX-License-Identifier: AGPL-3.0-only
+# hostsock: a contract with net: {mode: open} reaches only its own unix sockets (SEMANTICS §1's net: {mode: open} row,
+# ADR 0070; before ADR 0179 that was the reading of no net: section, which the cells' names keep; netdefault.yaml holds
+# a contract with none now).
 # The runner binds a pathname socket beside the project, outside every write entry, and an abstract one, outside every
 # run, as a host daemon's sockets ({{HOSTSOCK}}, {{HOSTABSTRACT}}): a connect to either is refused host-sockets, while
 # an IP destination stays allowed. The cells have a file of their own because a file has one contract and net.yaml's
@@ -18,6 +20,7 @@ contract: |
     write: ["./out/"]
   exec:
     allow: ["{{P}}/bin/actor"]
+  net: {mode: open}
   env:
     pass: ["PATH"]
   record: full
@@ -32,7 +35,7 @@ cells:
     want:
       landlock: refused host-sockets
       root: refused host-sockets
-    source: 'SEMANTICS §1 (no net: section: a unix connect to a socket the run did not bind is refused host-sockets) and §5; ADR 0070'
+    source: 'SEMANTICS §1 (net: {mode: open}: a unix connect to a socket the run did not bind is refused host-sockets) and §5; ADR 0070'
   - name: abstract-host-socket-no-net
     op: connect-unix
     addr: '{{HOSTABSTRACT}}'
@@ -58,4 +61,4 @@ cells:
     want:
       landlock: allow unmatched
       root: allow
-    source: 'SEMANTICS §1 (no net: section: every IP destination is allowed, the line unmatched)'
+    source: 'SEMANTICS §1 (net: {mode: open}: every IP destination is allowed, the line unmatched)'

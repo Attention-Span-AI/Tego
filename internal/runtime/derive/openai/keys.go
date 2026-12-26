@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package openai
 
@@ -23,12 +23,12 @@ type shape struct {
 }
 
 var (
-	chatCache = &shape{names: []string{"cached_tokens"}}
-	chatUse   = &shape{names: []string{"prompt_tokens", "completion_tokens", "prompt_tokens_details"},
+	chatCache = &shape{names: []string{"cached_tokens", "cache_write_tokens"}}
+	chatUse   = &shape{names: []string{"prompt_tokens", "completion_tokens", "prompt_tokens_details", "cached_tokens", "prompt_cache_hit_tokens"},
 		nested: map[string]*shape{"prompt_tokens_details": chatCache}}
 	chatShape = &shape{names: []string{"id", "model", "usage"}, nested: map[string]*shape{"usage": chatUse}}
 
-	respCache = &shape{names: []string{"cached_tokens"}}
+	respCache = &shape{names: []string{"cached_tokens", "cache_write_tokens"}}
 	respUse   = &shape{names: []string{"input_tokens", "output_tokens", "input_tokens_details"},
 		nested: map[string]*shape{"input_tokens_details": respCache}}
 	respShape  = &shape{names: []string{"id", "model", "usage"}, nested: map[string]*shape{"usage": respUse}}

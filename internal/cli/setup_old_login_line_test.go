@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -78,8 +78,8 @@ func TestSaveLoginTouchesNoStartupFile(t *testing.T) {
 	}
 }
 
-// TestGuideSavesTheLoginWithoutTouchingTheShell: the whole guide, the person answering yes to "Save the login", leaves
-// every start-up file as it was.
+// TestGuideSavesTheLoginWithoutTouchingTheShell: the whole guide, which saves the login the person gives, leaves every
+// start-up file as it was.
 func TestGuideSavesTheLoginWithoutTouchingTheShell(t *testing.T) {
 	f := onFixture(t, "fresh")
 	noLogins(t)
@@ -87,7 +87,7 @@ func TestGuideSavesTheLoginWithoutTouchingTheShell(t *testing.T) {
 	t.Chdir(f.Home)
 	rc := "# my bashrc\nalias ll='ls -l'\n"
 	writeFile(t, filepath.Join(f.Home, ".bashrc"), rc)
-	code, out, errs := runGuide(t, "2\n2\nsk-test-123\n1\n1\n1\n")
+	code, out, errs := runGuide(t, "2\n1\n\n2\nsk-test-123\n")
 	if code != 0 {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
 	}
@@ -168,7 +168,7 @@ func TestStartRemovesTheOldLine(t *testing.T) {
 	fakeProgram(t, "claude")
 	t.Chdir(f.Home)
 	home, rc := oldLineHome(t, f.Home)
-	code, out, errs := runGuide(t, "1\n")
+	code, out, errs := runGuide(t, "1\n\n")
 	if code != 0 {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
 	}
@@ -194,7 +194,7 @@ func TestStartRemovesTheOldLine(t *testing.T) {
 	}
 
 	// A second start finds nothing to do: no second backup, no sentence.
-	code, out, errs = runGuide(t, "1\n")
+	code, out, errs = runGuide(t, "1\n\n")
 	if code != 0 {
 		t.Fatalf("second start: exit %d\n%s\n%s", code, out, errs)
 	}
@@ -219,7 +219,7 @@ func TestStartKeepsALinkedBashrcALink(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dots, "bashrc"), filepath.Join(f.Home, ".bashrc")); err != nil {
 		t.Fatal(err)
 	}
-	if code, out, errs := runGuide(t, "1\n"); code != 0 {
+	if code, out, errs := runGuide(t, "1\n\n"); code != 0 {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
 	}
 	if fi, err := os.Lstat(filepath.Join(f.Home, ".bashrc")); err != nil || fi.Mode()&os.ModeSymlink == 0 {
@@ -243,7 +243,7 @@ func TestStartLeavesAnyOtherBashrcAlone(t *testing.T) {
 			fakeProgram(t, "claude")
 			t.Chdir(f.Home)
 			writeFile(t, filepath.Join(f.Home, ".bashrc"), rc)
-			if code, out, errs := runGuide(t, "1\n"); code != 0 {
+			if code, out, errs := runGuide(t, "1\n\n"); code != 0 {
 				t.Fatalf("exit %d\n%s\n%s", code, out, errs)
 			}
 			if got := readFileText(t, filepath.Join(f.Home, ".bashrc")); got != rc {

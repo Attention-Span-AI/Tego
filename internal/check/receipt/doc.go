@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package receipt builds a run's V1 receipt from its ledger: the time it took, the files it wrote, created,
 // deleted and renamed, where it connected, the programs it ran, the secret-looking or rule-guarded files it read,
@@ -34,8 +34,8 @@
 // the dashboard's highlights use too; a connection is a routine system lookup, counted apart, by
 // internal/check/syslookup, the classifier the dashboard's verdict uses too.
 //
-// Imports: internal/check/mirror, internal/check/measure (Prices, CostText), internal/check/secretpath,
-// internal/check/syslookup, internal/liveblock (SameFileNote), internal/ledger, internal/buildinfo (None), pkg/spec/record, pkg/spec/backend (capability
+// Imports: internal/agentknow (whose folder a written file is in), internal/check/mirror, internal/check/measure (Prices,
+// CostText), internal/check/secretpath, internal/check/syslookup, internal/liveblock (SameFileNote), internal/ledger, internal/buildinfo (None), pkg/spec/record, pkg/spec/backend (capability
 // names), pkg/spec/identity (exit codes)
 // Must not import: internal/runtime, internal/cli, internal/serve, internal/control, pkg/spec/agent
 package receipt

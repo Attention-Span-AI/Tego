@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package execmatch
 
@@ -26,12 +26,26 @@ type IndexOptions struct {
 	Candidates *Candidates
 	// Identities maps the (dev, ino) of a ruled command's resolved file of one link to its tool (interpretation 2).
 	Identities map[ID]string
+	// IdentitiesMore are the other ruled tools that resolve to a file Identities names (ADR 0174: one file, every ruled
+	// name it has, so a deny of one of them is never hidden by an ask or allow of another written after it). Each is read
+	// as Identities' tool is.
+	IdentitiesMore map[ID][]string
 	// Loaders are the (dev, ino) of the host's dynamic loaders (ADR 0048 (3)): a hard link to one
 	// under another name is a loader by its identity, as a symlink to one is by the walked file's name.
 	Loaders map[ID]bool
 	// Unconstrained are tools an implicit grant names (the contract's command, an MCP server's, a #! interpreter of
 	// either, the run command): they keep "any arguments" whatever allow entries say.
 	Unconstrained map[string]bool
+	// Applets maps the (dev, ino) of each GNU single-binary coreutils file the image floor grants and no grant names
+	// whole to the names its grants imply (ADR 0174 D18).
+	Applets map[ID][]string
+	// Uutils maps the (dev, ino) of each file compile recognised as the Rust core tools to what it found of it. Such a file
+	// is decided by the names a start could run under (uutils.go), not by identity, and not by the name it was walked under.
+	Uutils map[ID]UutilsFile
+	// UutilsTools maps the (dev, ino) of each Rust core tools file the image floor grants and no grant names whole to the
+	// tools its grants named, as keys of the coreutils row (ADR 0174 D23). Each such file is in Uutils too, which holds
+	// the names it is linked under.
+	UutilsTools map[ID][]string
 }
 
 // Index is the compiled command rules of one contract: patterns indexed by tool (ADR 0048 (4)). Built once,
@@ -40,6 +54,7 @@ type Index struct {
 	rows  *Rows
 	tools map[string]*toolRules
 	ids   map[ID]string
+	more  map[ID][]string
 	lds   map[ID]bool
 	nz    map[*Row]*Normalizer
 	order []*Pattern
@@ -50,12 +65,24 @@ type Index struct {
 	// mcApplets is mc's Applets as a set, and mcLongest the length of its longest name.
 	mcApplets map[string]bool
 	mcLongest int
+	// uu are the recognised Rust core tools files by identity (uutils.go), uuKeys the keys of every build read and uuLongest
+	// the length of the longest; uuAny stands for an old copy known by an unlinked image's name; mcNameSet is mcNames as a set.
+	uu        map[ID]*uutilsFile
+	uuKeys    map[string]bool
+	uuLongest int
+	uuAny     *uutilsFile
+	mcNameSet map[string]bool
+	// uuConstrained says some recognised file starts only as the tools its grants named (uutilsFile.allow).
+	uuConstrained bool
+	// applets are the constrained GNU files and the program names each may start under (applets.go).
+	applets map[ID]map[string]bool
 }
 
 // NewIndex builds an index over patterns, in the order the contract lists them. A bare allow entry naming the tool by
 // name lifts its constraint; one naming a path does not.
 func NewIndex(rows *Rows, patterns []*Pattern, opts IndexOptions) *Index {
-	ix := &Index{rows: rows, tools: map[string]*toolRules{}, ids: opts.Identities, lds: opts.Loaders, nz: map[*Row]*Normalizer{}, order: patterns}
+	ix := &Index{rows: rows, tools: map[string]*toolRules{}, ids: opts.Identities, more: opts.IdentitiesMore, lds: opts.Loaders, nz: map[*Row]*Normalizer{}, order: patterns,
+		applets: appletSets(opts.Applets)}
 	lifted := map[string]bool{}
 	for t := range opts.Unconstrained {
 		lifted[t] = true
@@ -111,6 +138,7 @@ func NewIndex(rows *Rows, patterns []*Pattern, opts IndexOptions) *Index {
 		}
 	}
 	ix.initMulticall()
+	ix.initUutils(opts.Uutils, opts.UutilsTools)
 	return ix
 }
 
@@ -179,7 +207,7 @@ func (ix *Index) Rows() *Rows { return ix.rows }
 func (ix *Index) Patterns() []*Pattern { return ix.order }
 
 // Empty reports whether the index holds no command rule.
-func (ix *Index) Empty() bool { return ix == nil || len(ix.tools) == 0 }
+func (ix *Index) Empty() bool { return ix == nil || len(ix.tools) == 0 && !ix.HasApplets() }
 
 // Ruled reports whether some pattern names the tool.
 func (ix *Index) Ruled(tool string) bool {
@@ -239,6 +267,9 @@ func (ix *Index) Guarded(f *Facts) bool {
 		if _, ok := ix.ids[f.ID]; ok {
 			return true
 		}
+	}
+	if ix.appletsGuardedBy(f) || ix.uutilsConstrains(f) {
+		return true
 	}
 	if f.Form == FormScript {
 		// A long supplied chain can exhaust the interpretation bound even when
@@ -397,6 +428,9 @@ func (r Result) MatchName() string {
 // else any ask match refuses as a reserved ask, else a constrained tool's invocation that no allow entry matches
 // definitely and no allowed entry's helper closure admits is refused as unlisted, else the exec is allowed (by an
 // entry, when a constrained tool's entry admitted it). The image floor decides before, and the gate after.
+//
+// A change to the order of these steps, or a new step, re-checks pkg/spec/agentdiff/commands.go: its commandsAtMost
+// orders two tables by what this decision does, and each of its conditions rests on the steps as they are.
 func (ix *Index) Decide(f *Facts) Result {
 	res := Result{K: len(f.Argv), Final: true}
 	if ix.Empty() || !ix.Guarded(f) {
@@ -458,13 +492,35 @@ func (ix *Index) decide(f *Facts) Result {
 			return r
 		}
 	}
+	// A constrained core tools file starts only as a tool its grants named (applets.go, uutils.go), whatever the allow
+	// entries say.
+	if r, refused := ix.coreRefusal(f); refused {
+		return r
+	}
 	// A dispatcher the bounds left unresolved could still reach any ruled tool, so the exec is refused before any
 	// allow or unmatched verdict (ADR 0048 (2)): fail closed, command-unresolved, via overflow.
 	if overflow {
 		return Result{Outcome: OutcomeRefused, Overflow: true, Via: ViaOverflow, Guarded: true, Final: true, K: len(f.Argv)}
 	}
+	// denyFinal is what the readings deny and ask entries met need for the decision to hold with more argv.
+	denyFinal := ix.dispatchSettled(invs) && ix.denySettled(mc)
+	if e, ok := ix.exactFacts(f); ok {
+		// The allow side reads a constrained core tools file's start as its one program (applets.go); the readings the
+		// deny and ask entries met must settle too.
+		denyFinal = denyFinal && ix.settled(invs, nil)
+		invs = ix.Interpretations(&e)
+		res.Guarded = false
+		for i := range invs {
+			switch {
+			case invs[i].Via == ViaOverflow:
+				return Result{Outcome: OutcomeRefused, Overflow: true, Via: ViaOverflow, Guarded: true, Final: true, K: len(f.Argv)}
+			case ix.Ruled(invs[i].Tool):
+				res.Guarded = true
+			}
+		}
+	}
 	if !res.Guarded {
-		res.Final = f.ArgvComplete || ix.dispatchSettled(invs) && ix.denySettled(mc)
+		res.Final = f.ArgvComplete || denyFinal && ix.dispatchSettled(invs)
 		return res
 	}
 	var allowed *Result
@@ -486,10 +542,10 @@ func (ix *Index) decide(f *Facts) Result {
 	}
 	if allowed != nil {
 		allowed.Guarded, allowed.K = true, len(f.Argv)
-		allowed.Final = f.ArgvComplete || ix.settled(invs, allowed) && ix.denySettled(mc)
+		allowed.Final = f.ArgvComplete || ix.settled(invs, allowed) && denyFinal
 		return *allowed
 	}
-	res.Final = f.ArgvComplete || ix.settled(invs, nil) && ix.denySettled(mc)
+	res.Final = f.ArgvComplete || ix.settled(invs, nil) && denyFinal
 	return res
 }
 

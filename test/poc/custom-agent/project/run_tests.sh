@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # run_tests.sh -- the toy project's "test suite" (README.md): it fails while a source file still carries a FIXME marker,
 # and names the file, as a failing test does. It is a program of its own, which the agent starts, and it uses bash

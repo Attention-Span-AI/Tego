@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -14,6 +14,7 @@ import (
 // on a run whose launcher made the words mark, says it as it says a program, and is refused in the launcher's words
 // (nothing written, never the whole program's block) on a run without it; Remove takes it away by another spelling.
 func TestBlockNowTakesACommandsWords(t *testing.T) {
+	t.Parallel()
 	s, c, dir := liveFenceServer(t)
 	post1 := func(path, value string) string {
 		return follow(t, s, c, post(s, "/runs/"+adjRun+"/"+path, url.Values{"csrf": {s.csrf}, "kind": {"exec"}, "value": {value}}, own, "", c))
@@ -49,6 +50,7 @@ func TestBlockNowTakesACommandsWords(t *testing.T) {
 // block is refused in the terminal's own words ("Not done: ...") on a run whose plane holds file blocks and whose
 // launcher has not made the plane clock mark, and nothing is written; with the mark it is taken.
 func TestUnblockForAWhileOfAFileBlockNeedsThePlaneClock(t *testing.T) {
+	t.Parallel()
 	s, c, dir := liveFenceServer(t)
 	post1 := func(path string, v url.Values) string {
 		v.Set("csrf", s.csrf)

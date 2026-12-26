@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Tests timing-budgets.sh's runs and its decision, with a stand-in for go whose test binaries print canned -test.v
 # output, so nothing is compiled or measured. A fake tree's package directory holds out.txt, what its binary prints,

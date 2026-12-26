@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rule
 
@@ -13,6 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/attention-span-ai/tego/pkg/spec/record"
+	"github.com/attention-span-ai/tego/pkg/spec/subpath"
 )
 
 // Request is one "make this a rule".
@@ -74,6 +75,37 @@ func nothing(f string, a ...any) error {
 }
 func refuse(f string, a ...any) error {
 	return fmt.Errorf("%w: "+f, append([]any{ErrRefused}, a...)...)
+}
+
+// noNetDefault is what a contract with no net: section gives its run (ADR 0179): the default section, which lists the
+// models' hosts and which no line of the file spells. It speaks of the file, which is all a plan reads: under a
+// profile that writes a net: section the run has that one, not the default.
+const noNetDefault = "this file has no net: section, so unless a profile it extends writes one, every destination but Tego's own and its models' hosts is refused"
+
+// noNetFirstEntry refuses the first entry (what) of an absent net: section. The section it would start replaces the
+// default one, the models' hosts with it, so the edit would refuse a host the run reaches now.
+func noNetFirstEntry(what string) error {
+	return refuse("%s; %s would replace that default, the models' hosts with it: write the net: section yourself "+
+		"(net.allow names each host, net: {mode: open} allows every destination)", noNetDefault, what)
+}
+
+// noNetNarrower refuses a block under an absent net: section: the default refuses the destination already, or
+// admits it as a model's host, which the file has no entry to remove for.
+func noNetNarrower() error {
+	return refuse("%s already, and no line of this file spells that default to narrow it: write the net: section yourself", noNetDefault)
+}
+
+// netOpen reports whether the file writes net: {mode: open}, which the compiler refuses beside any other net: key.
+func netOpen(top *yaml.Node) bool {
+	sec, _ := lookup(top, "net")
+	mode, _ := lookup(sec, "mode")
+	return mode != nil && mode.Kind == yaml.ScalarNode && mode.Value == "open"
+}
+
+// netOpenEntry refuses an entry (what) beside net: {mode: open}, a plan the compiler would refuse as a contradiction.
+func netOpenEntry(what string) error {
+	return refuse("this file has net: {mode: open}, which allows every destination and takes no other net: key, so %s "+
+		"cannot go beside it: write the net: section yourself, with net.allow naming each host the agent needs", what)
 }
 
 // notFinished is what a compiler's refusal says about itself when the compile did not finish (it ran out of time, or
@@ -182,8 +214,8 @@ func sentences(top *yaml.Node, text []byte, r resolver, changes []Change) []Sent
 		if !slices.Contains(editKeys, c.Key) {
 			continue
 		}
-		s, _ := describe(plannedChange{Change: c}, before, now)
-		if !slices.ContainsFunc(out, func(o Sentence) bool { return o.Before == s.Before && o.After == s.After && o.Direction == s.Direction }) {
+		s := describe(c, before, now)
+		if !slices.ContainsFunc(out, func(o Sentence) bool { return o.Before == s.Before && o.After == s.After }) {
 			out = append(out, s)
 		}
 	}
@@ -234,7 +266,7 @@ func (p *planner) askedBy(key string) (string, bool) {
 func (p *planner) dropUnder(key, s string) int {
 	n := 0
 	for _, e := range list(p.top, key) {
-		if within(p.resolve(e), s) {
+		if subpath.Within(p.resolve(e), s) {
 			p.remove(key, e)
 			n++
 		}
@@ -250,11 +282,12 @@ func (p *planner) denyRead(s, spelling string) {
 	p.add("fs.deny_read", spelling)
 }
 
-// spelledHere refuses an ask entry the event names that this file does not spell (a profile's).
+// spelledHere refuses an ask entry the event names that this file does not spell: a profile's, or one an earlier change
+// of this file removed (the line of an older run copy still names it), so the words name both.
 func (p *planner) spelledHere(key, e string) error {
 	if !slices.Contains(list(p.top, key), e) {
-		return refuse("%s was decided by %s, which this file does not spell (a profile's entry); tego rule never "+
-			"changes it", p.t.What(), p.t.Rule)
+		return refuse("%s was decided by %s, which this file does not spell now: a profile's entry, which tego rule "+
+			"never changes, or one an earlier change removed (the change history says)", p.t.What(), p.t.Rule)
 	}
 	return nil
 }
@@ -326,8 +359,14 @@ func (p *planner) decidedBy(keys ...string) (key, entry string, err error) {
 		return "", "", nil
 	}
 	if !slices.Contains(list(p.top, k), e) {
+		lift := ""
+		if k == "fs.deny_write" {
+			// The place is the target's own (R20, ADR 0177): a write entry above it, or at a file inside it, leaves it held.
+			lift = ". A built-in protection of a file that runs code later is lifted for one place by naming that place in fs.write " +
+				"yourself: " + e + " itself, not a folder above it or a file inside it"
+		}
 		return k, e, refuse("%s was decided by %s, which this file does not spell (a built-in protection, a profile's "+
-			"entry or tego's own); tego rule never changes it", p.t.What(), p.t.Rule)
+			"entry or tego's own); tego rule never changes it%s", p.t.What(), p.t.Rule, lift)
 	}
 	return k, e, nil
 }
@@ -368,7 +407,7 @@ func (p *planner) planRead() (string, error) {
 			return p.neverRead(s, what, askE)
 		}
 		if p.t.Refused {
-			return "", nothing("the read of %s was already refused (%s)", p.t.Path, p.t.Rule)
+			return "", nothing("the read of %s was already refused (%s)", p.t.Path, p.t.because())
 		}
 		p.denyRead(s, p.spell(s))
 		return "refuse reads of " + what, nil
@@ -385,7 +424,7 @@ func (p *planner) planRead() (string, error) {
 				return "", nothing("the read of %s is already asked about (%s)", p.t.Path, p.t.Rule)
 			}
 			if k == "" {
-				return "", refuse("the read of %s was refused by %s, which tego rule cannot turn into a question", p.t.Path, p.t.Rule)
+				return "", refuse("the read of %s was refused by %s, which tego rule cannot turn into a question", p.t.Path, p.t.decider())
 			}
 			if err := p.narrow(e, s); err != nil {
 				return "", err
@@ -404,7 +443,7 @@ func (p *planner) planRead() (string, error) {
 		return "", err
 	}
 	if k == "" {
-		return "", refuse("the read of %s was refused by %s, which tego rule does not lift", p.t.Path, p.t.Rule)
+		return "", refuse("the read of %s was refused by %s, which tego rule does not lift", p.t.Path, p.t.decider())
 	}
 	if err := p.narrow(e, s); err != nil {
 		return "", err
@@ -462,7 +501,7 @@ func (p *planner) neverRead(s, what, e string) (string, error) {
 	// that "already never allowed" would be a false assurance that also hides the narrowing below. Without this
 	// check spelledHere would wrongly call the moved entry a profile's.
 	for _, d := range list(p.top, "fs.deny_read") {
-		if rd := p.resolve(d); rd != "" && within(s, rd) && !p.reopenedBetween(rd, s) {
+		if rd := p.resolve(d); rd != "" && subpath.Within(s, rd) && !p.reopenedBetween(rd, s) {
 			return "", nothing("reads of %s are already never allowed: this file refuses them (fs.deny_read[%s])", what, d)
 		}
 	}
@@ -473,7 +512,7 @@ func (p *planner) neverRead(s, what, e string) (string, error) {
 		}
 		p.denyRead(s, e)
 		return "refuse reads of " + what + " without asking you first", nil
-	case within(s, r):
+	case subpath.Within(s, r):
 		p.denyRead(s, p.spell(s))
 		return "refuse reads of " + what + " without asking you first (the rest of " + e + " still asks)", nil
 	}
@@ -487,7 +526,7 @@ func (p *planner) neverRead(s, what, e string) (string, error) {
 func (p *planner) reopenedBetween(rd, s string) bool {
 	for _, k := range []string{"fs.write", "fs.ask_read"} {
 		for _, e := range list(p.top, k) {
-			if r := p.resolve(e); r != "" && r != rd && within(r, rd) && within(s, r) {
+			if r := p.resolve(e); r != "" && r != rd && subpath.Within(r, rd) && subpath.Within(s, r) {
 				return true
 			}
 		}
@@ -509,12 +548,12 @@ func (p *planner) neverWrite(s, what, e string) (string, error) {
 		return "", refuse("the entry %q names a path under the home, and no home was given to read it", e)
 	}
 	for _, w := range list(p.top, "fs.write") {
-		if within(s, p.resolve(w)) {
+		if subpath.Within(s, p.resolve(w)) {
 			p.add("fs.deny_write", p.spell(s))
 			return "refuse writes to " + what + writeEntryNote, nil
 		}
 	}
-	if within(s, r) && s != r {
+	if subpath.Within(s, r) && s != r {
 		p.add("fs.deny_write", p.spell(s))
 		return "refuse writes to " + what + " without asking you first (the rest of " + e + " still asks)", nil
 	}
@@ -527,15 +566,31 @@ func (p *planner) neverWrite(s, what, e string) (string, error) {
 	// nearest entry wins), so dropping the asks above it cannot refuse what it allows: the effect said below would not
 	// be true of the next run. Say so and let the person name the entry they mean.
 	for _, w := range list(p.top, "fs.write") {
-		if rw := p.resolve(w); rw != "" && rw != s && within(rw, s) {
+		if rw := p.resolve(w); rw != "" && rw != s && subpath.Within(rw, s) {
 			return "", refuse("the entry fs.write[%s] beneath %s still allows its own subtree after the asks go, so this would not "+
 				"refuse every write under %s: name the entry you mean (%s), or remove that write entry first", w, what, what, w)
 		}
 	}
 	if p.dropUnder("fs.ask", s) == 0 {
-		return "", refuse("no fs.ask entry of this file lies at or beneath %s; %s was decided by %s", s, p.t.Path, p.t.Rule)
+		return "", refuse("no fs.ask entry of this file lies at or beneath %s; %s was decided by %s", s, p.t.Path, p.t.decider())
 	}
 	return "refuse writes to " + what + " without asking you first" + writeEntryNote, nil
+}
+
+// writeEntryAt is this file's own fs.write entry that names the place s and allowed the event, with no other fs.write
+// entry of the file above s that would still allow it once this one is gone: "" when there is none, so a refusal of s
+// is a deny_write beneath or beside the grants instead.
+func (p *planner) writeEntryAt(s string) string {
+	k, e, ok := ruleEntry(p.t.Rule)
+	if !ok || k != "fs.write" || !slices.Contains(list(p.top, "fs.write"), e) || p.resolve(e) != s {
+		return ""
+	}
+	for _, w := range list(p.top, "fs.write") {
+		if w != e && subpath.Within(s, p.resolve(w)) {
+			return ""
+		}
+	}
+	return e
 }
 
 func (p *planner) planWrite() (string, error) {
@@ -554,7 +609,13 @@ func (p *planner) planWrite() (string, error) {
 			return p.neverWrite(s, what, askE)
 		}
 		if p.t.Refused {
-			return "", nothing("the write to %s was already refused (%s)", p.t.Path, p.t.Rule)
+			return "", nothing("the write to %s was already refused (%s)", p.t.Path, p.t.because())
+		}
+		if e := p.writeEntryAt(s); e != "" {
+			// An fs.deny_write at the place of an fs.write entry is a contradiction the compiler refuses: the grant
+			// that allowed the write goes instead, and the write is outside the contract again.
+			p.remove("fs.write", e)
+			return "refuse writes to " + what + " (the entry fs.write[" + e + "] that allowed them goes)", nil
 		}
 		p.add("fs.deny_write", p.spell(s))
 		return "refuse writes to " + what, nil
@@ -613,7 +674,7 @@ func (p *planner) planExec() (string, error) {
 	}
 	if p.req.Action == Block {
 		if p.t.Refused {
-			return "", nothing("running %s was already refused (%s)", prog, p.t.Rule)
+			return "", nothing("running %s was already refused (%s)", prog, p.t.because())
 		}
 		if isOwn {
 			return "", refuse("%s is the run's own command; blocking it would stop every run of this contract", prog)
@@ -634,6 +695,13 @@ func (p *planner) planExec() (string, error) {
 		return "", nothing("running %s was already allowed", prog)
 	}
 	k, e, ok := ruleEntry(p.t.Rule)
+	if ok && k == "exec.args" && listsCommandsOf(p.top, e) {
+		// An exec.allow entry for the program's path does not lift a tool's command list (execmatch.NewIndex): the
+		// entry would change nothing for this command. The command scope adds the command itself (allowUnlisted). A GNU
+		// core-tool applet refused under its name (execmatch appletRefusal) has no list here; the entry below admits it.
+		return "", refuse("running %s was refused by %s: the rules allow %s only for the commands they list, and an entry "+
+			"for the program does not change that; allow the command instead, where that scope is offered", prog, p.t.Rule, e)
+	}
 	if ok && k == "exec.deny" {
 		if !slices.Contains(list(p.top, k), e) {
 			return "", refuse("running %s was refused by %s, which this file does not spell; tego rule never changes it", prog, p.t.Rule)
@@ -645,10 +713,19 @@ func (p *planner) planExec() (string, error) {
 		return "allow " + base + " to run", nil
 	}
 	if !allowKey {
-		return "", refuse("this contract has no exec.allow list; running %s was refused by %s, which tego rule does not lift", prog, p.t.Rule)
+		return "", refuse("this contract has no exec.allow list; running %s was refused by %s, which tego rule does not lift", prog, p.t.decider())
 	}
 	p.add("exec.allow", prog)
 	return "allow " + prog + " to run", nil
+}
+
+// listsCommandsOf reports whether this file's exec.allow gives tool a command list: an entry that names the tool and a
+// command ("kubectl get"). The planner reads the file alone, so a list a profile gives is not seen.
+func listsCommandsOf(top *yaml.Node, tool string) bool {
+	return slices.ContainsFunc(list(top, "exec.allow"), func(e string) bool {
+		word, rest, ok := strings.Cut(strings.TrimSpace(e), " ")
+		return ok && strings.TrimSpace(rest) != "" && path.Base(word) == tool
+	})
 }
 
 func (p *planner) planNet() (string, error) {
@@ -673,11 +750,13 @@ func (p *planner) planNet() (string, error) {
 		return "allow connections to " + e, nil
 	}
 	if !has(p.top, "net") {
-		if p.req.Action == Allow {
-			return "", nothing("this contract has no net: section, so the network is not restricted")
+		if p.req.Action == Block {
+			return "", noNetNarrower()
 		}
-		return "", refuse("this contract has no net: section, so the run's network is not restricted; adding one would " +
-			"refuse every other destination: write the net: section yourself")
+		return "", noNetFirstEntry("a first net: entry")
+	}
+	if netOpen(p.top) && p.req.Action != Block {
+		return "", netOpenEntry("a net.allow or net.ask entry")
 	}
 	switch p.req.Action {
 	case Block, Ask:
@@ -686,31 +765,34 @@ func (p *planner) planNet() (string, error) {
 			if !slices.Contains(list(p.top, k), e) {
 				return "", refuse("%s was allowed by %s, which this file does not spell; tego rule never changes it", d, p.t.Rule)
 			}
-			if e != d {
+			if !sameDest(e, d) {
 				return "", refuse("the entry net.allow[%s] covers more than %s; removing it would block more than this event", e, d)
 			}
 			p.remove(k, e)
 		} else if !p.t.Refused && p.req.Action == Block {
-			return "", refuse("%s was allowed by %s, which tego rule does not narrow", d, p.t.Rule)
+			return "", refuse("%s was allowed by %s, which tego rule does not narrow", d, p.t.decider())
 		}
 		if p.req.Action == Block {
 			if p.t.Refused {
-				return "", nothing("connecting to %s was already refused (%s)", d, p.t.Rule)
+				return "", nothing("connecting to %s was already refused (%s)", d, p.t.because())
 			}
 			return "refuse connections to " + d, nil
 		}
-		if slices.Contains(list(p.top, "net.ask"), d) {
+		ask := AskEntry(d, p.t.Proto)
+		if have := list(p.top, "net.ask"); slices.Contains(have, d) || slices.Contains(have, ask) {
 			return "", nothing("connecting to %s is already asked about", d)
 		}
-		p.add("net.ask", d)
+		p.add("net.ask", ask)
 		return "ask you before it connects to " + d, nil
 	case Allow:
 	}
 	if !p.t.Refused {
 		return "", nothing("connecting to %s was already allowed", d)
 	}
-	if slices.Contains(list(p.top, "net.ask"), d) {
-		p.remove("net.ask", d)
+	for _, e := range list(p.top, "net.ask") {
+		if sameDest(e, d) {
+			p.remove("net.ask", e)
+		}
 	}
 	p.add("net.allow", d)
 	return "allow connections to " + d, nil

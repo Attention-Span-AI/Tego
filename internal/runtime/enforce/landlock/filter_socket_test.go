@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -296,7 +296,7 @@ func TestPrepareInstallsTheSignalArmBelowABI6(t *testing.T) {
 		// No net: section: the unix-only state notifies bind(2), so the supervisor records the run's sockets (ADR 0070).
 		// Every enforcing filter carries R11e's watch arm.
 		want, err := assembleFilter(NativeArch(), filterOpts{abi: abi, memfd: memfdArmFor(rt.Contract, MemfdNoexecSealSupported, false),
-			signals: abi < minSignalScopeABI, procScope: true, unixBinds: true, watches: true})
+			signals: abi < minSignalScopeABI, procScope: true, bpfDeny: true, traceme: true, unixBinds: true, watches: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -308,7 +308,8 @@ func TestPrepareInstallsTheSignalArmBelowABI6(t *testing.T) {
 
 // TestFilterRootTierArm is ADR 0033 (3): at tiers 2 and 3 the filter answers bpf, the module calls and kexec
 // EPERM whatever the contract says, so even a root agent under setuid: true cannot open a pinned map to
-// silence its run or load kernel code. Tier 1 needs no arm: its agent can never be root.
+// silence its run or load kernel code. Tier 1's agent can never be root, and its filter refuses bpf alone
+// (TestFilterBPFArmAtTierLandlock).
 func TestFilterRootTierArm(t *testing.T) {
 	for _, arch := range []Arch{ArchX86_64, ArchARM64} {
 		tab, err := tableFor(arch)

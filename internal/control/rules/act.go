@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -11,8 +11,10 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/check/inforce"
 	"github.com/attention-span-ai/tego/internal/check/rule"
+	"github.com/attention-span-ai/tego/internal/control/draftcompile"
 	"github.com/attention-span-ai/tego/internal/rulefile"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
+	"github.com/attention-span-ai/tego/pkg/spec/agentdiff"
 )
 
 // Scope is what a rule from one event names: a read or written file's folder level (0 the file, 1 its folder, n an
@@ -45,6 +47,8 @@ type ActPlan struct {
 	Refused  bool
 	// Err says why no rule can be made from the line (a run_start, a model call); the panel then offers nothing.
 	Err string
+	// Hint names a rule written by hand that may fit better than one made from the line (rule.OwnServersHint).
+	Hint string
 	// Base is the sha256 of the contract text the plan was made on: the preview renders it and the confirm carries
 	// it back, so the write lands only on the text the person looked at .
 	Base string
@@ -83,6 +87,9 @@ type ActPlan struct {
 	// UndoAck is the acknowledgement of the Undo of a Saved change (Revert), which its form carries when undoing is
 	// not a narrowing.
 	UndoAck string
+	// UndoWord is which way that Undo moves what the next run may do: narrows, widens or mixed, computed from the two
+	// texts (Service.compareUndo). Only a narrowing needs no acknowledgement.
+	UndoWord string
 	// Now are the live blocks "Also apply now" can place for the picked change on running runs of the contract.
 	Now []NowOption
 	// Unresolved are the host names the picked change adds to net.allow or net.ask that did not resolve here
@@ -135,6 +142,9 @@ type LineHint = rulefile.Hint
 // nothing is written.
 func (s *Service) ActOn(ctx context.Context, r ActReq) (*ActPlan, error) {
 	if s.remote() {
+		if r.Write {
+			return remoteWrite[*ActPlan](s, ctx, "ActOn", struct{ R ActReq }{r}, LostWrite{Act: r, Base: r.Base})
+		}
 		return remoteService[*ActPlan](s, ctx, "ActOn", struct{ R ActReq }{r})
 	}
 	hint := r.Hint
@@ -181,6 +191,9 @@ func (a *actRun) plan() (*ActPlan, error) {
 	if err != nil {
 		p.Err = err.Error()
 		return p, nil
+	}
+	if hint := rule.OwnServersHint(found.Event); hint != "" {
+		p.Hint = strings.ToUpper(hint[:1]) + hint[1:] + "."
 	}
 	a.cwd = found.Cwd
 	if a.cwd == "" {
@@ -229,10 +242,14 @@ func (a *actRun) offerChoices(scopes []Scope) {
 		for _, act := range []rule.Action{rule.Block, rule.Ask, rule.Allow} {
 			var chk func([]byte) error
 			if unixLine && act != rule.Block || act == rule.Block && (t.Kind == rule.KindRead || t.Kind == rule.KindWrite) {
-				// A refusal of a name must be one the compiler accepts: a deny_read or deny_write entry for a name
-				// that is not there yet is refused (path-missing), so the effect shown for it is not one a person
-				// can have. The choice says so instead of offering it.
+				// A refusal of a name must be one the compiler accepts: a deny_read entry for a name that is not
+				// there yet is refused (path-missing), as is a deny_write entry whose name cannot be held, so the
+				// effect shown for it is not one a person can have. The choice says so instead of offering it.
 				chk = a.s.check(a.ctx, a.cc)
+				if act == rule.Block {
+					// The menu reads the refusal back as the pick does, so a choice that would propose nothing is not offered.
+					chk = a.s.checkHeld(a.ctx, a.cc, t)
+				}
 			}
 			res, err := rule.Apply(a.request(act, sc, chk))
 			c := Choice{Action: string(act), Scope: sc, OK: err == nil}
@@ -257,22 +274,58 @@ func (a *actRun) pick() (*ActPlan, error) {
 		return p, nil
 	}
 	cmp := &ChangePlan{}
+	allowPlaces := a.allowPlaces()
+	cmp.ask = s.askFacts(a.cc, pick.Contract, res.Text, allowPlaces...)
+	if rule.Action(r.Action) == rule.Block && (a.t.Kind == rule.KindRead || a.t.Kind == rule.KindWrite) {
+		cmp.probe = &draftcompile.Probe{Path: a.t.Path, Write: a.t.Kind == rule.KindWrite}
+	}
 	direction, ok := a.direction(pick, res, cmp)
 	if !ok {
 		return p, nil
+	}
+	if msg := a.notHeld(cmp); msg != "" {
+		p.PickErr = msg
+		return p, nil
+	}
+	if len(allowPlaces) > 0 && cmp.compared {
+		unanswered := "the compiled rules were not asked"
+		if cmp.factsUnread != "" {
+			unanswered = cmp.factsUnread
+		}
+		stop, unread := allowAfter(cmp.placeFacts, allowPlaces, unanswered)
+		if stop != "" {
+			p.PickErr = stop
+			return p, nil
+		}
+		if unread != "" {
+			p.Review = append(p.Review, "Tego could not read the compiled rules for this read ("+unread+"): that it goes ahead is the file's own reading")
+		}
 	}
 	p.Summary, p.Effect, p.Diff, p.Direction = res.Summary, res.Effect, res.Diff, string(direction)
 	ref, newSum := actRef(r.Run, r.Seq), rulefile.Sum(res.Text)
 	p.Ack = s.ack(ref, p.Base, newSum)
 	p.Sentences = append(p.Sentences, sentencesOf(res.Sentences, cmp)...)
 	if direction == rule.Narrows {
-		p.Now = s.nowOptions(a.ctx, s.liveRunsOf(a.found.Contract), res.Changes, a.cwd, s.restOf(res.Text, a.cwd))
+		p.Now = s.nowOptions(a.ctx, s.liveRunsOf(a.found.Contract), res.Changes, a.cwd, s.restOf(res.Text, a.cwd), cmp.allowedAfterFor(s))
 	}
 	if !r.Write {
 		p.Unresolved = s.unresolved(a.ctx, res.Changes)
 		return p, nil
 	}
-	return a.write(res, direction, ref, newSum)
+	return a.write(res, direction, cmp.rows, ref, newSum)
+}
+
+// allowPlaces are the places an "Always allow" of a read must open once its entry is gone: the file the line is about
+// and the folder the rule names. None for any other pick.
+func (a *actRun) allowPlaces() []agentdiff.Place {
+	if rule.Action(a.r.Action) != rule.Allow || a.t.Kind != rule.KindRead {
+		return nil
+	}
+	places := []agentdiff.Place{{Op: agentdiff.OpRead, At: filepath.Clean(a.t.Path)}}
+	if lv := a.r.Scope.Level; lv > 0 && lv < len(a.p.Levels) {
+		places = append(places, agentdiff.Place{Op: agentdiff.OpRead, At: filepath.Clean(a.p.Levels[lv])})
+	}
+	return places
 }
 
 // direction is the picked change's direction, the compiled comparison's, as the Change rules form's is; the action's
@@ -288,7 +341,7 @@ func (a *actRun) direction(pick rule.Request, res *rule.Result, cmp *ChangePlan)
 		p.PickErr = "Tego could not compare what the contract allows before and after this change, so it proposes nothing: " + cmpErr.Error()
 		return direction, false
 	case cmp.compared:
-		direction, _ = compiledDirection(cmp.rows)
+		direction, _ = rule.CompiledDirection(cmp.rows)
 		review = len(cmp.NewlyAllows) > 0 || len(cmp.ComparisonReview) > 0
 		p.Review = append(slices.Clone(cmp.NewlyAllows), cmp.ComparisonReview...)
 	case cmp.repair:
@@ -304,9 +357,34 @@ func (a *actRun) direction(pick rule.Request, res *rule.Result, cmp *ChangePlan)
 	return direction, true
 }
 
+// notHeld is the plan's sentence when the picked refusal, a "never allow" of a read or a write, is not read back from
+// the compiled table: the compiler took the contract with the refusal in it, and the table still lets the run reach the
+// path, because an entry nearer to it (a write entry of a profile the contract extends, beneath the refusal) decides
+// instead. "" when the refusal holds, was not read (a test compiler returns no table) or is no refusal of a path.
+func (a *actRun) notHeld(cmp *ChangePlan) string {
+	if !cmp.probed || cmp.probeHeld {
+		return ""
+	}
+	return notHeldWords(a.t, cmp.probeBy)
+}
+
+// notHeldWords says why a refusal the compiler took is not one the compiled table holds: by is the entry that decides
+// the path instead, "" when no refusal covers it.
+func notHeldWords(t rule.Target, by string) string {
+	what := "read"
+	if t.Kind == rule.KindWrite {
+		what = "write"
+	}
+	msg := "nothing is proposed: Tego compiled the contract with this refusal and the compiled rules still let the run " + what + " " + t.Path
+	if by != "" {
+		return msg + ": the entry " + by + " lies nearer to it than the refusal and decides instead"
+	}
+	return msg + ": no refusal in them covers it"
+}
+
 // write is the confirm: it writes the picked change on the base the preview showed, then places the live blocks the
 // person asked for.
-func (a *actRun) write(res *rule.Result, direction rule.Direction, ref, newSum string) (*ActPlan, error) {
+func (a *actRun) write(res *rule.Result, direction rule.Direction, rows []agentdiff.Result, ref, newSum string) (*ActPlan, error) {
 	s, p, r, found := a.s, a.p, a.r, a.found
 	if r.Base == "" || r.Base != p.Base {
 		p.PickErr, p.Stale = "the contract changed since you looked (or the confirm carried no base): nothing was written; "+
@@ -319,7 +397,7 @@ func (a *actRun) write(res *rule.Result, direction rule.Direction, ref, newSum s
 		return p, nil
 	}
 	e, err := s.writer().Replace(a.ctx, found.Contract, r.Base, res.Text, rulefile.Change{Via: Via, Run: found.Run,
-		Line: found.Event.Seq, Summary: res.Summary, Sentences: sentenceLines(p.Sentences), Direction: string(direction)})
+		Line: found.Event.Seq, Summary: res.Summary, Sentences: sentenceLines(p.Sentences), Direction: string(rule.JournaledDirection(direction, rows))})
 	if e != nil {
 		p.ID, p.Bak, p.NewBase = e.ID, e.Bak, e.NewSHA256
 	}
@@ -328,6 +406,7 @@ func (a *actRun) write(res *rule.Result, direction rule.Direction, ref, newSum s
 	}
 	if p.ID != "" && p.NewBase != "" {
 		p.UndoAck = s.ack(revertRef(p.ID), p.NewBase, r.Base) // the Undo writes back the text the change was made on
+		p.UndoWord = string(s.undoDirectionOf(a.ctx, a.cc, e.NewSHA256, e.OldSHA256).dir)
 	}
 	if err != nil && !errors.Is(err, rulefile.ErrJournal) {
 		p.PickErr, p.Stale = err.Error(), errors.Is(err, rulefile.ErrStale)
@@ -386,8 +465,9 @@ func (s *Service) liveRunsOf(path string) []string {
 }
 
 // missingNameWhy is the compiler's path-missing refusal of a rule for a name that is not there, in words that say what
-// the person can do: a refusal names something that exists when the run starts, so for a name that does not yet it
-// can only name the folder that holds it.
+// the person can do. A refusal of reading names something that exists when the run starts, so for a name that does not
+// yet it can only name the folder that holds it. A refusal of writing holds such a name (ADR 0177) unless the contract
+// leaves no room for it, and then the file can also be made first.
 func missingNameWhy(msg string) string {
 	name := ""
 	if i := strings.Index(msg, "\": "); i >= 0 {
@@ -399,6 +479,10 @@ func missingNameWhy(msg string) string {
 	if name == "" {
 		name = "this name"
 	}
-	return name + " does not exist yet, and Tego can refuse only a name that is there when the run starts. " +
+	if strings.Contains(msg, "fs.deny_write ") {
+		return name + " does not exist yet, and Tego cannot hold its name with these rules. " +
+			"Make it before the run, name the folder that holds it, or leave it asking."
+	}
+	return name + " does not exist yet, and Tego can refuse reading only a name that is there when the run starts. " +
 		"Name the folder that holds it, or leave it asking."
 }

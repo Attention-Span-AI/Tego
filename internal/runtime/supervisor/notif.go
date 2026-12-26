@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -39,6 +39,19 @@ type notif struct {
 	bindAttemptNS   uint64
 	listenAttemptNS uint64
 
+	// askID is the id of the last question a person was asked about this call, set when the answer is back: the lines the
+	// call goes on to write name it (ask_id, record revision 43), so a reader joins the line that records what the held
+	// call came to with its ask by the id. Empty for a call nobody was asked about.
+	askID string
+
+	// counted is 1 from receive's RECV until settle: the notification is in the loop's in-flight count (Quiesce
+	// waits for it). A uint32 used with sync/atomic, since notif is copied by value in the benchmarks.
+	counted uint32
+	// stage is where the handler is, and stageAt when it got there as the time since recvAt: set by at, read only
+	// by a drain that timed out (oldestInFlight), both with sync/atomic.
+	stage   uint32
+	stageAt int64
+
 	// answered is set once a response has been attempted: exactly one is ever sent (I11), and an event is
 	// only recorded for a notification that got as far as an answer.
 	answered bool
@@ -53,6 +66,9 @@ type notif struct {
 	// waited on a relayed syscall (R21, backfill). The worker that carried it retires when the handler
 	// returns, so receive capacity stays at Workers rather than growing for the rest of the run.
 	replaced bool
+	// parked is set once the handler waited for a name lookup (awaitLookups): what it read of the target's memory
+	// before is as old as that wait.
+	parked bool
 	// starved is set once backfill found maxStandby standbys already running for this notification, so the
 	// relay is counted in metrics.starved once however many poll ticks retry it.
 	starved bool
@@ -178,6 +194,7 @@ func (l *Loop) handle(n *notif) {
 // under a recover of its own (R25 e): after a panicking handler whose fail-closed answer panicked too, this is
 // the same answer path again, and a second panic here escaped handle and the worker and ended the process.
 func (l *Loop) finish(n *notif) {
+	defer l.settle(n) // the backstop: the answer sites settle at the answer, this one only if none did
 	l.contained(n, "finish answer", func() {
 		if !n.answered && !n.gone && !n.detached {
 			l.log.Warn("supervisor: handler returned without answering", "nr", n.nr, "id", n.id)
@@ -231,6 +248,7 @@ func (l *Loop) recovered(n *notif, r any) {
 		if !n.answered && !n.gone && !n.detached {
 			if ok, err := l.idValid(n); err == nil && !ok {
 				n.gone = true // R19: nothing to answer
+				l.settle(n)
 			} else {
 				// Live, or unknown: an answer to a notification already gone fails ENOENT harmlessly, while
 				// none to one still pending leaves its task trapped.
@@ -277,6 +295,7 @@ func (l *Loop) respond(n *notif, r resp) {
 		out.Error = r.errno
 		out.Val = r.val
 	}
+	l.at(n, stageSend)
 	err := l.k.Send(&out)
 	if err != nil && !isGone(err) {
 		// Not the target's death: the kernel did not take the answer (sys retries EINTR already), and an
@@ -292,6 +311,7 @@ func (l *Loop) respond(n *notif, r resp) {
 			l.log.Error("supervisor: NOTIF_SEND failed", "nr", n.nr, "id", n.id, "err", err)
 		}
 	}
+	l.settle(n) // the task is released, or is gone; the lines this notification writes next do not hold a pause
 }
 
 // valid brackets a read of the target: it reports whether the notification is still live. A false answer
@@ -308,10 +328,12 @@ func (l *Loop) valid(n *notif) bool {
 	if err != nil {
 		l.respond(n, failClosed())
 		n.gone = true
+		l.settle(n)
 		return false
 	}
 	if !ok {
 		n.gone = true
+		l.settle(n) // a notification that is not valid is not a wait of the task on this loop
 	}
 	return ok
 }

@@ -1,0 +1,37 @@
+# Every non-test Go file under cmd/, internal/ and pkg/ that names a cgroup control file of a run (cgroup.procs, cgroup.events,
+# cgroup.freeze, cgroup.stat, cgroup.threads), with where it stands against the run's two leaves (ADR 0161). A launched run's
+# scope holds no process: the agent and what it starts are in agent/, the open deputy in deputy/. A file that reads or writes
+# what the AGENT's processes are must read AgentTree(); the scope's own files cover both leaves. TestRunCgroupReadersAreClassified
+# fails for a file that is not here and for a line whose file no longer names one, so a new reader is classified when it is made.
+# class: agent-tree  reads or writes the agent leaf (AgentTree, or an id/path of it)
+#        scope       reads the scope on purpose (hierarchical: both leaves, or the deputy's late work must be waited for)
+#        own         the cgroup package itself
+#        other       a cgroup that is not a run's scope (doctor's scratch, adoption's flat scope, the user manager's slices) or a comment
+internal/cli/pause.go	other	help text naming cgroup.freeze
+internal/cli/status_pause.go	agent-tree	factOf reads the agent leaf's populated and frozen
+internal/cli/uninstall_slice.go	other	the user manager's agent-service slices
+internal/doctor/probe.go	other	the doctor's scratch cgroup
+internal/liveblock/overlay.go	other	a comment
+internal/runtime/capture/forwarder/peercache.go	agent-tree	runPIDs is handed the agent leaf's id (source.RunRef.AgentRoot)
+internal/runtime/cgroup/detect.go	own	the launcher's own cgroup
+internal/runtime/cgroup/doc.go	own	the package comment
+internal/runtime/cgroup/events.go	own	the control files' readers
+internal/runtime/cgroup/freeze.go	own	Freeze and Frozen take the cgroup they are given
+internal/runtime/cgroup/fs.go	own	Create makes the leaves; WaitEmpty, Kill and Remove act on what they are given
+internal/runtime/cgroup/killer.go	own	cgroup.kill of the scope: both leaves
+internal/runtime/cgroup/limits_ancestors.go	own	the ancestors' files
+internal/runtime/cgroup/manager.go	own	the interface's words
+internal/runtime/cgroup/place.go	own	the deputy's move and its read back
+internal/runtime/livefence.go	agent-tree	runGone reads the agent leaf's cgroup.events
+internal/runtime/livepause.go	agent-tree	freezeTarget is the agent leaf
+internal/runtime/mcprelay/holder.go	agent-tree	the holder search is rooted at the agent leaf (AgentRoot)
+internal/runtime/resources.go	scope	a comment: the scope's own counters
+internal/runtime/run.go	scope	a comment: the scope's oom and pids counters
+internal/runtime/run_shutdown.go	agent-tree	treeProcesses reads the agent leaf; awaitEmpty waits on the scope on purpose
+internal/runtime/supervisor/kernel.go	scope	CgroupProcs lists the whole run for a signal to a group; openMember leaves the open deputy out
+internal/runtime/sweep.go	scope	killOrphan kills and waits for the scope, both leaves
+internal/watch/adopt/adopt.go	other	adoption's flat scope
+internal/watch/adopt/move.go	other	adoption's flat scope
+internal/watch/adopt/threads.go	other	adoption's flat scope
+internal/watch/adopt/tree.go	other	adoption's flat scope
+pkg/spec/agent/compile_fs.go	other	a comment

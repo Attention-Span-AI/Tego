@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -53,7 +53,7 @@ type watchFlags struct {
 
 func (f *watchFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.boundary, "boundary", "", "hold the command to this contract (files, programs, connections, limits, approvals); without it no rule refuses anything and the run only records")
-	fs.StringVar(&f.tier, "tier", "", "with --boundary, pin the enforcement tier (auto|landlock|cgroup|bpflsm)")
+	fs.StringVar(&f.tier, "tier", "", "with --boundary, pin the enforcement tier ("+tierChoices()+")")
 	fs.StringVar(&f.recordMode, "record", "", "record level (full|summary|off); without --boundary full, with it the contract's")
 	fs.BoolVar(&f.offline, "offline", false, "an unresolvable host is a warning, not an error")
 	fs.BoolVar(&f.verbose, "v", false, "print the full notice (what is and is not recorded, what is still refused) and every compile note")
@@ -84,6 +84,10 @@ func (f *watchFlags) run(ctx context.Context, fs *flag.FlagSet, _, stderr io.Wri
 	if problem := f.usageProblem(fs); problem != "" {
 		message(stderr, "", 0, 0, problem, codeUsage)
 		return identity.ExitUsage
+	}
+	if gone := folderGone(); gone != "" {
+		message(stderr, "", 0, 0, "tego watch: "+gone, codeIO)
+		return identity.ExitLauncher
 	}
 	command := fs.Args()
 	if code, done := rulesBeforeScope(runOptions{cmd: "tego watch", contract: f.boundary, command: command, tier: f.tier,
@@ -138,14 +142,18 @@ func flagGiven(fs *flag.FlagSet, name string) bool {
 }
 
 // genericContract is the contract a watch with no --boundary runs under. It names the program and asks for the
-// full record, and nothing else: no fs, net, exec or limits section, so it restricts nothing, which is what a
-// record-only run is. The schema requires a command; the run takes the arguments from the command line, so only
-// the program is written here and an argument the schema would refuse (an empty one) still reaches the agent.
+// full record, and nothing else: no fs, exec or limits section and net: {mode: open} (a contract with no net:
+// section refuses connects, ADR 0179), so it restricts nothing, which is what a record-only run is. The schema
+// requires a command; the run takes the arguments from the command line, so only the program is written here and an
+// argument the schema would refuse (an empty one) still reaches the agent.
 type genericContract struct {
 	Version int      `yaml:"version"`
 	Name    string   `yaml:"name"`
 	Command []string `yaml:"command"`
-	Record  string   `yaml:"record"`
+	Net     struct {
+		Mode string `yaml:"mode"`
+	} `yaml:"net"`
+	Record string `yaml:"record"`
 }
 
 // genericContractYAML is that contract for command, written by Canonical's writer (agent.EncodeYAML). The encoder
@@ -153,7 +161,9 @@ type genericContract struct {
 // double-quotes one it would write as a block that does not load back: yaml.Marshal wrote "\tagent\n", "\nagent\n"
 // and " agent\nx" as blocks the loader refuses.
 func genericContractYAML(command []string) ([]byte, error) {
-	return agent.EncodeYAML(genericContract{Version: 0, Name: watchName(command[0]), Command: command[:1], Record: "full"})
+	c := genericContract{Version: 0, Name: watchName(command[0]), Command: command[:1], Record: "full"}
+	c.Net.Mode = agent.NetModeOpen
+	return agent.EncodeYAML(c)
 }
 
 // watchName is a contract name for argv0: its base name, lower case, with every character outside [a-z0-9-]
@@ -311,15 +321,15 @@ func watchNext(ctx context.Context, stderr io.Writer, res tegoruntime.Result, su
 // (proposedName). "" for a bounded watch (it has its contract), with no summary (--no-summary prints only where the record is), for a
 // run whose record was off, whose ledger holds nothing to learn from, and for a run whose record could not be completed,
 // which exits 125 [ledger].
-// When the run reached addresses (runAddresses), the step names the host behind them with --allow-host, so that the
-// contract allows the service by name: a later run may pick another address of the same name and be refused.
+// When the run reached addresses (runAddresses), the sentence says how the contract allows the service by name
+// (--allow-host): a later run may pick another address of the same name and be refused. The command runs as it stands.
 func watchHint(res tegoruntime.Result, sum *endSummary, boundary, cwd string, addresses bool) (text, command string) {
 	if boundary != "" || res.RunID == "" || sum == nil || sum.recordOff || res.RecordErr != nil {
 		return "", ""
 	}
 	command = "tego rules learn " + shortRun(sum.root, res.RunID) + " --save " + proposedName(sum.machine, cwd)
 	if addresses {
-		return watchNameHint, command + " --allow-host " + hostPlaceholder
+		return watchNameHint, command
 	}
 	return "make a contract from what it did, and read it before you use it:", command
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -21,6 +21,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/ledger"
 	tegoruntime "github.com/attention-span-ai/tego/internal/runtime"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -180,14 +181,7 @@ func liveRunAt(t *testing.T, started bool) (dir, id string, info tegoruntime.Loc
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() })
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		if _, err := os.Stat(ready); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the stand-in launcher never took the lock")
-		}
-	}
+	testutil.Eventually(t, func() bool { _, err := os.Stat(ready); return err == nil }, "the stand-in launcher takes the lock")
 	start, err := tegoruntime.StartBootNS(sleeper.Process.Pid)
 	if err != nil {
 		t.Fatal(err)
@@ -209,9 +203,10 @@ func TestStopInterruptedDoesNotEscalate(t *testing.T) {
 	// The cancellation comes while stop waits out the grace, after it placed its marker: a fixed 100 ms could land
 	// before the marker on a loaded machine, where stop rightly fails ("place stop marker: context canceled"),
 	// which is not the case this test is about.
+	waitCtx := testutil.Context(t)
 	go func() {
 		marker := filepath.Join(dir, tegoruntime.StopRequestFile)
-		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		for ; waitCtx.Err() == nil; time.Sleep(5 * time.Millisecond) {
 			if _, err := os.Stat(marker); err == nil {
 				break
 			}

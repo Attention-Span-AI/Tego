@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package mcprelay
 
@@ -43,9 +43,7 @@ func wantOversize(t *testing.T, g record.GapPayload, why, server string, minSize
 func TestOversizeServerLineIsRecorded(t *testing.T) {
 	s, sk, _ := start(t, nil, filesServer())
 	sh, _ := dial(t, s, "files", filesCmd)
-	if err := sh.fw.Write(Frame{Oversize: "s", Size: MaxLine + 12345}); err != nil {
-		t.Fatal(err)
-	}
+	sh.send(Frame{Oversize: "s", Size: MaxLine + 12345})
 	sh.client(toolCall(3, "read_file")) // the loop has handled the oversize frame once this one is answered
 	if f := sh.read(); string(f.ToServer) != toolCall(3, "read_file") {
 		t.Fatalf("the first frame back: %+v", f)
@@ -64,9 +62,7 @@ func TestOversizeLinesAreBounded(t *testing.T) {
 	sh, _ := dial(t, s, "files", filesCmd)
 	const sent = record.OversizeLines + 5
 	for range sent {
-		if err := sh.fw.Write(Frame{Oversize: "s", Size: MaxLine + 1}); err != nil {
-			t.Fatal(err)
-		}
+		sh.send(Frame{Oversize: "s", Size: MaxLine + 1})
 	}
 	sh.client(toolCall(3, "read_file"))
 	_ = sh.read()
@@ -151,6 +147,11 @@ func TestOversizeNoteRoundTrips(t *testing.T) {
 		if !ok || srv != c.server || size != c.size || limit != c.limit {
 			t.Errorf("%+v -> %q %d %d %v (note %q)", c, srv, size, limit, ok, record.OversizeNote(c.server, c.size, c.limit))
 		}
+	}
+	// A note that says no call was answered reads as the same message.
+	srv, size, limit, ok := record.ParseOversizeNote(record.OversizeNote("files", 9000000, 8388608) + record.OversizeUnanswered)
+	if !ok || srv != "files" || size != 9000000 || limit != 8388608 {
+		t.Errorf("unanswered note -> %q %d %d %v", srv, size, limit, ok)
 	}
 	if _, _, _, ok := record.ParseOversizeNote("/usr/bin/curl"); ok {
 		t.Error("a binary path parsed as an oversize note")

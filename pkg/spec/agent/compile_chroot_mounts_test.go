@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -19,6 +19,7 @@ import (
 // is a mount point, pivot_root and bubblewrap list their root at / and accept all 20.
 // nspawn's three unlinked-root rows are valid; their old names do not establish aliases.
 func TestCompileCapturedChrootMountTables(t *testing.T) {
+	t.Parallel()
 	refusedAll := []string{
 		"examples__agents__anthropic-sdk-python.yaml", "examples__agents__claude-code.yaml", "examples__agents__custom-agent.yaml",
 		"examples__agents__sre-agent.yaml", "examples__tests__agent.yaml", "internal__cli__agent.starter.yaml",

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulesview
 
@@ -82,23 +82,23 @@ func TestLearnKeptPerRunVersion(t *testing.T) {
 	root, run, anchor, _, add := cacheRun(t)
 	ctx := context.Background()
 	before := learned.Computes()
-	a := cachedLearn(ctx, root, anchor, run)
+	a := cachedLearn(ctx, root, anchor, run, Options{})
 	if a.Err != "" {
 		t.Fatal(a.Err)
 	}
-	if b := cachedLearn(ctx, root, anchor, run); b != a || learned.Computes() != before+1 {
+	if b := cachedLearn(ctx, root, anchor, run, Options{}); b != a || learned.Computes() != before+1 {
 		t.Fatalf("second view: same %v, computed %d times", b == a, learned.Computes()-before)
 	}
 	add(2, `"kind":"net","source":"seccomp","rule":"net[127.0.0.1:8803]","verdict":"allow","op":"connect","dst":"127.0.0.1:8803"`)
-	c := cachedLearn(ctx, root, anchor, run)
-	if c == a || c.Text == a.Text || !reflect.DeepEqual(c, learnRun(ctx, root, anchor, run)) {
+	c := cachedLearn(ctx, root, anchor, run, Options{})
+	if c == a || c.Text == a.Text || !reflect.DeepEqual(c, learnRun(ctx, root, anchor, run, Options{})) {
 		t.Fatalf("after an append: stale %v, text moved %v\n%s", c == a, c.Text != a.Text, c.Text)
 	}
 	appendTo(t, anchor, "b\n")
-	if d := cachedLearn(ctx, root, anchor, run); d == c || learned.Computes() != before+3 {
+	if d := cachedLearn(ctx, root, anchor, run, Options{}); d == c || learned.Computes() != before+3 {
 		t.Fatalf("after the anchor grew: stale %v, computed %d times", d == c, learned.Computes()-before)
 	}
-	if cachedLearn(ctx, root, anchor, "not-a-run").Err == "" {
+	if cachedLearn(ctx, root, anchor, "not-a-run", Options{}).Err == "" {
 		t.Error("a request that names no run got a proposal")
 	}
 }

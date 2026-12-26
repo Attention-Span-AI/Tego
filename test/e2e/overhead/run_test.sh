@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Tests what run.sh decides and leaves behind, with a stand-in for tego, so it needs no root, network, go,
 # npm or BPF:

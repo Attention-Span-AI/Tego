@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -105,7 +105,7 @@ func TestTimeSleepInTestsMayOnlyFall(t *testing.T) {
 		}
 		slices.Sort(files)
 		var b strings.Builder
-		fmt.Fprintf(&b, "# time.Sleep calls in _test.go files, per file (tools/rulecheck/sleeps_test.go). The total, %d, may only fall.\n", sum(measured))
+		b.WriteString("# time.Sleep calls in _test.go files, per file (tools/rulecheck/sleeps_test.go). The total may only fall.\n")
 		b.WriteString("# Rewritten by scripts/regen.sh (go test ./tools/rulecheck -run TestTimeSleepInTestsMayOnlyFall -update-sleeps); it refuses a rise.\n")
 		for _, f := range files {
 			fmt.Fprintf(&b, "%s\t%d\n", f, measured[f])

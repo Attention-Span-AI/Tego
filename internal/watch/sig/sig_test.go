@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package sig
 
@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestDefaultNamesTheFourAgents(t *testing.T) {
+func TestDefaultNamesTheFiveAgents(t *testing.T) {
 	names := map[string]bool{}
 	for _, r := range Default() {
 		if err := r.Validate(); err != nil {
@@ -17,14 +17,14 @@ func TestDefaultNamesTheFourAgents(t *testing.T) {
 		}
 		names[r.Name] = true
 	}
-	for _, want := range []string{"claude", "codex", "opencode", "gemini"} {
+	for _, want := range []string{"claude", "codex", "opencode", "gemini", "pi"} {
 		if !names[want] {
 			t.Errorf("the shipped list has no rule named %s", want)
 		}
 		delete(names, want)
 	}
 	if len(names) != 0 {
-		t.Errorf("the shipped list names more than claude, codex, opencode and gemini: %v", names)
+		t.Errorf("the shipped list names more than claude, codex, opencode, gemini and pi: %v", names)
 	}
 }
 
@@ -43,6 +43,15 @@ func TestDefaultMatches(t *testing.T) {
 		{"opencode", Facts{Exe: "/home/u/.opencode/bin/opencode", Argv: []string{"opencode"}, Comm: "opencode"}, "opencode"},
 		{"gemini on node, by its bin link", Facts{Exe: "/usr/bin/node", Argv: []string{"node", "/usr/bin/gemini"}, Comm: "node"}, "gemini"},
 		{"gemini on node, by its package", Facts{Exe: "/usr/bin/node", Argv: []string{"node", "/usr/lib/node_modules/@google/gemini-cli/dist/index.js"}, Comm: "node"}, "gemini"},
+		{"claude of nixpkgs, through its wrapper script (exec -a keeps the name)", Facts{Exe: "/nix/store/b6gvzjyb2pg0kjfwrjmg1vfhh54ad73z-claude-code-2.1.290/bin/.claude-wrapped", Argv: []string{"/run/current-system/sw/bin/claude"}, Comm: ".claude-wrapped"}, "claude"},
+		{"claude of nixpkgs, started as the real file", Facts{Exe: "/nix/store/b6gvzjyb2pg0kjfwrjmg1vfhh54ad73z-claude-code-2.1.290/bin/.claude-wrapped", Argv: []string{"/nix/store/b6gvzjyb2pg0kjfwrjmg1vfhh54ad73z-claude-code-2.1.290/bin/.claude-wrapped", "--resume"}, Comm: ".claude-wrapped"}, "claude"},
+		{"codex of nixpkgs, started as the real file", Facts{Exe: "/nix/store/b6gvzjyb2pg0kjfwrjmg1vfhh54ad73z-codex-0.5/bin/.codex-wrapped", Argv: []string{".codex-wrapped", "exec"}, Comm: ".codex-wrapped"}, "codex"},
+		{"a wrapped name that is not a wrapper's", Facts{Exe: "/opt/x/.claude-wrapped-old", Argv: []string{".claude-wrapped-old"}, Comm: ".claude-wrapped"[:10]}, ""},
+		{"wrapped, with no program name", Facts{Exe: "/opt/x/.-wrapped", Argv: []string{".-wrapped"}, Comm: ".-wrapped"}, ""},
+		{"the name with -wrapped but no dot", Facts{Exe: "/opt/x/claude-wrapped", Argv: []string{"claude-wrapped"}, Comm: "claude-wrapped"}, ""},
+		{"pi, which names its own process", Facts{Exe: "/usr/bin/node", Argv: []string{"pi"}, Comm: "pi"}, "pi"},
+		{"pi on node, before it does", Facts{Exe: "/usr/bin/node", Argv: []string{"node", "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js", "-p", "hello"}, Comm: "node"}, "pi"},
+		{"a name that holds pi", Facts{Exe: "/usr/bin/pip", Argv: []string{"pip", "install", "pi"}, Comm: "pip"}, ""},
 		{"node running something else", Facts{Exe: "/usr/bin/node", Argv: []string{"node", "/srv/app/server.js"}, Comm: "node"}, ""},
 		{"a shell", Facts{Exe: "/usr/bin/bash", Argv: []string{"-bash"}, Comm: "bash"}, ""},
 		{"grep for the name", Facts{Exe: "/usr/bin/grep", Argv: []string{"grep", "claude", "notes.txt"}, Comm: "grep"}, ""},

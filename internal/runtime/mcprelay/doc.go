@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package mcprelay is Tego's MCP relay (ADR 0126 §4): the launcher-side service that stands between a run's agent
 // and each MCP server the contract puts behind it (an mcp[] entry with a tools: key). It decides every tools/call
@@ -13,10 +13,18 @@
 // form (wireLine), never the agent's bytes, so a server that ends lines where the relay does not still reads the
 // message that was decided. The supervisor's gate (Relayed) refuses a start of the
 // declared server unless it is the shim's registered child, pinned by a live pidfd before the shim releases it to exec.
+// The program a stdio server runs is the file its command led to when the run started: New pins it (PinProgram) and
+// the server's stage runs that file and no other (execProgram), whatever a name on its way leads to later. The service
+// reads a shim's lines only once that gate took its child's exec: a child that started another program than the
+// declared one, or a connection with no start, is ended with nothing decided (the 2026-12-22 amendment, item 8).
 // A shim-only command grant needs no extra stage pattern: the shim prepares its fresh release socket and exact
 // vector, and only its child holding that socket at fd 3 can receive a process-bound runtime stage allowance.
-// The shim must still be the admitted process and hold no TCP socket but the admitted one. This does not protect
-// the channels from an agent allowed to ptrace the shim or pidfd_getfd its or the server's sockets (GAPS C50). The decisions are made
+// The shim must still be the admitted process and hold no TCP socket but the admitted one. No process of the run can
+// ptrace the shim or the server or pidfd_getfd their sockets: the run's filter refuses those calls when a stdio server is
+// relayed (enforce/landlock's relay arm, ADR 0126 amendment 2026-12-21). The server starts with the run's start
+// environment, which the launcher gives the service (UseServerStart) and the shim hands its stage (Release), never with
+// the environment the agent gave the shim (the same amendment, item 4), and in the run's start folder, never in the
+// shim's (item 6). The decisions are made
 // here, outside the run, from the contract and an overlay the agent cannot write; the decision itself is
 // pkg/policy/mcptool's.
 //

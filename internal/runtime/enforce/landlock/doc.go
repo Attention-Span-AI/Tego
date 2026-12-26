@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package landlock is the unprivileged enforcement tier (tier 1): it turns a compiled agent.RuleTable
 // into a Landlock ruleset built from O_PATH fds the launcher holds for the run, and into the
@@ -8,7 +8,9 @@
 //
 // What it builds: the ABI is probed once (R1) and every requested right is masked by the degrade table (R2);
 // write entries carry the full read+write+create+remove set; deny_read entries compile as sibling enumeration
-// from the target's parent to "/" — ancestors get READ_DIR only, siblings the read set, a target nested inside
+// from the target's parent to "/" — ancestors get READ_DIR only, siblings the read set (each closed once the ruleset
+// has its rule, so a wide directory costs no descriptor, unless it is a mount or its file system would find a new
+// inode under its name), a target nested inside
 // another is dropped, a level inside a target through a bind mount of the whole target is skipped with every
 // level beneath it, and a target's rights stay 0 and an ancestor's READ_DIR whatever else names its inode (a
 // write entry or a declared grant on that inode fails the build) — and an entry under a writable parent is
@@ -27,7 +29,10 @@
 // net: section socket(2) and socketpair(2) pass an allowlist and every other triple is notified (ADR 0018),
 // and every filter notifies the namespace-creating unshare/clone and every setns (E24); every enforcing filter
 // notifies inotify_add_watch, fanotify_mark and fcntl's F_NOTIFY (dnotify), which no Landlock hook sees, for the
-// supervisor to refuse a watch of what the run withholds a read of (R11e). The remaining arms refuse outright,
+// supervisor to refuse a watch of what the run withholds a read of (R11e), ptrace's PTRACE_TRACEME request, which
+// the domain's ptrace scope admits, for it to refuse one asked of a parent outside the run, and, where the table has
+// a deny_write set, the chmod, chown and xattr families, which no Landlock right covers, for it to refuse a change
+// of a target. The remaining arms refuse outright,
 // because each decision is scalar and race-free in the filter, and an errno return holds
 // where a notification would not: under an observe run, whose supervisor continues every notification,
 // and with no supervisor left to answer (a notification with no handler is answered
@@ -35,9 +40,12 @@
 // socket(_, _, IPPROTO_MPTCP) (EPROTONOSUPPORT) — invisible to Landlock's net hooks, so R6's bind denial would
 // not reach it (E30); and, per run, the memfd_create arm (EACCES without MFD_NOEXEC_SEAL, or ENOSYS on a kernel
 // without it, SEMANTICS §4), the root-tier arm at tiers 2 and 3 (EPERM on bpf and module or kexec loading, ADR 0033),
+// the relay arm of a run that relays a stdio MCP server (EPERM on ptrace, process_vm_readv, process_vm_writev and
+// pidfd_getfd, so no process of the run takes over the relay's shim or server, ADR 0126),
 // pidfd_send_signal (ENOSYS) in the signal-scope arm installed below ABI 6 beside its notified kill family
 // (R7), and, below ABI 3 only, truncate(2) and an O_RDONLY|O_TRUNC open (EPERM), which no Landlock right of
-// that era can deny and the supervisor's record-only open handler would continue (R2, E31). The
+// that era can deny and the supervisor's record-only open handler would continue (R2, E31), and at tier landlock
+// bpf(2) alone (EPERM: the one call of the root-tier arm the kernel admits without a capability, ADR 0033). The
 // process-scope arm only notifies. An observe run's filter (BuildFilter) carries the guards, the R10 ENOSYS
 // set, the notified syscalls and the ioctl and MPTCP refusals, and none of the per-run arms.
 //
@@ -51,7 +59,8 @@
 // against a fake kernel; the integration tests (-tags integration, uid 1000, ABI ≥ 2) apply real
 // rulesets and filters in a helper subprocess.
 //
-// Imports: golang.org/x/sys/unix, golang.org/x/net/bpf, pkg/spec/{agent,backend}; a build with -tags tegotesthooks
+// Imports: golang.org/x/sys/unix, golang.org/x/net/bpf, pkg/spec/{agent,backend}, internal/platform/{beneath,sys} (the run's own
+// temporary folder is made and checked on descriptors, projecttemp.go); a build with -tags tegotesthooks
 // adds pkg/spec/config, for filter_testhook.go's AT_SECURE guard.
 // Must not import: internal/runtime/enforce (a cycle), github.com/cilium/ebpf, internal/ledger, internal/check.
 package landlock

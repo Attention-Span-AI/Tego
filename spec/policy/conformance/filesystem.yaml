@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # fsplan: the filesystem plan's nearest-wins cells (ADR 0028 S6), the decide core's first shared table.
 version: 2
 name: fsplan

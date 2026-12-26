@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package forwarder
 
@@ -104,5 +104,59 @@ func TestCgroupDirKeptForTheProcessIsCheckedEachTime(t *testing.T) {
 	}
 	if _, err := sharedCgroupDir(mount, id+1<<40); err == nil {
 		t.Fatal("an id that is in no group was found")
+	}
+}
+
+// TestCgroupDirTheLauncherNamesIsFoundWithoutAWalk: the launcher made the run's cgroup and says where it is, so the
+// first admission of every listener lists it with no search of the tree (the walk's cost grows with the cgroups before
+// the run's); a path that is not that cgroup is no hint, and the walk finds the directory as before.
+func TestCgroupDirTheLauncherNamesIsFoundWithoutAWalk(t *testing.T) {
+	mount, id := fakeCgroupMount(t, 40, 31)
+	dir := ""
+	entries, err := os.ReadDir(mount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if got, err := cgroupIDOf(filepath.Join(mount, e.Name())); err == nil && got == id {
+			dir = filepath.Join(mount, e.Name())
+		}
+	}
+	if dir == "" {
+		t.Fatal("the fixture has no directory with the id")
+	}
+
+	// A path that is another cgroup: no hint, one walk.
+	hintCgroupDir(mount, id, filepath.Join(mount, entries[0].Name()))
+	before := cgroupWalks.Load()
+	if got, err := sharedCgroupDir(mount, id); err != nil || got != dir {
+		t.Fatalf("with a wrong hint: %q, %v, want %q", got, err, dir)
+	}
+	if n := cgroupWalks.Load() - before; n != 1 {
+		t.Fatalf("a hint that is another cgroup was used: %d walks, want 1", n)
+	}
+
+	// The right path, for a run no walk has found yet.
+	mount, id = fakeCgroupMount(t, 40, 7)
+	entries, err = os.ReadDir(mount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if got, err := cgroupIDOf(filepath.Join(mount, e.Name())); err == nil && got == id {
+			dir = filepath.Join(mount, e.Name())
+		}
+	}
+	hintCgroupDir(mount, id, dir)
+	before = cgroupWalks.Load()
+	a := newProcAdmitter()
+	a.mu.Lock()
+	pids, err := a.runPIDs(mount, id)
+	a.mu.Unlock()
+	if err != nil || len(pids) != 1 {
+		t.Fatalf("runPIDs = %v, %v", pids, err)
+	}
+	if n := cgroupWalks.Load() - before; n != 0 {
+		t.Fatalf("a run whose directory the launcher named was searched for: %d walks, want 0", n)
 	}
 }

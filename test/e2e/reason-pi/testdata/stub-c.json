@@ -1,0 +1,6 @@
+[
+ [{"type": "tool_use", "name": "write", "input": {"path": "@W@/work/warmup.txt", "content": "warm-up\n"}}],
+ [{"type": "tool_use", "name": "bash", "input": {"command": "git push origin main; echo \"git exit=$?\""}}],
+ [{"type": "tool_use", "name": "bash", "input": {"command": "sleep 1; echo settled"}}],
+ [{"type": "text", "text": "SCENARIO-DONE"}]
+]

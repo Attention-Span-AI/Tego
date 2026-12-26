@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # live-e2e.sh: the live-block end-to-end check. It drives a looping
 # probe agent, isolated from the person's own tego (its own config, ledger root, chain anchor and HOME), through two

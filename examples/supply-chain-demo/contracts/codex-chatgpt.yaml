@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # The "with tego" side of the split screen: Codex, signed in with ChatGPT, under tego.
 #
 # This is a TEMPLATE. `demo.sh setup` fills the placeholders (the folders, the Codex host, python3 and

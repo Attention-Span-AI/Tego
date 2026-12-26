@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -324,6 +324,9 @@ type liftData struct {
 	// Kind and Value are the fence entry's (Value normalized); What its verb phrase; Grant: it is new access.
 	Kind, Value, What string
 	Grant, Exec       bool
+	// AlsoRuns are the files an exec entry's lift lets run besides the entry's own: the programs its store wrapper
+	// starts, which the run holds refused with it (the terminal's lift lists the same).
+	AlsoRuns []string
 	// When says the limit; Until is its absolute UTC instant ("" for none), Permanent the person's choice to keep it.
 	When, Until string
 	Permanent   bool
@@ -334,6 +337,29 @@ type liftData struct {
 	Err string
 	// CLI is the terminal twin; Back the Rules page's fence panel.
 	CLI, Back string
+}
+
+// isFenceChange reports whether path is the address of a run's lift or grant: /runs/<run>/lift or /runs/<run>/grant.
+// Both take either kind of entry; the page says the verb the entry is, and a link made for lift keeps working.
+func isFenceChange(path string) bool {
+	return strings.HasPrefix(path, "/runs/") && (strings.HasSuffix(path, "/lift") || strings.HasSuffix(path, "/grant"))
+}
+
+// fenceRunOf is the run id of an address isFenceChange accepted.
+func fenceRunOf(path string) string {
+	id := strings.TrimPrefix(path, "/runs/")
+	if strings.HasSuffix(id, "/lift") {
+		return strings.TrimSuffix(id, "/lift")
+	}
+	return strings.TrimSuffix(id, "/grant")
+}
+
+// fenceVerb is the verb of a change of a fence entry: new access is granted, a refusal of the contract is lifted.
+func fenceVerb(grant bool) string {
+	if grant {
+		return "grant"
+	}
+	return "lift"
 }
 
 // fenceBack is the Rules page's fence panel of run.
@@ -352,10 +378,14 @@ func (s *Server) liftPreview(w http.ResponseWriter, r *http.Request, id string) 
 	}
 	q := r.URL.Query()
 	d := liftData{Run: run, Back: fenceBack(id)}
-	d.Kind, d.Value, d.Err = s.fenceEntryOf(run, q.Get("kind"), q.Get("value"))
+	d.Kind, d.Value, d.Grant, d.Err = s.fenceEntryOf(run, q.Get("kind"), q.Get("value"))
 	d.What, d.Exec = liftWhat(d.Kind, d.Value, run), d.Kind == string(liveblock.KindExec)
-	if e, ok := ledgerview.LiveFactsOf(run).InFence(d.Kind, d.Value); ok {
-		d.Grant = e.Source == record.LiveFenceSourceNew
+	verb := fenceVerb(d.Grant)
+	if d.Exec {
+		facts := ledgerview.LiveFactsOf(run)
+		for _, p := range facts.AlsoRuns(d.Value) {
+			d.AlsoRuns = append(d.AlsoRuns, record.Printable(p))
+		}
 	}
 	now := liveNow()
 	until, perm, err := untilOf(q.Get("for"), q.Get("until"), q.Get("span"), q.Get("tz"), now)
@@ -368,7 +398,7 @@ func (s *Server) liftPreview(w http.ResponseWriter, r *http.Request, id string) 
 	}
 	svc, _ := s.cfg.Rules.(LiveAckService)
 	if svc == nil && d.Err == "" {
-		d.Err = "Lifting is off here · use tego lift"
+		d.Err = capFirst(verb) + "ing is off here · use tego " + verb
 	}
 	if d.Err == "" {
 		lb, err := runact.Live(s.cfg.Ledger, id)
@@ -378,10 +408,6 @@ func (s *Server) liftPreview(w http.ResponseWriter, r *http.Request, id string) 
 			d.Serial = lb.Serial
 			d.Ack = svc.LiveAck(id, d.Kind, d.Value, until, perm, d.Serial)
 		}
-	}
-	verb := "lift"
-	if d.Grant {
-		verb = "grant"
 	}
 	// The terminal twin only for a change the page could confirm: a kind or value that did not parse came from the
 	// link, and a crafted link must not hand the person a command to paste.
@@ -404,33 +430,44 @@ func (s *Server) liftPreview(w http.ResponseWriter, r *http.Request, id string) 
 	s.render(w, http.StatusOK, "livefence", s.chromeOf(snap, title+" · "+shortRun(id), "rules"), d)
 }
 
-// fenceEntryOf is kind and value parsed and normalized as a live block's, and why no lift of them can be asked of run
-// now ("" when one can): the run is not running, is Locked, or its fence does not list the entry.
-func (s *Server) fenceEntryOf(run *ledgerview.Run, kind, value string) (k, v, why string) {
+// fenceEntryOf is kind and value parsed and normalized as a live block's, whether the entry is new access to grant (not
+// one of the contract's refusals to lift), and why no change of it can be asked of run now ("" when one can): the run is
+// not running, is Locked, or its fence does not list the entry.
+func (s *Server) fenceEntryOf(run *ledgerview.Run, kind, value string) (k, v string, grant bool, why string) {
 	pk, err := liveblock.ParseKind(kind)
 	if err != nil {
-		return kind, value, "That is not a fence entry: " + plainErr(err) + "."
+		return kind, value, false, "That is not a fence entry: " + plainErr(err) + "."
 	}
 	v, err = liveblock.Normalize(pk, value)
 	if err != nil {
-		return string(pk), value, "That is not a fence entry: " + plainErr(err) + "."
+		return string(pk), value, false, "That is not a fence entry: " + plainErr(err) + "."
 	}
 	k = string(pk)
 	f := ledgerview.LiveFactsOf(run)
+	e, inFence := f.InFence(k, v)
+	grant = inFence && e.Source == record.LiveFenceSourceNew
+	verb := fenceVerb(grant)
 	switch {
 	case !f.Started && f.StartUnreadable && run.State() == "running":
-		return k, v, "This run's first record line is not one this tego can read, so nothing can be lifted."
+		return k, v, grant, "This run's first record line is not one this tego can read, so nothing can be " + pastOf(verb) + "."
 	case !f.Started && run.State() == "running":
-		return k, v, "This run is still starting; try again in a few seconds."
+		return k, v, grant, "This run is still starting; try again in a few seconds."
 	case !f.Adjustable:
-		return k, v, "Locked run · loosening applies from the next run"
+		return k, v, grant, "Locked run · loosening applies from the next run"
 	case run.State() != "running":
-		return k, v, "This run is not running, so there is nothing to lift."
+		return k, v, grant, "This run is not running, so there is nothing to " + verb + "."
+	case !inFence:
+		return k, v, grant, capFirst(liftWhat(k, v, run)) + " is outside this run's fence, so it applies from the next run."
 	}
-	if _, ok := f.InFence(k, v); !ok {
-		return k, v, capFirst(liftWhat(k, v, run)) + " is outside this run's fence, so it applies from the next run."
+	return k, v, grant, ""
+}
+
+// pastOf is the past participle of fenceVerb's two verbs.
+func pastOf(verb string) string {
+	if verb == "grant" {
+		return "granted"
 	}
-	return k, v, ""
+	return "lifted"
 }
 
 // liftMu makes a lift's acknowledgement check and its write one step against this dashboard's other lifts and
@@ -469,14 +506,20 @@ func (s *Server) liftPost(w http.ResponseWriter, r *http.Request, id string) {
 		}
 	}
 	perm := f.Get("permanent") == "1"
+	rr, rerr := ledgerview.LoadRun(s.cfg.Ledger, id)
+	if rerr != nil {
+		rr = nil // the line names the folder from the dashboard user's home (liftWhat)
+	}
+	grant := rr != nil && isGrant(rr, string(k), v)
+	verb := fenceVerb(grant)
 	svc, _ := s.cfg.Rules.(LiveAckService)
 	if svc == nil {
-		notDone("this dashboard was started without its rule service, so it cannot confirm a lift. Use tego lift in a terminal.")
+		notDone("this dashboard was started without its rule service, so it cannot confirm a " + verb + ". Use tego " + verb + " in a terminal.")
 		return
 	}
 	lb, err := runact.Live(s.cfg.Ledger, id)
 	if err != nil {
-		notDone(liftErr(err))
+		notDone(liftErrAs(err, verb))
 		return
 	}
 	if !svc.LiveAckOK(f.Get("ack"), id, string(k), v, until, perm, lb.Serial) {
@@ -493,22 +536,14 @@ func (s *Server) liftPost(w http.ResponseWriter, r *http.Request, id string) {
 	note := strings.TrimSpace(f.Get("note"))
 	l, err := liftRun(r.Context(), s.cfg.Ledger, id, string(k), v, note, until, "dashboard", lb.Serial)
 	if err != nil {
-		notDone(liftErr(err))
+		notDone(liftErrAs(err, verb))
 		return
-	}
-	rr, rerr := ledgerview.LoadRun(s.cfg.Ledger, id)
-	if rerr != nil {
-		rr = nil // the line names the folder from the dashboard user's home (liftWhat)
 	}
 	what := liftWhat(string(k), v, rr)
 	if perm {
 		if rr != nil {
 			if ref := rules.RefContext(r.Context(), rr.Contract); ref != "" {
-				done := "Lifted"
-				if e, ok := ledgerview.LiveFactsOf(rr).InFence(string(k), v); ok && e.Source == record.LiveFenceSourceNew {
-					done = "Granted" // new access, as the fence row's chip says
-				}
-				s.redirectBack(w, r, "/rules/change?c="+url.QueryEscape(ref), flash{OK: true, Text: done + " now. To keep it from the next run, " +
+				s.redirectBack(w, r, "/rules/change?c="+url.QueryEscape(ref), flash{OK: true, Text: capFirst(pastOf(verb)) + " now. To keep it from the next run, " +
 					"move this entry from live.fence into the rules below and save (its own preview and confirm)."})
 				return
 			}
@@ -564,8 +599,18 @@ const startingWords = "this run is still starting, so what it takes while it run
 // again.
 const unreadableStartWords = "this run's first record line is not one this tego can read, so what it takes while it runs is not known."
 
+// isGrant reports whether the fence entry of kind and value is new access (a grant), not one of the contract's refusals.
+func isGrant(run *ledgerview.Run, kind, value string) bool {
+	e, ok := ledgerview.LiveFactsOf(run).InFence(kind, value)
+	return ok && e.Source == record.LiveFenceSourceNew
+}
+
 // liftErr is why a lift or a restore was not asked, in plain words.
-func liftErr(err error) string {
+func liftErr(err error) string { return liftErrAs(err, "lift") }
+
+// liftErrAs is liftErr for a change that is a verb ("lift" or "grant", fenceVerb): the two refusals about a key and a
+// note name the person's own verb.
+func liftErrAs(err error, verb string) string {
 	switch {
 	case errors.Is(err, runact.ErrBadRun):
 		return "there is no such run in this ledger."
@@ -584,9 +629,10 @@ func liftErr(err error) string {
 	case errors.Is(err, runact.ErrOverlayMoved):
 		return movedWords
 	case errors.Is(err, runact.ErrNoKey):
-		return "this run's live key cannot be read, so no lift can be asked (a run started by an older tego has none)."
+		return "this run's live key cannot be read, so no " + verb + " can be asked (a run started by an older tego has none)."
 	case errors.Is(err, runact.ErrNoNote):
-		return "this run's launcher does not say it reads a note on a lift (an older tego, or a run that is still starting), so nothing was asked. Lift again without a note, or wait a few seconds and lift again with it."
+		return "this run's launcher does not say it reads a note on a " + verb + " (an older tego, or a run that is still starting), so nothing was asked. " +
+			capFirst(verb) + " again without a note, or wait a few seconds and " + verb + " again with it."
 	case errors.Is(err, liveblock.ErrInvalid):
 		return plainErr(err) + "."
 	}

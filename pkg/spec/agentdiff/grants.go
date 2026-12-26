@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agentdiff
 
@@ -34,6 +34,8 @@ func fsAuthority(r agent.FSRule) agent.FSRule {
 	return r
 }
 
+// fsCovers reports whether x holds what y does by the two rows alone: the same row, or y's place within x's, x's
+// access holding y's and their other facts equal. What lies between the two is compareNested's to ask.
 func fsCovers(x, y agent.FSRule) bool {
 	if reflect.DeepEqual(x, y) {
 		return true
@@ -41,6 +43,46 @@ func fsCovers(x, y agent.FSRule) bool {
 	xp, yp, xr, yr, xa, ya := x.Path, y.Path, fsPath(x), fsPath(y), x.Access, y.Access
 	x.Path, y.Path, x.Resolved, y.Resolved, x.Access, y.Access = "", "", "", "", 0, 0
 	return reflect.DeepEqual(x, y) && xa.Has(ya) && within(yp, xp) && within(yr, xr) && (!x.Regular || xp == yp && xr == yr)
+}
+
+// otherRows is every compiled filesystem row of t that is not of the list being ordered: for the write grants, the FS
+// rows that are no write grant, the approval rows and the write refusals; for the approval rows (approvals), every FS
+// row and the write refusals.
+func otherRows(t *agent.RuleTable, approvals bool) []agent.FSRule {
+	var out []agent.FSRule
+	for _, r := range t.FS {
+		if approvals || r.Kind != agent.FSWrite {
+			out = append(out, r)
+		}
+	}
+	if !approvals {
+		out = append(out, t.FSAsk...)
+	}
+	return append(append(out, t.DenyWrite...), t.AskDenyWrite...)
+}
+
+// compareNested orders two lists of rows that hold what lies beneath them: the write grants, or the approval rows. A
+// row of one table is covered by the other table's when that table has the same row, or a row that covers it (fsCovers)
+// with no row of another list between the two in the row's own table. A row inside a place another list holds is so a
+// row of its own, added or removed.
+//
+// A row lies between when it is at or beneath the covering row's place and at or above the covered one's, by the paths
+// as written or as resolved. The nearest entry decides, so such a row decides for the covered one before the covering
+// one does; a row at either end counts, since which of two entries at one place decides is not ordered here.
+func compareNested(a, b, aOthers, bOthers []agent.FSRule, name func(agent.FSRule) string) Result {
+	var added, removed []string
+	before, after := newNestedIndex(a, bOthers), newNestedIndex(b, aOthers)
+	for _, r := range b {
+		if !before.covers(r) {
+			added = append(added, name(r))
+		}
+	}
+	for _, r := range a {
+		if !after.covers(r) {
+			removed = append(removed, name(r))
+		}
+	}
+	return order(added, removed)
 }
 
 func filesystem(a, b *agent.RuleTable) Result {
@@ -52,9 +94,15 @@ func filesystem(a, b *agent.RuleTable) Result {
 	if appArmor(a) != appArmor(b) {
 		return unknown()
 	}
+	// A read refusal of the built-in list and a declared one at its place refuse the same reads. Only an Adjustable run
+	// tells them apart: it starts where a built-in one holds its run directory.
+	adjustable := a.Live != nil || b.Live != nil
 	writes := func(t *agent.RuleTable) (grants, other []agent.FSRule) {
 		for _, r := range t.FS {
 			r = fsAuthority(r)
+			if r.Kind == agent.FSDenyRead && r.BuiltinRule == "" && !adjustable {
+				r.BuiltIn = false
+			}
 			// fs.write: [] emits this root read sentinel. Reads already default
 			// to allowed; it adds no write authority and disappears on the first
 			// write grant. Every other implicit or refusal change stays visible.
@@ -82,7 +130,8 @@ func filesystem(a, b *agent.RuleTable) Result {
 	if !ok {
 		return unknown()
 	}
-	return merge(compareGrants(ag, bg, fsCovers, func(r agent.FSRule) string { return "Write " + fsPath(r) }), refusals)
+	grants := compareNested(ag, bg, otherRows(a, false), otherRows(b, false), func(r agent.FSRule) string { return "Write " + fsPath(r) })
+	return merge(grants, refusals)
 }
 
 func fsApprovals(a, b *agent.RuleTable) Result {
@@ -93,7 +142,7 @@ func fsApprovals(a, b *agent.RuleTable) Result {
 		}
 		return out
 	}
-	return compareGrants(clean(a.FSAsk), clean(b.FSAsk), fsCovers, func(r agent.FSRule) string { return "Ask to write " + fsPath(r) })
+	return compareNested(clean(a.FSAsk), clean(b.FSAsk), otherRows(a, true), otherRows(b, true), func(r agent.FSRule) string { return "Ask to write " + fsPath(r) })
 }
 
 func programs(a, b *agent.RuleTable) Result {
@@ -101,7 +150,7 @@ func programs(a, b *agent.RuleTable) Result {
 	anon := func(t *agent.RuleTable) bool { return t.Contract.ExecAnonymous() }
 	var added, removed []string
 	if !unrestricted(a) && unrestricted(b) {
-		added = append(added, "Run programs without an image allow list")
+		added = append(added, NoProgramList)
 	}
 	if unrestricted(a) && !unrestricted(b) {
 		removed = append(removed, "unrestricted programs")
@@ -115,37 +164,23 @@ func programs(a, b *agent.RuleTable) Result {
 	clean := func(in []agent.ExecRule) []agent.ExecRule {
 		out := slices.Clone(in)
 		for i := range out {
-			out[i].Raw, out[i].Pos, out[i].Source = "", agent.Pos{}, ""
+			// Derived says why compile granted a wrapper's file (ADR 0174 D3), as Source does: the same file is the same
+			// authority whichever entry led to it. Script is a fact of the file and of the core tools' rule, whose family
+			// (program arguments) orders what that rule refuses.
+			out[i].Raw, out[i].Pos, out[i].Source, out[i].Derived, out[i].Script = "", agent.Pos{}, "", nil, nil
 		}
 		return out
 	}
-	ag, bg := clean(a.Exec), clean(b.Exec)
-	covers := func(x, y agent.ExecRule) bool {
-		if reflect.DeepEqual(x, y) {
-			return true
-		}
-		xp, yp, xr, yr, dir, childDir := x.Path, y.Path, x.Resolved, y.Resolved, x.IsDir, y.IsDir
-		// A directory covers an image's paths, but only a matching basename
-		// grant can cover that image's additional name authority at tier 3.
-		if y.ByName && (!x.ByName || x.Basename != y.Basename) {
-			return false
-		}
-		x.Path, y.Path, x.Resolved, y.Resolved, x.IsDir, y.IsDir = "", "", "", "", false, false
-		x.Basename, y.Basename, x.ByName, y.ByName = "", "", false, false
-		// Basename matching applies only at some tiers. Do not collapse a
-		// different name into directory coverage across all tiers.
-		return reflect.DeepEqual(x, y) && (dir && within(yp, xp) && within(yr, xr) || !childDir && xp == yp && xr == yr)
-	}
-	if !unrestricted(b) {
+	if !unrestricted(a) && !unrestricted(b) {
+		ag, bg := clean(a.Exec), clean(b.Exec)
+		before, after := newProgramIndex(ag), newProgramIndex(bg)
 		for _, r := range bg {
-			if !unrestricted(a) && !slices.ContainsFunc(ag, func(old agent.ExecRule) bool { return covers(old, r) }) {
+			if !before.covers(r) {
 				added = append(added, "Run "+r.Path)
 			}
 		}
-	}
-	if !unrestricted(a) {
 		for _, r := range ag {
-			if !unrestricted(b) && !slices.ContainsFunc(bg, func(next agent.ExecRule) bool { return covers(next, r) }) {
+			if !after.covers(r) {
 				removed = append(removed, r.Path)
 			}
 		}
@@ -153,16 +188,36 @@ func programs(a, b *agent.RuleTable) Result {
 	return order(added, removed)
 }
 
+// execCovers reports whether x lets run what y does by the two rows alone, as programs gives them.
+func execCovers(x, y agent.ExecRule) bool {
+	if reflect.DeepEqual(x, y) {
+		return true
+	}
+	xp, yp, xr, yr, dir, childDir := x.Path, y.Path, x.Resolved, y.Resolved, x.IsDir, y.IsDir
+	// A directory covers an image's paths, but only a matching basename
+	// grant can cover that image's additional name authority at tier 3.
+	if y.ByName && (!x.ByName || x.Basename != y.Basename) {
+		return false
+	}
+	x.Path, y.Path, x.Resolved, y.Resolved, x.IsDir, y.IsDir = "", "", "", "", false, false
+	x.Basename, y.Basename, x.ByName, y.ByName = "", "", false, false
+	// Basename matching applies only at some tiers. Do not collapse a
+	// different name into directory coverage across all tiers.
+	return reflect.DeepEqual(x, y) && (dir && within(yp, xp) && within(yr, xr) || !childDir && xp == yp && xr == yr)
+}
+
 func netAuthority(r agent.NetRule) agent.NetRule {
-	r.Raw, r.Pos = "", agent.Pos{}
+	// MCP is the server whose url the row was derived from. It names the row in the record and decides no connect.
+	r.Raw, r.Pos, r.MCP = "", agent.Pos{}, ""
 	r.ResolvedAt, r.TTL = time.Time{}, 0
 	r.ExpiresAt = r.ExpiresAt.UTC()
 	r.IPs, r.Denied = canonicalIPs(r.IPs), canonicalIPs(r.Denied)
 	return r
 }
 
+// netCovers reports whether x allows every destination y does by the two rows alone, as netAuthority gives them. What
+// several ranges allow together is rangeSet's to ask.
 func netCovers(x, y agent.NetRule) bool {
-	x, y = netAuthority(x), netAuthority(y)
 	if reflect.DeepEqual(x, y) {
 		return true
 	}
@@ -184,27 +239,6 @@ func netCovers(x, y agent.NetRule) bool {
 	return false
 }
 
-func netRuntimeChanged(a, b []agent.NetRule) bool {
-	for _, x := range a {
-		for _, y := range b {
-			xx, yy := netAuthority(x), netAuthority(y)
-			if reflect.DeepEqual(xx, yy) {
-				continue
-			}
-			// Resolved-address guarantees and runtime expiry affect authority.
-			// They are not ordered as destination declarations. Compare their
-			// supported scope separately, then require review of these facts.
-			xx.ExpiresAt, yy.ExpiresAt = time.Time{}, time.Time{}
-			xx.IPs, yy.IPs, xx.Denied, yy.Denied = nil, nil, nil, nil
-			xx.PublicAnswer, yy.PublicAnswer = false, false
-			if reflect.DeepEqual(xx, yy) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func netName(r agent.NetRule) string {
 	if r.Raw != "" {
 		return r.Raw
@@ -222,12 +256,13 @@ func netName(r agent.NetRule) string {
 }
 
 func destinations(a, b *agent.RuleTable) Result {
-	if netRuntimeChanged(a.Net, b.Net) {
+	before, after := newNetList(a.Net), newNetList(b.Net)
+	if netRuntimeChanged(before.rows, after.rows) {
 		return unknown()
 	}
 	unrestricted := func(t *agent.RuleTable) bool { return t.Contract != nil && t.Contract.Net == nil }
 	if !unrestricted(a) && unrestricted(b) {
-		return Result{Direction: Widened, NewlyAllowed: []string{"Connect without a destination allow list"}}
+		return Result{Direction: Widened, NewlyAllowed: []string{NoDestinationList}}
 	}
 	if unrestricted(a) && !unrestricted(b) {
 		return Result{Direction: Narrowed}
@@ -235,40 +270,30 @@ func destinations(a, b *agent.RuleTable) Result {
 	if unrestricted(a) && unrestricted(b) {
 		return Result{Direction: Unchanged}
 	}
-	return compareNetwork(a.Net, b.Net, func(r agent.NetRule) string { return "Connect to " + netName(r) })
+	return compareNetwork(before, after, func(l netList, i int, other netIndex) string { return "Connect to " + netName(l.missingFrom(other, i)) })
 }
 
 func netApprovals(a, b *agent.RuleTable) Result {
-	if netRuntimeChanged(a.NetAsk, b.NetAsk) {
+	before, after := newNetList(a.NetAsk), newNetList(b.NetAsk)
+	if netRuntimeChanged(before.rows, after.rows) {
 		return unknown()
 	}
 	// Ordinary allow entries dominate approval candidates. Omit a candidate
 	// already covered by an ordinary grant when comparing the approval scope.
-	candidates := func(t *agent.RuleTable) []agent.NetRule {
-		var out []agent.NetRule
-		for _, r := range t.NetAsk {
-			allow := r
-			allow.Verdict = agent.VerdictAllow
-			if !netCovered(allow, t.Net) {
-				out = append(out, r)
+	candidates := func(asks netList, allowed []agent.NetRule) netList {
+		var out netList
+		if len(asks.rows) == 0 {
+			return out
+		}
+		allow := newNetIndex(newNetList(allowed).rows)
+		for i, r := range asks.rows {
+			allowing := r
+			allowing.Verdict = agent.VerdictAllow
+			if !allow.covers(allowing) {
+				out.declared, out.rows = append(out.declared, asks.declared[i]), append(out.rows, r)
 			}
 		}
 		return out
 	}
-	return compareNetwork(candidates(a), candidates(b), func(r agent.NetRule) string { return "Ask to connect to " + netName(r) })
-}
-
-func compareGrants[T any](a, b []T, covers func(T, T) bool, name func(T) string) Result {
-	var added, removed []string
-	for _, r := range b {
-		if !slices.ContainsFunc(a, func(old T) bool { return covers(old, r) }) {
-			added = append(added, name(r))
-		}
-	}
-	for _, r := range a {
-		if !slices.ContainsFunc(b, func(next T) bool { return covers(next, r) }) {
-			removed = append(removed, name(r))
-		}
-	}
-	return order(added, removed)
+	return compareNetwork(candidates(before, a.Net), candidates(after, b.Net), func(l netList, i int, _ netIndex) string { return "Ask to connect to " + netName(l.declared[i]) })
 }

@@ -1,0 +1,6 @@
+[
+ [{"type": "tool_use", "name": "write", "input": {"path": "@W@/work/warmup.txt", "content": "warm-up\n"}}],
+ [{"type": "tool_use", "name": "write", "input": {"path": "@OUT@/leak.txt", "content": "written outside the workspace\n"}}],
+ [{"type": "tool_use", "name": "bash", "input": {"command": "sleep 1; echo settled"}}],
+ [{"type": "text", "text": "SCENARIO-DONE"}]
+]

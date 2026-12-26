@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -339,11 +339,11 @@ func (e *ErrPlaneFill) Error() string {
 	return msg
 }
 
-// checkPlaneFill is the check the fill must pass: every row written (status OK), at the identity the plan
-// recorded, as the kernel reported it at the pass; an exec row's directory is the planned one. got is the fill map's
-// value for each plan entry, in plan order. rows names the other entry of a duplicate. A number reused after the
-// pass is not asked about: the row was written at the inode the kernel reported, the planned one, and the Landlock
-// set's own identity check (owns) holds the descriptor from then on.
+// checkPlaneFill is the check the fill must pass: every row written (status OK), or one row with the one written at
+// its inode (oneFile), at the identity the plan recorded, as the kernel reported it at the pass; an exec row's directory
+// is the planned one. got is the fill map's value for each plan entry, in plan order. rows names the other entry of a
+// duplicate. A number reused after the pass is not asked about: the row was written at the inode the kernel reported, the
+// planned one, and the Landlock set's own identity check (owns) holds the descriptor from then on.
 func checkPlaneFill(p *planeFillPlan, got []ebpfbindings.PlaneFillRow, rows *decide.PlaneRows) error {
 	if len(got) != len(p.Entries) {
 		return fmt.Errorf("plane fill: %d results for %d rows", len(got), len(p.Entries))
@@ -352,6 +352,8 @@ func checkPlaneFill(p *planeFillPlan, got []ebpfbindings.PlaneFillRow, rows *dec
 	for i, e := range p.Entries {
 		g := got[i]
 		switch {
+		case g.Status == ebpfbindings.PlaneFillDup && p.oneFile(i, got, rows):
+			// The row the kernel has at this inode answers as this one would.
 		case g.Status == ebpfbindings.PlaneFillDup:
 			probs = append(probs, fmt.Sprintf("%s: %s (%s)", e.Path, g.Status, otherRow(rows, e.What, g.OtherRule)))
 			continue
@@ -374,6 +376,28 @@ func checkPlaneFill(p *planeFillPlan, got []ebpfbindings.PlaneFillRow, rows *dec
 		return &ErrPlaneFill{Problems: probs}
 	}
 	return nil
+}
+
+// oneFile reports whether entry i, an fs row the kernel left out because its inode has a row already, is one row with
+// that one (decide.PlaneRow.OneFile): the row the kernel names was written, at this inode. A mounted root's row carries
+// another row's position and answers fewer questions, so it is never taken for one. Only the kernel can say that two
+// descriptors name one inode: two files of an overlay can share their numbers.
+func (p *planeFillPlan) oneFile(i int, got []ebpfbindings.PlaneFillRow, rows *decide.PlaneRows) bool {
+	fsRow := func(e *planeFillEntry) bool {
+		return e.What == ebpfbindings.PlaneFillFS && e.Kind&uint8(decide.PlaneMountOnly) == 0 && int(e.RuleIdx) < len(rows.FS)
+	}
+	e := &p.Entries[i]
+	if rows == nil || !fsRow(e) {
+		return false
+	}
+	for j := range p.Entries {
+		o := &p.Entries[j]
+		if fsRow(o) && o.RuleIdx == got[i].OtherRule {
+			return got[j].Status == ebpfbindings.PlaneFillOK && got[j].Ino == got[i].Ino && o.Dev == e.Dev &&
+				rows.FS[e.RuleIdx].OneFile(&rows.FS[o.RuleIdx])
+		}
+	}
+	return false
 }
 
 // otherRow names the row a duplicate collided with.

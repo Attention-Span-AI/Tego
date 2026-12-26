@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -303,5 +304,26 @@ func TestSeverityOfEveryRefusedLine(t *testing.T) {
 				t.Errorf("%s line %d (%s %s %s) is not background yet reads Routine", r.ID, e.Seq, e.Kind, e.Op, e.Target)
 			}
 		}
+	}
+}
+
+// TestProgramFacetKnowsEachNamesFolders: the Program facet counts programs by name, so two programs of one name in
+// different folders are one value; the facet records each name's folders, so a page can say which folder a value is
+// (prog:<folder> already tells them apart) and a name from one folder says that one.
+func TestProgramFacetKnowsEachNamesFolders(t *testing.T) {
+	x := newXRun(t, "r-3f9c2a1b-0dmeggtrb9ncn-fold01")
+	x.add(100, `"kind":"run_start","source":"supervisor","command":["codex"],"cwd":"/home/u/proj","tier":"landlock","launcher_pid":100,"launcher_start_ns":5,"launcher_uid":1000,"launcher_user":"alice"`)
+	for i, path := range []string{"/usr/bin/curl", "/opt/py/bin/curl", "/usr/bin/git"} {
+		pid := 400 + i
+		x.add(pid, `"kind":"exec","source":"seccomp","rule":"exec[x]","verdict":"allow","authority":"rule","argv":["x"],"exec_id":"`+x.run+`/`+strconv.Itoa(pid)+`/9","parent_exec_id":"`+x.run+`/100/5","path":"`+path+`"`)
+		x.add(pid, `"kind":"fs","source":"seccomp","rule":"unmatched","verdict":"allow","authority":"rule","op":"open","flags":0,"path":"/etc/hosts"`)
+	}
+	r := x.write(t)
+	pg := (&Snapshot{Runs: []*Run{r}}).Query(Filter{Facets: true})
+	if got, want := pg.Facets.ProgramFolders["curl"], []string{"/opt/py/bin", "/usr/bin"}; !slices.Equal(got, want) {
+		t.Errorf("curl's folders %v, want %v", got, want)
+	}
+	if got, want := pg.Facets.ProgramFolders["git"], []string{"/usr/bin"}; !slices.Equal(got, want) {
+		t.Errorf("git's folders %v, want %v", got, want)
 	}
 }

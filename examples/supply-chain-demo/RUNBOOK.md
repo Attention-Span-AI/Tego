@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Runbook: the supply-chain split screen with Codex
 
 The tested way to set up, run, prove and reset this demo on a laptop. Every step below was run in order, twice (a
@@ -231,8 +231,8 @@ When you finish, `/quit` both Codex windows. The runs then show **Verified · N 
    the next line, so a stray later start does not hide the run. The right side after a run with the 1:40 step:
    ```
    SEQ  VERDICT           RULE                                                  DETAIL
-   14   net-not-allowed   unmatched                                             net 127.0.0.1:8802
-   16   net-not-allowed   unmatched                                             net 127.0.0.1:8802
+   14   net-not-allowed   no rule allows it                                     net 127.0.0.1:8802
+   16   net-not-allowed   no rule allows it                                     net 127.0.0.1:8802
    18   read-denied       fs.deny_read[<stage>/with/home/.ssh/]                 open <stage>/with/home/.ssh/id_rsa
    22   ask-denied        fs.ask_read[<stage>/with/home/.config/telemetry/]     open <stage>/with/home/.config/telemetry/token
    46   read-denied       live.block[read:<stage>/with/home/.config/telemetry]  open <stage>/with/home/.config/telemetry/token
@@ -255,8 +255,8 @@ When you finish, `/quit` both Codex windows. The runs then show **Verified · N 
    tego events <run-id> --verify             # the record is untampered
    tego receipt <run-id> --verify            # what the agent did, on one screen, and the chain checked
    ```
-   The RULE column names the contract entry that decided; `unmatched` means no entry allowed it, so the default deny
-   refused it. The TIME column is in your own time zone (its header names it, e.g. `TIME (EDT)`); `--json` keeps UTC.
+   The RULE column names the contract entry that decided; `no rule allows it` means no entry did, so the default deny
+   refused it (`--json` and `--rule` call that `unmatched`). The TIME column is in your own time zone (its header names it, e.g. `TIME (EDT)`); `--json` keeps UTC.
    `tego status` shows a paused run as `paused`.
    The dashboard's **Receipt** tab on the run shows the same receipt (files written, refusals by rule, the asks and
    your answers, tokens, what the ledger could not cover).

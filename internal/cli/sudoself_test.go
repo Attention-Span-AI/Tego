@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -171,7 +171,7 @@ func TestAdoptRefusalNamesCheckedCommand(t *testing.T) {
 		{"quoted executable", "'/opt/my tools/tego'", ""},
 		{"unavailable", "", "this tego's path cannot be named, so no sudo line is given."},
 		{"unsafe", "", "this tego's path cannot be shown safely, so no sudo line is given."},
-		{"untrusted chain", "", "cannot verify that only root or you can change this tego's path, so no command is shown; install Tego in a folder only root or you can write."},
+		{"untrusted chain", "", "cannot verify that only root or you can change this tego's path, so no command is shown. To run it as root, type sudo, then the full path that command -v tego prints, then the command."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			namedSelf = func() (string, string) { return tc.word, tc.reason }

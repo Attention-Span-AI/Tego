@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulesview
 
@@ -52,7 +52,9 @@ func pageFacts(f *fixture, v *InForceView) string {
 // to one scan: the cost of the page may fall, what it says may not move. TEGO_UPDATE_GOLDEN=1 rewrites the file.
 // The page gained one row after that first writing, in the always-on group: the standard-devices allow rule
 // (`builtin.standard_devices`, hits 0), because a contract with an fs: section may now write the five standard device
-// files and says so. The golden holds that row; every other line is as the code before the change wrote it.
+// files and says so. It gained a second, in the network group: the datagram residual (`built-in.datagrams`), because
+// the fixture's contract has no net: section and so has the default one (ADR 0179). The golden holds both rows; every
+// other line is as the code before the change wrote it.
 func TestInForcePageOfALongRunIsUnchanged(t *testing.T) {
 	f := bigRun(t, 55000)
 	got := pageFacts(f, f.inForce(t))

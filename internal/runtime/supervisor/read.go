@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"errors"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -67,6 +68,9 @@ const (
 	rulePathTruncated  = "path-truncated"
 	rulePathUnreliable = agent.PathUnreliableRule
 	ruleFDRaced        = "fd-raced"
+	// ruleArgsRaced marks an exec whose argv differed between two of this loop's reads (reader.sawArgv): no
+	// decision, line or pin may rest on one read and hold another (ADR 0048 (3), "One decision, one vector").
+	ruleArgsRaced = "args-raced"
 	// ruleFDExhausted marks a socket this loop could not duplicate because its own descriptor table, or the
 	// system's, was full (EMFILE, ENFILE): no race happened, and fd-raced would blame the target for it.
 	ruleFDExhausted = "fd-exhausted"
@@ -91,6 +95,9 @@ const (
 	// datagram before the kernel reads its address or runs sendmsg4/6, so the bytes would go to the frame's
 	// destination under a line that names another.
 	ruleCorked = "datagram-corked"
+	// ruleSendChanged marks a datagram refused because the program had changed its address or its control messages while
+	// the call waited for a name lookup (awaitLookups): the kernel would have sent it to what nobody decided.
+	ruleSendChanged = "datagram-changed"
 	// ruleExecAnon marks an exec of an anonymous image — a memfd, another anonymous inode, or an unlinked
 	// file — that this loop refused because no tier below tier 3 can (SEMANTICS §4). It is a rule
 	// name, not a reason: the reason is exec-not-allowed, and the specifics live here (§9).
@@ -175,6 +182,11 @@ const (
 	// it nor the run having bound the socket there admits it.
 	ruleUnixAskScope = agent.UnixAskScopeRule
 	ruleResolver     = agent.ResolverRule
+	// ruleLookupProbe marks an address probe of a name lookup, made for the agent on a socket whose sending side was
+	// shut first (relayLookupProbe): a connect that no entry names and that sends nothing, now or later.
+	ruleLookupProbe = agent.LookupProbeRule
+	// ruleOwnServers marks a bind, a listen or a connect net.own_servers admits (ADR 0206, ownservers.go).
+	ruleOwnServers = agent.OwnServersRule
 	// ruleUnresolved marks a destination on the port of a guarded models[] endpoint whose name has not
 	// resolved yet, refused because it could be that endpoint (modelGuard, R7): the answer
 	// decide.Evaluate gives a literal address only an unresolved entry could match.
@@ -222,6 +234,38 @@ type reader struct {
 	// path the kernel reported, "" when none was read or it was not one: where a relative unix name whose directory
 	// is missing is placed from, its own ".." applied by the placement's walk, not by a lexical clean (unixScopeOf).
 	cwd string
+	// argvAt and argvSeen are the exec's vector as this notification's reads found it: the longest run of whole
+	// elements read at argvAt, and argvLen its length once a read reached its NULL (-1 before). argvRaced says one
+	// read found an element, or a length, another read found different (sawArgv).
+	argvAt    uint64
+	argvSeen  []string
+	argvLen   int
+	argvRaced bool
+}
+
+// sawArgv compares the whole elements one read found at addr, complete when the read reached the vector's NULL, with
+// every earlier read of the same vector. A second thread of the task can rewrite the strings, or the pointer array,
+// between two reads, so the facts a decision takes from one read and the copy a line carries or a pin holds from
+// another may name two programs or two lengths: any difference marks the exec argvRaced.
+func (r *reader) sawArgv(addr uint64, whole []string, complete bool) {
+	if addr == 0 || r.argvAt != 0 && r.argvAt != addr {
+		return
+	}
+	r.argvAt = addr
+	n := min(len(whole), len(r.argvSeen))
+	if !slices.Equal(whole[:n], r.argvSeen[:n]) {
+		r.argvRaced = true
+	}
+	if r.argvLen >= 0 && (len(whole) > r.argvLen || complete && len(whole) != r.argvLen) ||
+		complete && len(whole) < len(r.argvSeen) {
+		r.argvRaced = true
+	}
+	if complete && r.argvLen < 0 {
+		r.argvLen = len(whole)
+	}
+	if len(whole) > len(r.argvSeen) {
+		r.argvSeen = whole
+	}
 }
 
 // deletedJoin is one path resolve joined to a " (deleted)" directory link: the dirfd it was relative to and
@@ -265,6 +309,7 @@ func (l *Loop) newReader(n *notif) *reader {
 	r.failed, r.note, r.unreadPath, r.fault, r.noDirfd = false, "", "", false, false
 	r.nwalked = 0
 	r.deleted = r.deleted[:0]
+	r.argvAt, r.argvSeen, r.argvLen, r.argvRaced = 0, nil, -1, false
 	n.r = r
 	return r
 }
@@ -587,8 +632,9 @@ func (r *reader) argvLimited(addr uint64, budget, entries int) (out []string, tr
 	if !r.l.valid(r.n) {
 		return nil, false
 	}
-	ptrs, more := r.pointersLimited(addr, entries)
+	ptrs, more, unread := r.pointersLimited(addr, entries)
 	left := budget
+	whole := 0 // the elements before the first one a bound or a fault cut
 	for _, p := range ptrs {
 		if left <= 0 {
 			truncated = true
@@ -604,14 +650,21 @@ func (r *reader) argvLimited(addr uint64, budget, entries int) (out []string, tr
 		truncated = truncated || cut
 		left -= len(s) + 1
 		out = append(out, s)
+		if !truncated {
+			whole = len(out)
+		}
 	}
 	if !r.l.valid(r.n) {
 		return out, true
 	}
+	// A pointer array that could not be read is a fault, not an empty vector: it fixes no length.
+	r.sawArgv(addr, out[:whole], !truncated && !more && !unread)
 	return out, truncated || more
 }
 
-func (r *reader) pointersLimited(addr uint64, entries int) (out []uint64, more bool) {
+// pointersLimited reads a NULL-terminated array of at most entries user pointers. more reports that the array did not
+// end inside the cap or ran into memory it could not read; unread that not even its first word could be read.
+func (r *reader) pointersLimited(addr uint64, entries int) (out []uint64, more, unread bool) {
 	const wordsPerRead = 64
 	var words [wordsPerRead * 8]byte
 	for len(out) < entries && !r.n.gone {
@@ -620,28 +673,28 @@ func (r *reader) pointersLimited(addr uint64, entries int) (out []uint64, more b
 		if n < 8 {
 			if len(out) == 0 {
 				r.fail(ruleArgsUnreadable)
-				return out, false
+				return out, false, true
 			}
 			// The array ran into something unreadable before its NULL terminator: what was collected is
 			// a prefix of the real argv, which is exactly what argv_truncated exists to say (E10, E11).
-			return out, true
+			return out, true, false
 		}
 		for i := 0; i+8 <= n; i += 8 {
 			p := leU64(words[i : i+8])
 			if p == 0 {
-				return out, false
+				return out, false, false
 			}
 			out = append(out, p)
 		}
 		addr += uint64(n / 8 * 8)
 	}
 	if r.n.gone || len(out) < entries {
-		return out, false
+		return out, false, false
 	}
 	// The cap is reached. An array of exactly entries pointers ends in its NULL right here, and nothing
 	// was cut; only a pointer past the cap, or a word that cannot be read, is more.
 	n := r.read(addr, words[:8])
-	return out, n < 8 || leU64(words[:8]) != 0
+	return out, n < 8 || leU64(words[:8]) != 0, false
 }
 
 // leU64 decodes a little-endian 64-bit word; both supported architectures are little-endian.

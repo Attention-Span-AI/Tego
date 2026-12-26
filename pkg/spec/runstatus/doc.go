@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package runstatus owns the versioned run teardown status and its strict JSON codec (ADR 0143).
 // Empty scope or cgroup ID means unknown; such a status cannot assert removal.

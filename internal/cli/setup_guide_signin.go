@@ -1,54 +1,72 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 
-	"github.com/attention-span-ai/tego/pkg/spec/identity"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 // agentEnvRel is where a saved sign-in lives, under home: one VAR='value' line per variable, mode 0600.
 const agentEnvRel = ".config/tego/agent.env"
 
+// agentEnvMax is the longest agent.env that is read: some two hundred sign-ins. The person's own programs can grow the
+// file, and under sudo it is root that holds what was read.
+const agentEnvMax = 64 << 10
+
+// readAgentEnv reads the saved sign-ins' file under home (readGuideFile), up to agentEnvMax.
+func readAgentEnv(home string) ([]byte, error) {
+	return readGuideDataMax(home, agentEnvRel, true, agentEnvMax)
+}
+
 // signIn makes sure the agent has its login: a saved one the person keeps, one from this shell, or by asking for it.
-func (g *walk) signIn(ctx context.Context, a guideAgent, home string) (int, error) {
+func (g *walk) signIn(ctx context.Context, a guideAgent, home string) error {
 	var vars []string
 	for _, l := range a.logins {
 		vars = append(vars, l.envVar)
 	}
-	if found, err := g.existingLogin(a, home, vars); found || err != nil {
-		return identity.ExitOK, err
+	found, again, err := g.existingLogin(a, home, vars)
+	if found || err != nil {
+		return err
 	}
 	login, token, err := g.chooseLogin(ctx, a, home)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if token, err = g.pasteToken(a, login, token); err != nil {
-		return 0, err
+		return err
 	}
 	_ = os.Setenv(login.envVar, token)
-	g.ok("Logged in to " + a.label)
-	pick, err := g.chooseOne("Save the login for later sessions?",
-		yesNoItems("Stays on this machine, readable only by you and by no agent Tego runs", "Asks again next time", true))
-	if err != nil {
-		return 0, err
+	if login.setupToken {
+		g.ok("Logged in to " + a.label)
+	} else { // Tego asks nobody whether a pasted key is good
+		g.ok("Your " + login.label + " is in place; " + a.label + " checks it when it starts")
 	}
-	if pick == 0 {
+	if os.Getenv(saveLoginVar) != "0" {
 		g.saveToken(home, login, token, vars)
-	} else {
-		g.detail("Before each session, run: export " + login.envVar + "=<your token>")
+		return nil
 	}
-	return identity.ExitOK, nil
+	if again {
+		if err := forgetLogins(home, vars); err != nil {
+			g.bad("Couldn't remove the saved login: " + err.Error())
+		}
+	}
+	g.detail("Not saved (" + saveLoginVar + "=0). Before each session, run: export " + login.envVar + "=<your token>")
+	return nil
 }
 
+// saveLoginVar set to 0 keeps a login the person gives the guide out of agentEnvRel.
+const saveLoginVar = "TEGO_SAVE_LOGIN"
+
 // existingLogin says whether the agent already has a login: a saved one the person keeps, or one set in this shell.
-// A person who asks to log in again has the saved login forgotten, and the shell's copy of it unset.
-func (g *walk) existingLogin(a guideAgent, home string, vars []string) (bool, error) {
+// again is true for a person who asks to log in again. The saved login stays until the new one is there, so that
+// leaving the sign-in loses nothing; only the shell's copy of it is unset.
+func (g *walk) existingLogin(a guideAgent, home string, vars []string) (found, again bool, err error) {
 	saved := readSavedLogins(home, g.out)
 	for _, l := range a.logins {
 		if saved[l.envVar] == "" {
@@ -59,15 +77,13 @@ func (g *walk) existingLogin(a guideAgent, home string, vars []string) (bool, er
 			{name: "Log in again", desc: "Replaces the saved login"},
 		})
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 		if pick == 0 {
 			g.ok("Logged in to " + a.label)
-			return true, nil
+			return true, false, nil
 		}
-		if err := forgetLogins(home, vars); err != nil {
-			g.bad("Couldn't remove the saved login: " + err.Error())
-		}
+		again = true
 		for _, v := range vars {
 			_ = os.Unsetenv(v) // the shell loaded the saved login; this login replaces it
 		}
@@ -76,31 +92,38 @@ func (g *walk) existingLogin(a guideAgent, home string, vars []string) (bool, er
 	for _, v := range vars {
 		if os.Getenv(v) != "" {
 			g.ok("Logged in to " + a.label)
-			return true, nil
+			return true, false, nil
 		}
 	}
-	return false, nil
+	return false, again, nil
 }
 
-// chooseLogin asks how the person logs in, and for a browser sign-in runs the agent's own (claude setup-token) and
-// returns the token it printed, or "" when none could be read. The choice is asked for every agent, one login or
-// several, because it also holds the way back: a person with no account for this agent leaves here, or leaves its
-// browser sign-in with Ctrl-C, and picks another agent (errGuideBack).
+// pickLogin asks how the person logs in to a. The choice is asked for every agent, one login or several, because it also
+// holds the way back: a person with no account for this agent leaves here, or leaves its browser sign-in with Ctrl-C,
+// and picks another agent (errGuideBack).
+func (g *walk) pickLogin(a guideAgent) (guideLogin, error) {
+	items := make([]choice, 0, len(a.logins)+1)
+	for i, l := range a.logins {
+		items = append(items, choice{name: l.label, desc: l.desc, recommended: i == 0})
+	}
+	items = append(items, choice{name: "Choose another agent", desc: "Back to the first question, without an account"})
+	pick, err := g.chooseOne("How do you want to log in to "+a.label+"?", items)
+	if err != nil {
+		return guideLogin{}, err
+	}
+	if pick == len(a.logins) {
+		return guideLogin{}, errGuideBack
+	}
+	return a.logins[pick], nil
+}
+
+// chooseLogin asks how the person logs in (pickLogin), and for a browser sign-in runs the agent's own (claude
+// setup-token) and returns the token it printed, or "" when none could be read.
 func (g *walk) chooseLogin(ctx context.Context, a guideAgent, home string) (login guideLogin, token string, err error) {
 	for {
-		items := make([]choice, 0, len(a.logins)+1)
-		for i, l := range a.logins {
-			items = append(items, choice{name: l.label, desc: l.desc, recommended: i == 0})
-		}
-		items = append(items, choice{name: "Choose another agent", desc: "Back to the first question, without an account"})
-		pick, err := g.chooseOne("How do you want to log in to "+a.label+"?", items)
-		if err != nil {
+		if login, err = g.pickLogin(a); err != nil {
 			return guideLogin{}, "", err
 		}
-		if pick == len(a.logins) {
-			return guideLogin{}, "", errGuideBack
-		}
-		login = a.logins[pick]
 		if !login.setupToken {
 			return login, "", nil
 		}
@@ -143,15 +166,17 @@ func (g *walk) pasteToken(a guideAgent, login guideLogin, token string) (string,
 	return strings.TrimSpace(token), nil
 }
 
-// saveToken saves the login for later sessions and, when the shell exported an older one that would still win over
-// the saved replacement, remembers to tell the person to unset it (the guide can change its own environment, but not
-// the shell's).
+// saveToken saves the login for later sessions in place of the agent's saved ones (vars) and, when the shell exported an
+// older one that would still win over the saved replacement, remembers to tell the person to unset it (the guide can
+// change its own environment, but not the shell's).
 func (g *walk) saveToken(home string, login guideLogin, token string, vars []string) {
-	if err := saveLogin(home, login.envVar, token); err != nil {
+	if err := saveLogin(home, login.envVar, token, vars...); err != nil {
 		g.bad("Couldn't save the login: " + err.Error())
 		g.detail("Before each session, run: export " + login.envVar + "=<your token>")
 		return
 	}
+	g.detail("Saved in ~/" + agentEnvRel + ", which only you can open.")
+	g.detail("To remove it, delete the line " + login.envVar + " there. Another login: tego setup, c, Login.")
 	saved := readSavedLogins(home, nil)
 	for _, name := range vars {
 		if old, set := g.startLogins[name]; set && old != saved[name] {
@@ -174,7 +199,7 @@ func validToken(s string) error {
 
 // forgetLogins removes vars from the agent.env file, leaving the other agents' logins.
 func forgetLogins(home string, vars []string) error {
-	b, err := readGuideFile(home, agentEnvRel)
+	b, err := readAgentEnv(home)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -195,20 +220,31 @@ func forgetLogins(home string, vars []string) error {
 	return replaceGuideSecret(home, agentEnvRel, []byte(text))
 }
 
-// saveLogin writes envVar's value to the agent.env file (mode 0600, replacing that variable's line). It touches no shell
-// start-up file: tego run reads the file itself (loadRunSavedLogins), so the sign-in reaches the agent Tego starts and no
-// other program.
-func saveLogin(home, envVar, value string) error {
+// saveLogin writes envVar's value to the agent.env file (mode 0600), in place of that variable's line and of those of
+// replaces. It touches no shell start-up file: tego run reads the file itself (loadRunSavedLogins), so the sign-in reaches
+// the agent Tego starts and no other program.
+//
+// The other lines are the other agents' logins, and they stay, also those of a file that others could read, as a copy or a
+// restore leaves it; the new file is closed. A file that others could change is refused and left as it is: a login
+// somebody else put there would send an agent's work to their account.
+func saveLogin(home, envVar, value string, replaces ...string) error {
 	if err := validToken(value); err != nil {
 		return err
 	}
-	old, err := readGuideFile(home, agentEnvRel)
+	old, err := readAgentEnv(home)
+	switch {
+	case errors.Is(err, errReadableGuideFile):
+		old, err = readGuideDataMax(home, agentEnvRel, false, agentEnvMax)
+	case errors.Is(err, errChangeableGuideFile):
+		return fmt.Errorf("%w. Look through it, then close it with chmod 600 ~/%s and run tego setup again", err, agentEnvRel)
+	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errUnsafeGuideFile) {
 		return err
 	}
 	var keep []string
 	for _, l := range strings.Split(strings.TrimRight(string(old), "\n"), "\n") {
-		if l != "" && !strings.HasPrefix(l, envVar+"=") {
+		name, _, _ := strings.Cut(l, "=")
+		if l != "" && name != envVar && !containsString(replaces, name) {
 			keep = append(keep, l)
 		}
 	}

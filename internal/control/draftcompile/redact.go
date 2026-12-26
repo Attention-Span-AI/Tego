@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package draftcompile
 
@@ -137,7 +137,7 @@ func inheritedWhere(ds []agent.Diagnostic, contract, profiles string) []string {
 func profileName(file, profiles string) string {
 	name := filepath.Base(file)
 	if profiles != "" {
-		if rel, err := filepath.Rel(profiles, file); err == nil && !strings.HasPrefix(rel, "..") {
+		if rel, err := filepath.Rel(profiles, file); err == nil && filepath.IsLocal(rel) {
 			name = rel
 		}
 	}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Tests check-control-pin.sh with stand-in binaries: shell scripts that print what tego version and tego-control
 # version print, the one pinning the other's hash in a comment the way the linker embeds the -X value.

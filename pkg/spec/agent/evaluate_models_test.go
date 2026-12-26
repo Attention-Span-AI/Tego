@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -10,8 +10,8 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
-// TestEvaluateRefusesAModelEndpointWithNoNetSection is SEMANTICS §1's exception to "no net: — deny
-// nothing": under capture: forwarder a direct connection to a declared models[] endpoint is refused, because
+// TestEvaluateRefusesAModelEndpointWithNoNetSection is SEMANTICS §1's exception to "net: {mode: open} — deny
+// nothing" (before ADR 0179, "no net:"): under capture: forwarder a direct connection to a declared models[] endpoint is refused, because
 // the forwarder is the only capture there is. With no net: section, Evaluate answered
 // allow/unmatched for it, the supervisor continued it, and kt2's forwarder half reached the model stand-in
 // straight past the forwarder in every tier. Every other destination stays allowed; a net: section and the
@@ -20,9 +20,9 @@ func TestEvaluateRefusesAModelEndpointWithNoNetSection(t *testing.T) {
 	f := newFixture(t)
 	const models = "models:\n  - { provider: anthropic, host: api.anthropic.com, port: 443 }\n" +
 		"  - { provider: openai, host: \"127.0.0.1\", port: 8443 }\n  - { provider: local, host: \"[::1]\", port: 9443 }\n"
-	rt, _ := f.compile(f.load("version: 0\nname: a\ncommand: [python]\ncapture: forwarder\n" + models))
+	rt, _ := f.compile(f.load("version: 0\nname: a\ncommand: [python]\ncapture: forwarder\nnet: {mode: open}\n" + models))
 	if rt.Capture != CaptureForwarder || !rt.NetUnrestricted() {
-		t.Fatalf("compiled capture %s, net unrestricted %v; want forwarder with no net: section", rt.Capture, rt.NetUnrestricted())
+		t.Fatalf("compiled capture %s, net unrestricted %v; want forwarder with net: {mode: open}", rt.Capture, rt.NetUnrestricted())
 	}
 	if got := rt.GuardedModels(); len(got) != 3 {
 		t.Fatalf("GuardedModels = %+v, want the three models[] entries", got)
@@ -105,7 +105,7 @@ func TestEvaluateRefusesAModelEndpointWithNoNetSection(t *testing.T) {
 	// A localhost name is loopback (RFC 6761 §6.3) without a lookup: it guards the loopback and unspecified
 	// addresses on its port by its own rule; another address there could be one of this host's, so it is
 	// refused unresolved, and another name is allowed.
-	rt, _ = f.compile(f.load("version: 0\nname: a\ncommand: [python]\ncapture: forwarder\n" +
+	rt, _ = f.compile(f.load("version: 0\nname: a\ncommand: [python]\ncapture: forwarder\nnet: {mode: open}\n" +
 		"models:\n  - { provider: local, host: localhost, port: 8000 }\n"))
 	for _, tc := range []struct {
 		host string
@@ -127,7 +127,7 @@ func TestEvaluateRefusesAModelEndpointWithNoNetSection(t *testing.T) {
 	// address reaches it from a socket bound to that address, since the kernel sends such a connect to the
 	// bound source, and it never leaves the host, so it matches every guarded endpoint on its port. Loopback
 	// reaches the same server when it is bound to all interfaces, which Evaluate cannot rule out.
-	rt, _ = f.compile(f.load("version: 0\nname: a\ncommand: [python]\ncapture: forwarder\n" +
+	rt, _ = f.compile(f.load("version: 0\nname: a\ncommand: [python]\ncapture: forwarder\nnet: {mode: open}\n" +
 		"models:\n  - { provider: local, host: \"192.0.2.9\", port: 7000 }\n"))
 	for _, tc := range []struct {
 		host string
@@ -145,7 +145,7 @@ func TestEvaluateRefusesAModelEndpointWithNoNetSection(t *testing.T) {
 	if got := rt.Evaluate(Action{Kind: ActionNetConnect, Host: "0.0.0.0", Port: 7001}, backend.TierLandlock); got.Verdict != VerdictAllow {
 		t.Errorf("the unspecified address on another port = %+v, want allow", got)
 	}
-	rt, _ = f.compile(f.load("version: 0\nname: a\ncommand: [python]\ncapture: forwarder\n" + models))
+	rt, _ = f.compile(f.load("version: 0\nname: a\ncommand: [python]\ncapture: forwarder\nnet: {mode: open}\n" + models))
 
 	// An observe run enforces nothing, the guard included.
 	if got := rt.Evaluate(Action{Kind: ActionNetConnect, Host: "127.0.0.1", Port: 8443}, backend.TierObserve); got.Verdict != VerdictAllow {
@@ -157,7 +157,7 @@ func TestEvaluateRefusesAModelEndpointWithNoNetSection(t *testing.T) {
 		{"capture: uprobe", "capture: uprobe\n"},
 		{"capture: off", "capture: off\n"},
 	} {
-		rt, _ := f.compile(f.load("version: 0\nname: a\ncommand: [python]\ntier: cgroup\n" + tc.yaml + models))
+		rt, _ := f.compile(f.load("version: 0\nname: a\ncommand: [python]\ntier: cgroup\nnet: {mode: open}\n" + tc.yaml + models))
 		if got := rt.Evaluate(Action{Kind: ActionNetConnect, Host: "127.0.0.1", Port: 8443}, backend.TierCgroup); got.Verdict != VerdictAllow || got.Rule != UnmatchedRule {
 			t.Errorf("%s: the model address = %+v, want allow/unmatched", tc.name, got)
 		}
@@ -204,13 +204,13 @@ func TestGuardAddrMatches(t *testing.T) {
 }
 
 // A named model's port is reserved to the forwarder only under a net: section, where an undeclared destination
-// net.allow does not admit is refused models.port rather than unmatched. With no net: section the port is not
+// net.allow does not admit is refused models.port rather than unmatched. Under net: {mode: open} the port is not
 // reserved (SEMANTICS §1): another name there is allowed, a literal the pure evaluator cannot
 // place is refused unresolved, and compile warns nothing about the port.
 func TestNamedModelPortRequiresExplicitAllowance(t *testing.T) {
 	f := newFixture(t)
 	const base = "version: 0\nname: guarded\ncommand: [python]\ncapture: forwarder\nmodels:\n  - { provider: anthropic, host: model.example, port: 443 }\n"
-	rt, ds := f.compile(f.load(base))
+	rt, ds := f.compile(f.load(base + "net: {mode: open}\n"))
 	for _, d := range ds {
 		if d.Code == "model-port-restricted" {
 			t.Errorf("no net: section reserves no port, but compile warned %+v", d)
@@ -244,5 +244,27 @@ func TestNamedModelPortRequiresExplicitAllowance(t *testing.T) {
 	}
 	if got := rt.Evaluate(Action{Kind: ActionNetConnect, Host: "unrelated.example", Port: 443}, backend.TierLandlock); got.Verdict != VerdictRefused || got.Rule != "models.port[model.example:443]" {
 		t.Errorf("under a net: section, unrelated.example:443 = %+v, want refused models.port[model.example:443]", got)
+	}
+}
+
+// TestTheModelsPortIsKeptFromWhatTheContractDoesNotName: a destination a net.ask entry names, or an entry for the other
+// protocol, is refused on the model's port as on any other, for want of a grant, and so the run can put it to a person;
+// the port's reservation answers the rest, and the model itself stays refused under its own rule.
+func TestTheModelsPortIsKeptFromWhatTheContractDoesNotName(t *testing.T) {
+	f := newFixture(t)
+	rt, _ := f.compile(f.load("version: 0\nname: guarded\ncommand: [python]\ncapture: forwarder\nmodels:\n"+
+		"  - { provider: anthropic, host: model.example, port: 443 }\n"+
+		"net:\n  allow: [\"udp://quic.example:443\"]\n  ask: [\"tcp://docs.example:443\", \"192.0.2.64/28:443\", \"model.example:443\"]\n"), Offline())
+	for _, tc := range []struct{ host, rule string }{
+		{"docs.example", UnmatchedRule},
+		{"192.0.2.70", UnmatchedRule},
+		{"quic.example", UnmatchedRule},
+		{"unrelated.example", "models.port[model.example:443]"},
+		{"192.0.2.90", "models.port[model.example:443]"},
+		{"model.example", "models[model.example:443]"},
+	} {
+		if got := rt.Evaluate(Action{Kind: ActionNetConnect, Host: tc.host, Port: 443}, backend.TierLandlock); got.Verdict != VerdictRefused || got.Rule != tc.rule {
+			t.Errorf("%s:443 = %+v, want refused %s", tc.host, got, tc.rule)
+		}
 	}
 }

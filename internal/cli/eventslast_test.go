@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -187,6 +187,10 @@ func TestEventsLastReadsOnlyTheEnd(t *testing.T) {
 	_, hout, herrs := run(t, "events", "--help")
 	if !strings.Contains(hout+herrs, "damage before it is left to --verify") {
 		t.Errorf("--last's help does not say damage before its answer is left to --verify:\n%s%s", hout, herrs)
+	}
+	// `tego receipt --last` is the newest run; here --last is inside the run named, and the line says so.
+	if !strings.Contains(hout+herrs, "the named run's last refusal") || !strings.Contains(hout+herrs, "not the newest run") {
+		t.Errorf("--last's help does not say it is the last refusal of the named run:\n%s%s", hout, herrs)
 	}
 	lines[len(lines)-3] = "garbage" // after the last limit (seq 96 of 97)
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600); err != nil {

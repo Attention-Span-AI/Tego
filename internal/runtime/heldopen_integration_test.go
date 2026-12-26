@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -74,9 +74,15 @@ func TestIntegrationHeldCompletionAtLandlock(t *testing.T) {
 	if start.RecordMinor < record.MinorHeldObject {
 		t.Errorf("run_start.record_minor = %d, want at least %d", start.RecordMinor, record.MinorHeldObject)
 	}
-	// With no net: section the unix-only state's datagram cell follows the gate's (ADR 0070).
-	if want := []string{agent.BestEffortGateFSReadOPath, agent.BestEffortGateFSReadMove,
-		agent.BestEffortHostSocketsDatagram}; !slices.Equal(start.BestEffort, want) {
+	// With no net: section the default one (ADR 0179): C40's immutable datagram refusal's cell follows the gate's. Where
+	// this machine's /bin/cat is the core tools as one program file (the Rust ones on Ubuntu 25.10 and later, GNU's on
+	// NixOS), the run holds that file to cat, which is a command rule, so the list names exec.rules/argv too, and only
+	// there (ADR 0174 D18 and D23).
+	want := []string{agent.BestEffortGateFSReadOPath, agent.BestEffortGateFSReadMove, agent.BestEffortBuiltinIPC}
+	if slices.ContainsFunc([]string{"/bin/sh", "/bin/cat"}, func(p string) bool { _, _, core := agent.IsCoreFile(p); return core }) {
+		want = slices.Insert(want, 0, agent.BestEffortExecRules)
+	}
+	if !slices.Equal(start.BestEffort, want) {
 		t.Errorf("run_start.best_effort = %v, want %v", start.BestEffort, want)
 	}
 	// The capability line says so too (ADR 0041 D7's gate fs open completion row): this run's deputy completes its

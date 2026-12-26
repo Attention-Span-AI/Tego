@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -24,6 +24,7 @@ func reasonContract(extra string) string {
 // record: full), whatever the harness, never at a root tier, whose kernel record carries the refusal, nor in a run
 // that enforces nothing.
 func TestReasonReadsWhenAndWhy(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	for _, tc := range []struct {
 		name, extra string

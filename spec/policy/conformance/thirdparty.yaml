@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # thirdparty: ADR 0017 space 6. A third party's fanotify permission listener (test/vm/cmd/permlistener -mode deny,
 # started by the root runner for the run's length) refuses every open of shared/data, a file the contract lets the
 # agent read. The kernel's answer is that listener's EPERM on every axis (a FAN_CLASS_CONTENT group's FAN_DENY;

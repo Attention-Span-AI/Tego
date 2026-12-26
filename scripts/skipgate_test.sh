@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Tests skipgate.sh over canned `go test -json` streams: a skip the list allows passes and one it does not
 # fails and is named with its reason; a list entry without a reason, and a stream with no test in it, are
@@ -124,6 +124,10 @@ run "an entry without a reason is a usage error" 2 "$tmp/noreason" "$tmp/listed.
 has "an entry without a reason is a usage error" "has no reason"
 run "a blank reason is no reason" 2 "$tmp/blankreason" "$tmp/listed.json"
 run "a stream with no test is a usage error" 2 "$tmp/allow" "$tmp/empty.json"
+# A package whose tests do not compile gives no test at all: a browser pass of one package said only "no test result".
+printf '{"ImportPath":"%s/internal/cli","Action":"build-output","Output":"a_test.go:151:12: undefined: testutil\\n"}\n' "$m" >"$tmp/unbuilt.json"
+run "a stream of a build that failed is a usage error" 2 "$tmp/allow" "$tmp/unbuilt.json"
+has "a build that failed says what does not compile" "undefined: testutil"
 run "a missing list is a usage error" 2 "$tmp/nosuchlist" "$tmp/listed.json"
 
 # A row-scoped entry is never a global allowance, including when the caller did not name a row.

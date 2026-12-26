@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package claudecode
 
@@ -23,6 +23,11 @@ const Verb = "hook"
 
 // Harness is the word after Verb that names this adapter.
 const Harness = "claude-code"
+
+// HarnessPi is the word Pi's extension gives after Verb (internal/adapters/pi): the extension sends this hook the
+// payload a Claude Code hook gets (hook_event_name alone) and reads the same answer, so one command serves both and
+// a refusal is claimed once whichever harness asks.
+const HarnessPi = "pi"
 
 // Run is `tego hook claude-code [--reason FILE] [--mode json|stderr]`, args being what follows Verb: one Claude
 // Code hook event read from stdin, answered on stdout or stderr, its exit code returned (spec/reason/
@@ -50,11 +55,11 @@ func run(stdin io.Reader, stdout, stderr io.Writer, args []string, getenv func(s
 
 // runWith is run with the processes it asks about given (procs).
 func runWith(stdin io.Reader, stdout, stderr io.Writer, args []string, getenv func(string) string, uid uint32, budget time.Duration, p procs) int {
-	if len(args) == 0 || args[0] != Harness {
-		warn(stderr, fmt.Sprintf("the first argument names the harness, and this tego has a hook for %s only", Harness))
+	if len(args) == 0 || (args[0] != Harness && args[0] != HarnessPi) {
+		warn(stderr, fmt.Sprintf("the first argument names the harness, and this tego has a hook for %s and %s only", Harness, HarnessPi))
 		return exitOK
 	}
-	fs := flag.NewFlagSet(Verb+" "+Harness, flag.ContinueOnError)
+	fs := flag.NewFlagSet(Verb+" "+args[0], flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	reasonFlag := fs.String("reason", "", "the run's reason file (default $"+envReason+")")
 	mode := fs.String("mode", ModeJSON, "json or stderr")
@@ -63,7 +68,7 @@ func runWith(stdin io.Reader, stdout, stderr io.Writer, args []string, getenv fu
 		return exitOK
 	}
 	if fs.NArg() > 0 || (*mode != ModeJSON && *mode != ModeStderr) {
-		warn(stderr, fmt.Sprintf("usage: %s %s [--reason FILE] [--mode %s|%s]", Verb, Harness, ModeJSON, ModeStderr))
+		warn(stderr, fmt.Sprintf("usage: %s %s [--reason FILE] [--mode %s|%s]", Verb, args[0], ModeJSON, ModeStderr))
 		return exitOK
 	}
 	reasonSet := false
@@ -122,8 +127,8 @@ func runWith(stdin io.Reader, stdout, stderr io.Writer, args []string, getenv fu
 }
 
 // markPrinted removes the claim tok names from the state and counts the delivery, under the lock: the hook's output
-// was written to the harness without error. A claim another hook already told again (it was older than claimStale)
-// is not there, and nothing is counted.
+// was written to the harness without error. When the claim is not there (another process of the run rewrote the state),
+// nothing is counted.
 func markPrinted(t target, tok claimToken, budget time.Duration, stderr io.Writer) {
 	if !tok.made {
 		return
@@ -141,7 +146,7 @@ type claimToken struct {
 }
 
 // answer is the text the hook prints for event, "" for nothing, with the claim committed first: under the lock it
-// reads the reason file and state, tells again the claims of this hook's harness whose claimer is gone or too old,
+// reads the reason file and state, tells again the claims of this hook's harness whose claimer is gone,
 // claims at delivery events and the first SessionStart what is this hook's (claim), records the claim as pending, and
 // writes the state. Later starts preview pending refusals without claiming, so they cannot consume another session's
 // tool note. Concurrent delivery hooks claim each refusal once. A hook killed between this write and its print leaves

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # names: ADR 0043's name entries (C9's conformance space). The contract's deny_read is not [], so it carries the
 # built-in .env pair scoped to the project (D10): exact .env and prefix .env. with its four exceptions. The files
 # under `later` are written by the runner, a process outside the run, after the run compiled and filled its rules

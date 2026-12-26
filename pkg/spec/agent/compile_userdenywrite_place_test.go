@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -39,6 +39,7 @@ func refusesAsControl(t *testing.T, f *fixture, contract, control string, action
 // when the entry names where the link leads; (c) a profile's entry at a dangling-symlink target, which compile drops,
 // leaves the target in place. Where the entry reaches, the refusal names it, as declared.
 func TestUserDenyWriteKeepsBuiltInTarget(t *testing.T) {
+	t.Parallel()
 	const head = "version: 0\nname: t\ncommand: [\"python\"]\n"
 	t.Run("nested write entry", func(t *testing.T) {
 		f := newFixture(t)
@@ -179,6 +180,7 @@ func TestUserDenyWriteReopenName(t *testing.T) {
 // the write entry; a file with one link, one in a subtree a nested write entry reopens, and a symlink are not. A search
 // its bound cuts says so, positioned at the entry, at every tier (a pinned bpflsm too).
 func TestUserDenyWriteLinkedFiles(t *testing.T) {
+	t.Parallel()
 	const head = "version: 0\nname: t\ncommand: [\"python\"]\n"
 	f := newFixture(t)
 	work, deploy := userDenyWriteProject(t, f)
@@ -333,6 +335,7 @@ func TestUserDenyWriteLinkedOneRowPerFile(t *testing.T) {
 // file it did not reach may be written through another name where the setting promises a kernel refusal; by default
 // it stays a warning. Each bound that counts (the files the plane keys, the levels beneath the entry) is tested.
 func TestUserDenyWriteLinkedSearchCutUnderKernel(t *testing.T) {
+	t.Parallel()
 	const head = "version: 0\nname: t\ncommand: [\"python\"]\n%sfs:\n  write: [\"work/\"]\n  deny_write: [\"work/deploy/\"]\n%s"
 	cut := func(d Diagnostic) bool {
 		return d.Code == CodeUnenforced && d.Line != 0 && strings.Contains(d.Message, "another hard link") && strings.Contains(d.Message, "work/deploy/")

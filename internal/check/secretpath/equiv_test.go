@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package secretpath
 
@@ -24,6 +24,9 @@ func refIs(p string) bool {
 	segs := strings.Split(p, "/")
 	base := segs[len(segs)-1]
 	if strings.HasSuffix(base, ".pub") {
+		return false
+	}
+	if (base == "known_hosts" || base == "known_hosts.old") && len(segs) >= 2 && segs[len(segs)-2] == ".ssh" {
 		return false
 	}
 	for i, s := range segs {
@@ -55,7 +58,8 @@ func refIs(p string) bool {
 // pathParts are the names the classifier looks for and some it must not mistake for them.
 var pathParts = []string{"", ".", "..", "home", "u", ".ssh", ".aws", ".config", "gcloud", "gh", "token", "id_rsa",
 	"id_rsa.pub", ".env", ".env.local", ".envrc", "cert.pem", "cacert.pem", "server.key", "a.pem", "etc", "ssl",
-	"certs", "usr", "lib", "pki", "ca-certificates", "confidential", "secrets", "x.jks", "notes.md", "credentials"}
+	"certs", "usr", "lib", "pki", "ca-certificates", "confidential", "secrets", "x.jks", "notes.md", "credentials",
+	"known_hosts", "known_hosts.old"}
 
 // TestIsMatchesTheReference: on 200,000 random paths built from the names the classifier knows (absolute and
 // relative, with empty, "." and ".." segments, the certificate folders, .config/<app>/token at every depth), Is

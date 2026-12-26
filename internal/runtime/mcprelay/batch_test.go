@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package mcprelay
 
@@ -214,9 +214,9 @@ func TestBatchAskedMemberIsAskedAndGoesOnAlone(t *testing.T) {
 				asked = append(asked, r)
 				mu.Unlock()
 				if c.approve {
-					return ask.Decision{Approved: true}, nil
+					return ask.Decision{AskID: "q-batch-1", Approved: true}, nil
 				}
-				return ask.Decision{Reason: ask.ReasonDenied}, nil
+				return ask.Decision{AskID: "q-batch-1", Reason: ask.ReasonDenied}, nil
 			})
 			sh, _ := dial(t, s, "files", filesCmd)
 			sh.client(batchOf(toolCall(1, "read_file"), toolCall(2, "write_file")))
@@ -245,6 +245,20 @@ func TestBatchAskedMemberIsAskedAndGoesOnAlone(t *testing.T) {
 			// One line for each member: the allowed member's, then the asked member's after the person's answer.
 			if got := linesOf(t, sk); len(got) != 2 || !strings.Contains(got[0], " read_file ") || !strings.Contains(got[1], " write_file ") {
 				t.Fatalf("record lines %q, want read_file's and then write_file's", got)
+			}
+			// The asked member's line names its ask and the allowed member's names none (record revision 43).
+			var ids []string
+			for _, e := range sk.of(record.KindMCP) {
+				var p struct {
+					AskID string `json:"ask_id"`
+				}
+				if err := e.DecodePayload(&p); err != nil {
+					t.Fatal(err)
+				}
+				ids = append(ids, p.AskID)
+			}
+			if len(ids) != 2 || ids[0] != "" || ids[1] != "q-batch-1" {
+				t.Fatalf("ask ids on the lines %q, want none on read_file's and q-batch-1 on write_file's", ids)
 			}
 		})
 	}

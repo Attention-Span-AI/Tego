@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ask
 
@@ -32,8 +32,8 @@ func TestBrokerListMarksACutRule(t *testing.T) {
 			done := make(chan struct{})
 			go func() { defer close(done); _, _ = b.Request(context.Background(), req) }()
 			got := waitAsk(t, dir)
-			if got.RuleTruncated != tc.cut || len(got.Rule) > askproto.MaxSummaryRule || !strings.HasPrefix(tc.rule, got.Rule) {
-				t.Errorf("listed rule %q truncated %v, want a prefix of %q truncated %v", got.Rule, got.RuleTruncated, tc.rule, tc.cut)
+			if want, cut := askproto.Cut(tc.rule, askproto.MaxSummaryRule); got.RuleTruncated != tc.cut || cut != tc.cut || got.Rule != want {
+				t.Errorf("listed rule %q truncated %v, want %q (the protocol's cut of %q) truncated %v", got.Rule, got.RuleTruncated, want, tc.rule, tc.cut)
 			}
 			if _, err := AnswerFor(context.Background(), dir, os.Getpid(), got.AskID, false, false); err != nil {
 				t.Fatal(err)

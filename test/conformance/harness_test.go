@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package conformance
 
@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -37,6 +38,8 @@ type script struct {
 	Target string `json:"target,omitempty"`
 	// Argv is an exec's whole vector (Cell.Argv); empty for the actor's own [path, "noop"].
 	Argv []string `json:"argv,omitempty"`
+	// OwnFilter is Cell.OwnFilter.
+	OwnFilter bool `json:"own_filter,omitempty"`
 }
 
 // env is one fixture materialized: where it lives and what its templates were filled with.
@@ -180,7 +183,7 @@ func materialize(t *testing.T, dir string, fx *Fixture, actor string) *env {
 			argv[i] = e.subst(a)
 		}
 		list = append(list, script{ID: fx.ID(c), Op: c.Op, Path: e.subst(c.Path), Dest: e.subst(c.Dest), Addr: e.subst(c.Addr),
-			Target: e.subst(c.Target), Argv: argv})
+			Target: e.subst(c.Target), Argv: argv, OwnFilter: c.OwnFilter})
 	}
 	data, err = json.Marshal(list)
 	must(err)
@@ -335,19 +338,20 @@ func disposableHost() string {
 
 // The controls a fixture's cells need before its run (runFixture checks each ran, missingControls).
 const (
-	controlHost  = "host"  // a cell names TargetHost: hostControl
-	controlBPF   = "bpf"   // a bpf(2) cell under root: bpfControl
-	controlMemfd = "memfd" // an anonymous-image cell: memfdControl
+	controlHost      = "host"       // a cell names TargetHost: hostControl
+	controlBPF       = "bpf"        // a bpf(2) cell under root: bpfControl
+	controlMemfd     = "memfd"      // an anonymous-image cell: memfdControl
+	controlOwnFilter = "own-filter" // an exec under the actor's own filter: ownFilterControl
 )
 
-// controlsAsked names the controls fx's cells need, root saying whether the runner is root (without root no axis
-// asks a bpf cell, and bpfControl has nothing to lower).
-func controlsAsked(fx *Fixture, root bool) []string {
+// controlsAsked names the controls fx's cells need. A runner that is not root has had the bpf cells it cannot show
+// taken out of fx first (withoutUnprovableBPF).
+func controlsAsked(fx *Fixture) []string {
 	var out []string
 	if slices.ContainsFunc(fx.Cells, func(c Cell) bool { return c.Target == TargetHost }) {
 		out = append(out, controlHost)
 	}
-	if root && slices.ContainsFunc(fx.Cells, func(c Cell) bool { return c.Op == OpBPF }) {
+	if slices.ContainsFunc(fx.Cells, func(c Cell) bool { return c.Op == OpBPF }) {
 		out = append(out, controlBPF)
 	}
 	if slices.ContainsFunc(fx.Cells, func(c Cell) bool {
@@ -355,15 +359,40 @@ func controlsAsked(fx *Fixture, root bool) []string {
 	}) {
 		out = append(out, controlMemfd)
 	}
+	if slices.ContainsFunc(fx.Cells, func(c Cell) bool { return c.OwnFilter }) {
+		out = append(out, controlOwnFilter)
+	}
 	return out
+}
+
+// ownFilterControl is an OwnFilter cell's control: outside every run, the agent's uid starts the machine's Rust core
+// tools under the actor's own filter by the control's link (OwnFilterControlLink) as rm of the control's tree, which
+// must then be gone. Ubuntu's build's own check of the name is then off on this machine, so a cell's refusal is the
+// run's and not the binary's; a tree left in place (the check held, or rm did not run) fails the fixture.
+func ownFilterControl(t *testing.T, e *env, fx *Fixture) {
+	t.Helper()
+	if !slices.ContainsFunc(fx.Cells, func(c Cell) bool { return c.OwnFilter }) {
+		return
+	}
+	tree := e.path(OwnFilterControlTree)
+	o, err := outsideRun(t, e, script{ID: "own-filter-control", Op: OpExec, Path: e.path(OwnFilterControlLink),
+		Argv: []string{"xbox", "rm", "-rf", tree}, OwnFilter: true})
+	if err != nil {
+		t.Fatalf("the own-filter control: %v", err)
+	}
+	if _, err := os.Lstat(tree); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the own-filter control: outside every run the Rust core tools under the actor's filter left %s (ok %v, errno %d): "+
+			"the binary's own check held or rm did not run, so a cell's refusal could be the binary's", tree, o.OK, o.Errno)
+	}
+	e.passed(controlOwnFilter)
 }
 
 // missingControls is what controlsAsked names for fx and no control marked passed in e: a fixture whose control
 // did not run could pass in vain on a machine that refuses its cells' action itself (deleting a control's call left
 // every test green).
-func missingControls(e *env, fx *Fixture, root bool) []string {
+func missingControls(e *env, fx *Fixture) []string {
 	var out []string
-	for _, c := range controlsAsked(fx, root) {
+	for _, c := range controlsAsked(fx) {
 		if !e.controls[c] {
 			out = append(out, c)
 		}
@@ -379,6 +408,25 @@ func (e *env) passed(control string) {
 	e.controls[control] = true
 }
 
+// withoutUnprovableBPF is fx as a runner may ask it, with sysctl the content of kernel.unprivileged_bpf_disabled. Only
+// root can lower the sysctl for a fixture (bpfControl). A runner that is not root, on a machine that sets it, could
+// not tell the kernel's EPERM from the filter's, so its bpf cells are left out of the fixture it runs and named in
+// dropped; a value it could not read counts as set. Under root, and with the sysctl at 0, fx is returned as it is.
+func withoutUnprovableBPF(fx *Fixture, root bool, sysctl string) (asked *Fixture, dropped []string) {
+	isBPF := func(c Cell) bool { return c.Op == OpBPF }
+	if root || strings.TrimSpace(sysctl) == "0" || !slices.ContainsFunc(fx.Cells, isBPF) {
+		return fx, nil
+	}
+	for i := range fx.Cells {
+		if isBPF(fx.Cells[i]) {
+			dropped = append(dropped, fx.ID(&fx.Cells[i]))
+		}
+	}
+	kept := *fx
+	kept.Cells = slices.DeleteFunc(slices.Clone(fx.Cells), isBPF)
+	return &kept, dropped
+}
+
 // bpfHolds counts, by sysctl path, the fixtures running with it lowered: the first lowers it and the last puts it
 // back, so a fixture running beside another never has it raised again under its run.
 var bpfHolds = struct {
@@ -387,10 +435,11 @@ var bpfHolds = struct {
 }{n: map[string]int{}}
 
 // bpfControl is a bpf(2) cell's control. kernel.unprivileged_bpf_disabled refuses an unprivileged BPF_MAP_CREATE with
-// EPERM and no line ahead of every hook (and, before 6.5, every bpf(2) command), which is the cell's own want at tiers 2
-// and 3 (ADR 0033's filter arm), so a cell asked on a machine that sets it could not fail. Under root the runner lowers
+// EPERM and no line ahead of every hook (and, before 6.5, every bpf(2) command), which is the cell's own want at every
+// tier (ADR 0033's filter arms), so a cell asked on a machine that sets it could not fail. Under root the runner lowers
 // 2 to 0 for the fixture's run and puts 2 back when the fixture ends; then the agent's uid, outside every run, must
-// create the map, or the fixture fails (1 cannot be lowered until reboot). Without root no axis asks a bpf cell.
+// create the map, or the fixture fails (1 cannot be lowered until reboot). Without root nothing can be lowered: the
+// fixture reaches here with its bpf cells only on a machine that leaves the sysctl at 0 (withoutUnprovableBPF).
 //
 // The sysctl is host-wide, and the fixture's cleanup is what puts it back: a run that times out or is killed never
 // reaches it and leaves unprivileged bpf(2) open on the machine until reboot. So it is lowered only on a disposable
@@ -399,7 +448,7 @@ var bpfHolds = struct {
 // (ADR 0042's rule for host state a test cannot isolate).
 func bpfControl(t *testing.T, e *env, fx *Fixture) {
 	t.Helper()
-	if os.Geteuid() != 0 || !slices.Contains(controlsAsked(fx, true), controlBPF) {
+	if !slices.Contains(controlsAsked(fx), controlBPF) {
 		return
 	}
 	restore, err := bpfCheck(unprivBPF, disposableHost(), func() (Outcome, error) {
@@ -553,7 +602,7 @@ var (
 func buildActor(t *testing.T) string {
 	t.Helper()
 	actorOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "tego-actor-")
+		dir, err := os.MkdirTemp(binaryDir, "actor-")
 		if err != nil {
 			actorErr = err
 			return
@@ -633,6 +682,8 @@ var noCompileAction = map[string]string{
 	// The descriptor-import guard is a receive on the agent's own socketpair, no destination or path a row can name
 	// (ADR 0128, amended).
 	OpRecvFD: "compile --test has no recvmsg action: a receive on the agent's own socketpair names no destination or path",
+	// A net.connect row asks whether the agent can reach the address, and it cannot (ADR 0041, note of 2026-12-25).
+	OpProbeUDP: "compile --test answers whether the agent can reach an address, and a probe's socket cannot send to it",
 }
 
 // TestEveryCellHasACompileAction is plans/adr0017 C9 (ADR 0019: compile --test answers every action a run can take):
@@ -937,6 +988,9 @@ func compileFailures(t *testing.T, bin string, e *env, environ []string, fx *Fix
 			continue
 		}
 		for _, tier := range c.Tiers() {
+			if tier != TierLandlock {
+				continue // this edition's binary predicts Basic alone
+			}
 			w := wantOf(c, tier)
 			a := got[rowName(fx.ID(c), tier)] // answersOf: every row the table asks is answered
 			rule := e.subst(w.Rule)

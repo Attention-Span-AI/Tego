@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command rootskips finds the tests that may skip for want of root, read from the Go syntax tree, so a new one that no
 // skip list names is found without running a test, as root or not. scripts/check-skiplists.sh holds the tests it names

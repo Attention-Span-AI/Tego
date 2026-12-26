@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -27,7 +27,8 @@ import (
 // and a connect it relayed that the kernel's rows refuse, meet the kernel program's EPERM (SEMANTICS §5), and
 // Landlock's abstract-unix scope refuses a connect or send with EPERM. It is also what
 // Landlock answers for the exec and file refusals the other uses stand beside (spec/reason/REASON-CHANNEL.md
-// §1). Never ECONNREFUSED, which is a real peer's answer that a relay returns as it came. docs/ARCHITECTURE.md
+// §1). Never ECONNREFUSED, which is a real peer's answer that a relay returns as it came, or, under net.own_servers,
+// this loop's where nobody listens and the kernel would say the same (connectOwn). docs/ARCHITECTURE.md
 // §7 and REASON-CHANNEL §1 say the same. Because this one constant answers all of the above, a different
 // network errno means either splitting it or changing the exec, fs and fail-closed errnos with it, and in
 // either case the documents that name each of them.

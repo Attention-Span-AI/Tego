@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -25,18 +25,18 @@ func withFDBudget(t *testing.T, b FDBudget) {
 	t.Cleanup(func() { readFDBudget = prev })
 }
 
-// TestPrepareHoldsThePlanToTheFDBudget is enforce-landlock E11 at the cap (enforce-plane §2.4 condition 7): a
-// deny_read target among many siblings holds every sibling, and a plan that needs more descriptors than the
+// TestPrepareHoldsThePlanToTheFDBudget is enforce-landlock E11 at the cap (enforce-plane §2.4 condition 7): a plan
+// that needs more descriptors than the
 // launcher's budget is refused naming the cap and the count, never with EMFILE; the same table under a budget it
 // fits is built. Nothing is left open either way.
 func TestPrepareHoldsThePlanToTheFDBudget(t *testing.T) {
 	root := tempDir(t)
-	names := make([]string, 0, 41)
+	rt := &agent.RuleTable{}
 	for i := range 40 {
-		names = append(names, filepath.Join("d", "s"+strconv.Itoa(i)))
+		name := filepath.Join("d", "s"+strconv.Itoa(i))
+		mkTree(t, root, name)
+		rt.FS = append(rt.FS, fsRule(agent.FSDenyRead, filepath.Join(root, name)))
 	}
-	mkTree(t, root, append(names, "d/secret")...)
-	rt := &agent.RuleTable{FS: []agent.FSRule{fsRule(agent.FSDenyRead, filepath.Join(root, "d", "secret"))}}
 	before := openFDs(t)
 
 	withFDBudget(t, FDBudget{Limit: 1000, InUse: 900, Reserve: 80}) // a cap of 20
@@ -56,6 +56,43 @@ func TestPrepareHoldsThePlanToTheFDBudget(t *testing.T) {
 	h, _ := prepare(t, 7, rt)
 	if err := h.Close(); err != nil {
 		t.Fatal(err)
+	}
+	if after := openFDs(t); after != before {
+		t.Errorf("fd leak after Close: %d -> %d", before, after)
+	}
+}
+
+// TestAWideFolderAboveATargetFitsTheFDBudget: the names beside a deny_read target, or beside a folder above it, do not
+// count against E11's budget, however many: each is let go once the ruleset has its rule. With 400 of them, under a cap
+// one above what the same target takes in a folder of its own, the plan is built and every one is granted; each held
+// one before, and the run was refused (exit 125). Where the names would lose their rules with their descriptors
+// (mustHold) they are held and count, and the plan is refused as any other over its cap.
+func TestAWideFolderAboveATargetFitsTheFDBudget(t *testing.T) {
+	withFSType(t, "ext4")
+	root := tempDir(t)
+	names := []string{"d/secret", "alone/secret"}
+	for i := range 400 {
+		names = append(names, filepath.Join("d", "s"+strconv.Itoa(i)))
+	}
+	mkTree(t, root, names...)
+	before := openFDs(t)
+	h, _ := prepare(t, 7, denyTable([]string{filepath.Join(root, "alone", "secret")}))
+	need := len(h.fds.open)
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	withFDBudget(t, FDBudget{Limit: 180 + need + 1, InUse: 100, Reserve: 80}) // one more, for the sibling being ruled
+	h, _ = prepare(t, 7, denyTable([]string{filepath.Join(root, "d", "secret")}))
+	if got := h.entriesUnder(filepath.Join(root, "d"), kindDenySibling); got != 400 {
+		t.Errorf("%d of the 400 names beside the target have a rule", got)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	withFSType(t, "9p")
+	var capErr *FDCapError
+	if err := prepareErr(t, 7, denyTable([]string{filepath.Join(root, "d", "secret")}), nil); !errors.As(err, &capErr) {
+		t.Errorf("the same folder on 9p, whose names are held: %v, want FDCapError", err)
 	}
 	if after := openFDs(t); after != before {
 		t.Errorf("fd leak after Close: %d -> %d", before, after)
@@ -85,7 +122,7 @@ func TestLeftOutDenyReadTargetsHoldNoDescriptor(t *testing.T) {
 	rt := &agent.RuleTable{Contract: contractWith(true, true), FS: rules}
 	before := openFDs(t)
 
-	// The cap is what the plan holds without the nested targets (the write entry, the enforced target's siblings and
+	// The cap is what the plan holds without the nested targets (the write entry, the enforced target and its
 	// ancestors from /), and 20 more: less than the 40 the nested targets held.
 	withFDBudget(t, FDBudget{Limit: 1 << 20, InUse: 100, Reserve: 80})
 	base, _ := prepare(t, 7, &agent.RuleTable{Contract: contractWith(true, true), FS: []agent.FSRule{rules[0], rules[len(rules)-1]}})

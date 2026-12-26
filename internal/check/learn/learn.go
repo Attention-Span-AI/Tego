@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package learn
 
@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/agentknow"
 	"github.com/attention-span-ai/tego/internal/check/mirror"
 	"github.com/attention-span-ai/tego/internal/check/syslookup"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
@@ -20,6 +21,7 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 	"github.com/attention-span-ai/tego/pkg/spec/reason"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
+	"github.com/attention-span-ai/tego/pkg/spec/subpath"
 )
 
 // Bounds on what one run can make the learner hold. A run can open any number of distinct paths, and the record
@@ -67,6 +69,20 @@ type Options struct {
 	DeniedResolved []netip.Prefix
 	// Now is the time a refusal of a name measures the run's age from; zero says no age.
 	Now time.Time
+	// Admission compiles a contract whose exec.allow is entries, with execPath, the PATH the run's start line recorded, in the run's own working directory cwd, and says
+	// what its table admits (ExecAdmission). With it a proposal names programs where a name reaches the very file the
+	// run started, and checks its own proposal (execNames); an error from it makes every program a path. Nil: the
+	// proposal keeps writing every program by its path, as a record before revision 43 always does.
+	Admission func(entries, execPath []string, cwd string) (ExecAdmission, error)
+	// Shebang is the first line of a file when it is a #! script, "" otherwise (nil: the real file system); the tests give their own.
+	Shebang func(file string) string
+	// ResolveName, SameFile and UserChain are the file-system questions execNames asks: the file a bare name reaches on
+	// the recorded PATH (nil: agent.ResolveExecName), whether two paths name one file (nil: os.SameFile of their stat),
+	// and the first place on the way to a file that its user can change ("" for none; nil: the real chain). Tests give
+	// their own.
+	ResolveName func(name string, dirs []string) (string, bool)
+	SameFile    func(a, b string) bool
+	UserChain   func(file string) string
 }
 
 // executable is Options.Executable's default: a regular file with an execute bit, by os.Stat, which follows links
@@ -80,11 +96,12 @@ func executable(p string) bool {
 type Item struct {
 	Value string // the entry as the contract spells it
 	Count int
-	Note  string // a short remark ("created by the run"), or empty
+	Note  string // a short remark ("created by the run"), or empty; it may hold a name as the record has it, as Excluded
 }
 
 // Excluded is something the run did that the proposal does not allow, and why. Section is the contract section it
-// would have gone in: "fs", "exec" or "net".
+// would have gone in: "fs", "exec" or "net", and "listen" for net.listen. What and Why hold names as the record has them: the renderer makes them
+// safe to write (comment).
 type Excluded struct {
 	Section string
 	What    string
@@ -123,8 +140,24 @@ type Proposal struct {
 	NoWorkspace string
 
 	Write []Item
-	Exec  []Item
-	Net   []Item
+	// TempFor is the session folder in a shared temporary root (/tmp/nix-shell.jwKfXm) that the run wrote its
+	// temporary files in, when the proposal gives the run a temporary folder of its own in its place: the write entry
+	// tempFolder and the env section that points the four temporary-folder variables at it. "" when it does not.
+	TempFor string
+	// Keep is env.keep: the sign-in variables of the agent the run's command started, when the agent table knows it
+	// (agentknow.SignIns, the list tego setup writes), and KeepFor that agent's name. A run under the proposal leaves
+	// out what looks like a credential, the agent's own key included, unless env.keep names it.
+	Keep    []Item
+	KeepFor string
+	Exec    []Item
+	// ExecNote is why the programs are written by path when names could not be checked (a record without the PATH its
+	// programs were found on); the exec section says it in a comment. Empty otherwise.
+	ExecNote string
+	Net      []Item
+	// Listen is net.listen: what the run's programs listened on, empty for a run that opened no TCP port (proposeListen).
+	Listen []Item
+	// PortsUnknown is true when the record would not show a program that listened, so an empty Listen says nothing.
+	PortsUnknown bool
 	// Left lists what was seen and not allowed, in the order the contract's sections print them.
 	Left []Excluded
 
@@ -136,6 +169,9 @@ type Proposal struct {
 	Leaks       []*Leak
 	LeakSecrets []string
 	LeakChecked bool
+	// Here are the local sockets the run reached next to a read of a secret, and HereSecrets those secrets. They are no
+	// leak and withhold nothing (leak.go); a warning names them.
+	Here, HereSecrets []string
 
 	// Named is what each name of Options.Hosts covered, in the order given.
 	Named []NamedHost
@@ -147,6 +183,10 @@ type Proposal struct {
 	Refused int
 	// NameCoverageRename calls for contract guidance, never an automatically proposed allow.
 	NameCoverageRename bool
+	// NameMoveTakesName, NameMoveBeneath and NameMoveLeaves are the arms of that refusal the run's refused renames broke
+	// (agent.NameMoveArmOf): a folder renamed to a dependency-folder name, moved beneath a dependency folder, moved out of the
+	// folders the rule covers. All false when no refused rename shows both ends.
+	NameMoveTakesName, NameMoveBeneath, NameMoveLeaves bool
 	// Failed counts the exec and fs actions that did not succeed (a nonzero errno): none is proposed.
 	Failed int
 	// SearchMisses counts exec attempts that were not a program starting: a PATH search tries each directory in turn,
@@ -186,13 +226,26 @@ type Proposal struct {
 	resolversKept map[string]bool
 }
 
-// WriteDirs are the fs.write entries of the proposal, without the devices.
+// writtenDevices are the devices a proposal gives an fs.write entry of their own when the run opened them.
+var writtenDevices = []string{"/dev/null", "/dev/tty"}
+
+// WriteDirs are the fs.write entries of the proposal, without the devices. A relative entry (the project temp folder)
+// is joined to the run's working folder, so every entry is absolute for a caller that compares it with a path.
 func (p *Proposal) WriteDirs() []string {
 	var out []string
 	for _, it := range p.Write {
-		if !strings.HasPrefix(it.Value, "/dev/") {
-			out = append(out, it.Value)
+		v := it.Value
+		switch {
+		case slices.Contains(writtenDevices, v): // by name: a folder under /dev/shm is one
+			continue
+		case !path.IsAbs(v) && path.IsAbs(p.Cwd):
+			joined := path.Join(p.Cwd, v)
+			if strings.HasSuffix(v, "/") {
+				joined += "/"
+			}
+			v = joined
 		}
+		out = append(out, v)
 	}
 	return out
 }
@@ -221,10 +274,16 @@ type Learner struct {
 	nets               map[netKey]int
 	names              map[netKey]string // the host name the entry that allowed a destination names (namedDst)
 	resolverLines      map[netKey]int    // the lines to a destination the engine named a query to the run's resolver
+	probeSends         map[netKey]bool   // the UDP destinations on a route probe's port a datagram's own line names
+	probeLines         map[netKey]int    // the lines to a destination the engine named a lookup's address probe
 	tcpPorts           map[uint16]bool   // the ports the run reached over TCP (tcpOnPort)
+	binds, listens     map[netKey]int    // the addresses its programs bound, and those they listened on (proposeListen)
+	heardListeners     bool              // a bind or listen line, whatever came of it
+	openNet            bool              // an enforced run connected where no rule allowed it: its rules left the network open
 	reads              int
 	refused            int
 	nameCoverageRename bool
+	moveArms           map[agent.NameMoveArm]bool // the arms the refused renames broke (agent.NameMoveArmOf)
 	alternates         int
 	failed             int
 	misses             int
@@ -248,10 +307,15 @@ func New(o Options) *Learner {
 		pending:       map[string]pendingExec{},
 		devs:          map[string]int{},
 		writeDirs:     map[string]int{},
+		moveArms:      map[agent.NameMoveArm]bool{},
 		touched:       map[string]bool{},
 		nets:          map[netKey]int{},
 		names:         map[netKey]string{},
 		resolverLines: map[netKey]int{},
+		probeSends:    map[netKey]bool{},
+		probeLines:    map[netKey]int{},
+		binds:         map[netKey]int{},
+		listens:       map[netKey]int{},
 		leak:          newLeakRule(),
 	}
 }
@@ -260,7 +324,8 @@ func New(o Options) *Learner {
 // are ignored; one whose payload does not decode is an error, since a record this reader cannot read must not
 // become a proposal that looks complete.
 func (l *Learner) Add(e *record.Event) error {
-	mirrored := l.pairs.Take(e)
+	line := l.pairs.TakeLine(e)
+	mirrored := line.Mirror
 	switch e.Kind {
 	case record.KindRunStart:
 		if l.start != nil {
@@ -290,6 +355,9 @@ func (l *Learner) Add(e *record.Event) error {
 	case record.KindAsk:
 		return l.leakAddAsk(e)
 	case record.KindExec:
+		if line.Tries >= 2 && e.Verdict == record.VerdictRefused {
+			return nil // another folder of a program search: its first folder's refusal counts it
+		}
 		return l.addExec(e)
 	case record.KindFS:
 		return l.addFS(e)
@@ -329,18 +397,22 @@ func (l *Learner) addExec(e *record.Event) error {
 		key = fmt.Sprint("pid:", e.PID)
 	}
 	if prev, ok := l.pending[key]; ok {
-		if argv != "" && prev.argv == argv {
+		if argv != "" && prev.argv == argv && path.Base(prev.paths[0]) == path.Base(p.Path) {
 			// The same process asked for the same command line again: execvp walking PATH, one directory after
 			// another (a directory listed twice is tried twice), where every attempt but one failed. The record of
 			// a run with no kernel outcome (tier 1, record-only) shows each attempt as an exec, so only one of them
-			// is a program that started: the chain is settled when it ends (commitChain). A program that
+			// is a program that started: the chain is settled when it ends (commitChain). Only attempts at one file name are a
+			// search: a wrapper that re-executes its target with the same argv (a makeWrapper script's exec -a) starts two
+			// programs, and the target's file has another name (.gh-wrapped). A program that
 			// re-executes itself with its own command line is the one case this reads wrongly, and it loses a
 			// count, never a path that exists.
 			l.misses++
 			if len(prev.paths) < maxChain {
 				prev.paths = append(prev.paths, p.Path)
+				prev.rules = append(prev.rules, e.Rule)
 			} else {
 				prev.paths[len(prev.paths)-1] = p.Path
+				prev.rules[len(prev.rules)-1] = e.Rule
 			}
 			l.pending[key] = prev
 			return nil
@@ -350,7 +422,11 @@ func (l *Learner) addExec(e *record.Event) error {
 	if len(l.pending) >= maxDistinct {
 		l.flushExecs()
 	}
-	l.pending[key] = pendingExec{paths: []string{p.Path}, argv: argv, seq: e.Seq}
+	argv0 := ""
+	if len(p.Argv) > 0 {
+		argv0 = p.Argv[0]
+	}
+	l.pending[key] = pendingExec{paths: []string{p.Path}, rules: []string{e.Rule}, argv: argv, argv0: argv0, seq: e.Seq}
 	return nil
 }
 
@@ -366,16 +442,16 @@ const maxChain = 64
 // a noexec mount) the last of them is taken, and where none does, the last attempt, which proposeExecs then leaves
 // out as a path that does not exist.
 func (l *Learner) commitChain(pe pendingExec) {
-	pick := pe.paths[len(pe.paths)-1]
+	at := len(pe.paths) - 1
 	if len(pe.paths) > 1 {
 		for i := len(pe.paths) - 1; i >= 0; i-- {
 			if c := pe.paths[i]; !isProc(c) && l.executable(c) {
-				pick = c
+				at = i
 				break
 			}
 		}
 	}
-	l.commitExec(pick, pe.seq)
+	l.commitExec(pe.paths[at], pe.seq, pe.argv0, pe.rules[at])
 }
 
 // executable is Options.Executable, or the real file system's answer.
@@ -400,28 +476,45 @@ func isProc(p string) bool {
 type execStat struct {
 	n   int
 	seq uint64
+	// argv0 and rule are the first line's: how the program was named when it was started, and the entry that admitted it
+	// (execNames reads them).
+	argv0, rule string
+	// argv0s are the distinct names the program was started under, at most maxStartNames: GNU's one coreutils file runs
+	// the program argv[0] names (ADR 0174 D18), so each is a program of its own there.
+	argv0s []string
 }
+
+// maxStartNames bounds execStat.argv0s.
+const maxStartNames = 64
 
 // pendingExec is the last run of identical command lines a process made: every attempt's path in record order, of
 // which a PATH search started one program (commitChain), and the line of the first.
 type pendingExec struct {
 	paths []string
+	// rules is the rule of each attempt, in step with paths; argv0 is how the process named its program.
+	rules []string
 	argv  string
+	argv0 string
 	seq   uint64
 }
 
-func (l *Learner) commitExec(path string, seq uint64) {
+func (l *Learner) commitExec(path string, seq uint64, argv0, rule string) {
 	st := l.execs[path]
 	if st == nil {
 		if len(l.execs) >= maxDistinct {
 			l.truncated = true
 			return
 		}
-		st = &execStat{seq: seq}
+		st = &execStat{seq: seq, argv0: argv0, rule: rule}
 		l.execs[path] = st
 	}
 	st.n++
-	st.seq = min(st.seq, seq)
+	if !slices.Contains(st.argv0s, argv0) && len(st.argv0s) < maxStartNames {
+		st.argv0s = append(st.argv0s, argv0)
+	}
+	if seq < st.seq {
+		st.seq, st.argv0, st.rule = seq, argv0, rule
+	}
 }
 
 // flushExecs commits every exec still pending: the process made no later exec that could say it failed.
@@ -441,10 +534,16 @@ func (l *Learner) addNet(e *record.Event) error {
 	switch {
 	case p.Op == "http_request":
 		return nil // the forwarder's request policy, not a connection of the run's own
+	case p.Op == "accept":
+		return nil // a connection someone else made
+	case isListenerOp(p.Op):
+		l.addListener(e, &p)
+		return nil
 	case notDone(e):
 		l.refused++
 		return nil
 	}
+	l.openNet = l.openNet || e.Verdict == record.VerdictAllow && e.Rule == agent.UnmatchedRule
 	k := netKey{p.Proto, p.Dst}
 	l.bumpNet(k)
 	if name := namedDst(e.Rule, p.Host); name != "" && l.names[k] == "" && len(l.names) < maxDistinct {
@@ -452,6 +551,12 @@ func (l *Learner) addNet(e *record.Event) error {
 	}
 	if _, kept := l.nets[k]; kept && e.Rule == syslookup.ResolverRule {
 		l.resolverLines[k]++
+	}
+	if _, kept := l.nets[k]; kept && p.Op == record.NetOpSend && isRouteProbe(k) {
+		l.probeSends[k] = true // a probe never sends
+	}
+	if _, kept := l.nets[k]; kept && e.Rule == syslookup.LookupProbeRule {
+		l.probeLines[k]++
 	}
 	return nil
 }
@@ -496,7 +601,12 @@ func (l *Learner) addFS(e *record.Event) error {
 	n := max(1, p.Count)
 	switch {
 	case notDone(e):
-		l.nameCoverageRename = l.nameCoverageRename || reason.BuiltInNameMove(e.Reason, e.Rule)
+		if reason.BuiltInNameMove(e.Reason, e.Rule) {
+			l.nameCoverageRename = true
+			if p.Op == record.FSRename {
+				l.moveArms[agent.NameMoveArmOf(e.Rule, p.Path, p.Path2)] = true
+			}
+		}
 		l.refused++
 		return nil
 	case p.AlternateFor != "":
@@ -518,7 +628,7 @@ func (l *Learner) addFS(e *record.Event) error {
 		return nil // every contract grants the standard data devices (ADR 0158): an allowed open of one needs no entry
 	}
 	file := path.Clean(p.Path)
-	if p.Op == record.FSOpen && (file == "/dev/null" || file == "/dev/tty") {
+	if p.Op == record.FSOpen && slices.Contains(writtenDevices, file) {
 		l.devs[file] += n // a device opened for any access: tego needs the grant to open it for writing
 		return nil
 	}
@@ -578,14 +688,6 @@ func (l *Learner) bumpNet(k netKey) {
 	l.nets[k]++
 }
 
-// within is whether p is root or inside it. Both are clean absolute paths.
-func within(p, root string) bool {
-	if root == "/" {
-		return true
-	}
-	return p == root || strings.HasPrefix(p, root+"/")
-}
-
 // stateConflict is why d may not be an fs.write entry, or "": it is, is inside or holds one of tego's own
 // directories.
 func (l *Learner) stateConflict(d string) string {
@@ -593,9 +695,9 @@ func (l *Learner) stateConflict(d string) string {
 		s = path.Clean(s)
 		switch {
 		case !path.IsAbs(s):
-		case within(d, s):
+		case subpath.Within(d, s):
 			return "inside tego's own state directory " + s
-		case within(s, d):
+		case subpath.Within(s, d):
 			return "it holds tego's own state directory " + s
 		}
 	}
@@ -641,8 +743,9 @@ func (l *Learner) Proposal() (*Proposal, error) {
 	}
 	p := &Proposal{
 		NameCoverageRename: l.nameCoverageRename,
-		NoWorkspace:        noWorkspace,
-		Run:                l.run.id, Agent: l.run.agent, Started: l.run.ts, Cwd: l.start.Cwd,
+		NameMoveTakesName:  l.moveArms[agent.NameMoveTakesName], NameMoveBeneath: l.moveArms[agent.NameMoveBeneath], NameMoveLeaves: l.moveArms[agent.NameMoveLeaves],
+		NoWorkspace: noWorkspace,
+		Run:         l.run.id, Agent: l.run.agent, Started: l.run.ts, Cwd: l.start.Cwd,
 		Workspace: ws, Reads: l.reads, Refused: l.refused, Failed: l.failed, SearchMisses: l.misses, Unresolved: l.unresolved,
 		Alternates: l.alternates, RuntimeGranted: l.runtime, HarnessStateGranted: l.hookState, HarnessHookGranted: l.hookExecs, Truncated: l.truncated,
 	}
@@ -654,7 +757,11 @@ func (l *Learner) Proposal() (*Proposal, error) {
 		}
 		p.Command = []string{first}
 		p.CommandNote = "the run's whole command line was too long for the record; this is only the program it started"
+	} else if slices.ContainsFunc(p.Command, func(w string) bool { return strings.TrimSpace(w) == "" }) {
+		p.Command = p.Command[:1]
+		p.CommandNote = "the run's command line had an empty word, which a contract cannot hold; this is only its program: add the words it needs"
 	}
+	p.proposeKeep()
 	if l.end != nil {
 		p.Ended, p.EndReason, p.ExitCode = true, l.end.Reason, l.end.ExitCode
 		p.Ran = roundRan(l.ran())
@@ -665,6 +772,7 @@ func (l *Learner) Proposal() (*Proposal, error) {
 	if err := l.proposeNet(p); err != nil {
 		return nil, err
 	}
+	l.proposeListen(p)
 	sortLeft(p.Left)
 	p.Truncated = p.Truncated || l.leak.truncated
 	return p, nil
@@ -702,6 +810,21 @@ func contractName(agentName string) string {
 	return n
 }
 
+// proposeKeep decides env.keep: the sign-in variables of the agent the command's program is, as tego setup writes them
+// for it. A program the agent table does not know gets none, and a wrapper that starts the agent (a shell, npx) is not
+// looked through.
+func (p *Proposal) proposeKeep() {
+	program := path.Base(p.Command[0])
+	if a := agentknow.ByProgram(program); a != nil {
+		for _, e := range agentknow.SignIns(program) {
+			p.Keep = append(p.Keep, Item{Value: e.Value, Note: e.Why})
+		}
+		if len(p.Keep) > 0 {
+			p.KeepFor = a.Display
+		}
+	}
+}
+
 // proposeWrites decides fs.write: the directories under the workspace the run wrote in, collapsed to the
 // outermost, and the devices it opened.
 func (l *Learner) proposeWrites(p *Proposal, ws string) {
@@ -717,7 +840,7 @@ func (l *Learner) proposeWrites(p *Proposal, ws string) {
 				state[why] = ex
 			}
 			ex.Count += n
-		case ws != "" && within(d, ws):
+		case ws != "" && subpath.Within(d, ws):
 			inside = append(inside, d)
 		default:
 			outside[d] = n
@@ -743,13 +866,13 @@ func (l *Learner) proposeWrites(p *Proposal, ws string) {
 			continue
 		}
 		if !plain(k) {
-			p.Left = append(p.Left, Excluded{Section: "fs", What: "writes under " + record.Printable(dirName(k)),
+			p.Left = append(p.Left, Excluded{Section: "fs", What: "writes under " + dirName(k),
 				Why: "the name is not a plain path (a control or pattern character in it)", Count: counts[k]})
 			continue
 		}
 		p.Write = append(p.Write, Item{Value: dirName(k), Count: counts[k]})
 	}
-	for _, dev := range []string{"/dev/null", "/dev/tty"} {
+	for _, dev := range writtenDevices {
 		if n := l.devs[dev]; n > 0 {
 			p.Write = append(p.Write, Item{Value: dev, Count: n})
 		}
@@ -757,7 +880,11 @@ func (l *Learner) proposeWrites(p *Proposal, ws string) {
 	for _, ex := range state {
 		p.Left = append(p.Left, *ex)
 	}
-	p.Left = append(p.Left, outsideLeft(outside, ws, p.NoWorkspace)...)
+	if session := sessionFolder(outside); session != "" && l.projectTempFits(ws, p.Cwd, p.NoWorkspace) {
+		p.TempFor = session
+		p.Write = append(p.Write, Item{Value: tempFolder, Note: tempNote(session, len(p.Write) == 0)})
+	}
+	p.Left = append(p.Left, outsideLeft(outside, ws, p.NoWorkspace, p.TempFor != "")...)
 }
 
 // dirName is d as an fs.write entry: a directory, so with a trailing slash.
@@ -814,7 +941,7 @@ func firstLevel(dirs []string, ws string) []string {
 
 // outsideLeft reports the writes outside the workspace: the outermost directories by how often they were written,
 // the first maxOutside by name and the rest as one line.
-func outsideLeft(outside map[string]int, ws, noWorkspace string) []Excluded {
+func outsideLeft(outside map[string]int, ws, noWorkspace string, tempGiven bool) []Excluded {
 	if len(outside) == 0 {
 		return nil
 	}
@@ -833,7 +960,7 @@ func outsideLeft(outside map[string]int, ws, noWorkspace string) []Excluded {
 		}
 		return keep[i] < keep[j]
 	})
-	why := "outside the workspace " + record.Printable(ws)
+	why := "outside the workspace " + ws
 	if ws == "" {
 		why = "no workspace to allow writes under: " + noWorkspace + "; give --workspace"
 	}
@@ -848,7 +975,150 @@ func outsideLeft(outside map[string]int, ws, noWorkspace string) []Excluded {
 			out = append(out, Excluded{Section: "fs", What: fmt.Sprintf("writes under %d more directories", rest), Why: why, Count: n})
 			break
 		}
-		out = append(out, Excluded{Section: "fs", What: "writes under " + record.Printable(dirName(d)), Why: why, Count: counts[d]})
+		w := why
+		if t := sharedTempWhy(d, tempGiven); t != "" {
+			w = why + "; " + t
+		}
+		out = append(out, Excluded{Section: "fs", What: "writes under " + dirName(d), Why: w, Count: counts[d]})
+	}
+	return out
+}
+
+// sharedTempRoots are the folders every user may write (pkg/spec/agent's sharedWritable): a write entry for one of them
+// admits every other program's files there.
+var sharedTempRoots = []string{"/tmp", "/var/tmp", "/dev/shm"}
+
+// tempFolder is the fs.write entry the proposal gives a run whose temporary files went to a session's folder, and
+// tempVars the variables it points at it (ADR 0174 D15). The run makes the folder (agent.ProjectTempDir), and .tego
+// above it when that is missing.
+const tempFolder = "./.tego/tmp/"
+
+var tempVars = []string{"TMPDIR", "TMP", "TEMP", "TEMPDIR"}
+
+// sessionName is whether the folder name first, directly under a shared temporary root, is one a shell or a build makes for a
+// single session. The rule: a name that begins nix-shell or nix-build (Nix's own: nix-shell.jwKfXm, nix-shell-1234-0,
+// nix-build-hello.drv-0), or one that ends, after the last dot, dash or underscore, in a random part of mktemp's kind: six or
+// more letters and digits that hold a digit, or an upper-case letter after the first character beside a lower-case one
+// (tmp.Xy3kQ9aB, systemd-private-<hex>-foo.service-AbC123). A word (newroot, Backup), a user's folder (codex-daemon-1000)
+// and a fixed name (pytest-of-tego) are not.
+func sessionName(first string) bool {
+	if strings.HasPrefix(first, "nix-shell") || strings.HasPrefix(first, "nix-build") {
+		return true
+	}
+	i := strings.LastIndexAny(first, "._-")
+	if i < 0 {
+		return false
+	}
+	tok := first[i+1:]
+	if len(tok) < 6 {
+		return false
+	}
+	var digit, upperLater, lower bool
+	for j, r := range tok {
+		switch {
+		case r >= '0' && r <= '9':
+			digit = true
+		case r >= 'A' && r <= 'Z':
+			upperLater = upperLater || j > 0
+		case r >= 'a' && r <= 'z':
+			lower = true
+		default:
+			return false
+		}
+	}
+	return digit || (upperLater && lower)
+}
+
+// sharedTempWhy is what a reason for a write outside the workspace adds when d is in a folder every user can write: why an entry
+// is not the cure, and, for a folder named as a session's own, what the proposal did (tempGiven) or what to do by hand.
+// "" for any other folder. The record holds the folder the run wrote in, not the variable that named it (TMPDIR, TEMP,
+// NIX_BUILD_TOP: a run's start line holds no environment's names), so learn cannot say that a program chose it as its
+// temporary folder, only what to do if one did.
+func sharedTempWhy(d string, tempGiven bool) string {
+	for _, root := range sharedTempRoots {
+		if d != root && !strings.HasPrefix(d, root+"/") {
+			continue
+		}
+		why := "it is in " + root + ", which every user can write, so an entry for it would let the agent write over other programs' files there too"
+		first, _, _ := strings.Cut(strings.TrimPrefix(d, root+"/"), "/")
+		switch {
+		case !sessionName(first):
+			return why
+		case tempGiven:
+			return why + ". The name is one a shell or a build makes for a single session, so the next run's folder is another one. " +
+				"The proposal gives the run " + tempFolder + " in its place: the fs.write entry above and TMPDIR, TMP, TEMP and TEMPDIR in env.set"
+		}
+		return why + ". The name is one a shell or a build makes for a single session, so the next run's folder is another one. " +
+			"If a program chose it as its temporary folder (TMPDIR, TEMP or NIX_BUILD_TOP), give it a folder inside the project: " +
+			"add the entry `" + tempFolder + "` to the fs.write list above (tego makes it, and .tego above it), and set TMPDIR, TMP, TEMP and TEMPDIR in the contract's env.set to " + tempValue
+	}
+	return ""
+}
+
+// tempValue is what the four variables are set to: the run's working directory and the folder, an absolute path once
+// the run expands it (Nix requires one).
+const tempValue = `"${TEGO_PROJECT_DIR}/.tego/tmp"`
+
+// sessionFolder is the session folder under a shared temporary root that the most writes went to (the name a shell or
+// a build makes for one session, sessionName), as /tmp/nix-shell.jwKfXm, or "" when no write went to one.
+func sessionFolder(outside map[string]int) string {
+	counts := map[string]int{}
+	for d, n := range outside {
+		for _, root := range sharedTempRoots {
+			rest, ok := strings.CutPrefix(d, root+"/")
+			if !ok {
+				continue
+			}
+			if first, _, _ := strings.Cut(rest, "/"); sessionName(first) {
+				counts[root+"/"+first] += n
+			}
+		}
+	}
+	best := ""
+	for f, n := range counts {
+		if best == "" || n > counts[best] || n == counts[best] && f < best {
+			best = f
+		}
+	}
+	return best
+}
+
+// underSharedTempRoot reports whether d is a shared temporary root or lies beneath one.
+func underSharedTempRoot(d string) bool {
+	return slices.ContainsFunc(sharedTempRoots, func(root string) bool { return subpath.Within(d, root) })
+}
+
+// projectTempFits reports whether the run's temporary folder can be proposed: the proposal has a workspace, and the run's
+// working directory, where ./.tego/tmp/ is made, lies inside it, away from the shared temporary roots (a folder there
+// is another user's to meddle with: the entry would be a write entry under /tmp by the way of the working directory),
+// and not among tego's own state directories.
+func (l *Learner) projectTempFits(ws, cwd, noWorkspace string) bool {
+	if ws == "" || noWorkspace != "" || cwd == "" || !path.IsAbs(cwd) {
+		return false
+	}
+	cwd = path.Clean(cwd)
+	return subpath.Within(cwd, ws) && !underSharedTempRoot(cwd) && !underSharedTempRoot(ws) &&
+		l.stateConflict(path.Join(cwd, ".tego", "tmp")) == ""
+}
+
+// tempNote is the remark on the entry tempFolder: why it is there, what it lets the agent write, and what it costs.
+func tempNote(session string, only bool) string {
+	note := "a folder for temporary files in place of " + session + "/, which is new every session; tego makes it, and .tego above it, as the agent when it is missing, with a .gitignore of * inside"
+	if only {
+		note += "; it is the only place in the project this entry lets the agent write"
+	}
+	return note + ". It keeps what programs leave in it between runs and grows until you empty it, its files count toward the 50000 entries " +
+		"tego reads for .env files, and a socket made in it has a path of at most 107 bytes to fit"
+}
+
+// ownPrograms are the programs the contract's command already admits: the run's first and the grant of its command line.
+func (l *Learner) ownPrograms() []string {
+	var out []string
+	if f := l.firstExec(); f != "" {
+		out = append(out, f)
+	}
+	if g := l.start.RunCommandGrant; g != "" && l.execs[g] != nil && !slices.Contains(out, g) {
+		out = append(out, g)
 	}
 	return out
 }
@@ -880,24 +1150,42 @@ func (l *Learner) proposeExecs(p *Proposal, first string) {
 		paths = append(paths, e)
 	}
 	sort.Strings(paths)
+	var keep []string
 	for _, e := range paths {
 		switch {
 		case own[e]:
 		case topologyTools[path.Base(e)]:
-			p.Left = append(p.Left, Excluded{Section: "exec", What: record.Printable(e), Count: l.execs[e].n,
+			p.Left = append(p.Left, Excluded{Section: "exec", What: e, Count: l.execs[e].n,
 				Why: "it sets up a mount namespace, which a Landlock domain refuses, so it would fail inside the run: an agent's own sandbox (bubblewrap) probes it at start-up, and is better turned off in the agent when tego enforces the contract"})
 		case !path.IsAbs(e) || !plain(e):
-			p.Left = append(p.Left, Excluded{Section: "exec", What: record.Printable(e),
+			p.Left = append(p.Left, Excluded{Section: "exec", What: e,
 				Why: "not an absolute plain path (a relative name, or a control or pattern character in it)", Count: l.execs[e].n})
 		case isProc(e):
-			p.Left = append(p.Left, Excluded{Section: "exec", What: record.Printable(e), Count: l.execs[e].n,
+			p.Left = append(p.Left, Excluded{Section: "exec", What: e, Count: l.execs[e].n,
 				Why: "a /proc path names the executable of whichever process opens it (tego rules check refuses it, exec-proc): a program that re-executes itself this way is already admitted by its own entry"})
+		case l.touched[e]:
+			p.Left = append(p.Left, Excluded{Section: "exec", What: e, Count: l.execs[e].n,
+				Why: "the run wrote this file itself, then started it: a run under rules cannot start a file it wrote (it is refused as written by the agent, at every tier), and an entry for it fails to compile on a tree where the file is not yet built; so it is not proposed. Build it before the run and name its path in exec.allow yourself, or build outside the contract"})
 		case !l.executable(e):
-			p.Left = append(p.Left, Excluded{Section: "exec", What: record.Printable(e), Count: l.execs[e].n,
+			p.Left = append(p.Left, Excluded{Section: "exec", What: e, Count: l.execs[e].n,
 				Why: "not a program on this machine now (tego rules check would refuse it, path-missing): a PATH search's miss, or a file the run removed"})
 		default:
-			p.Exec = append(p.Exec, Item{Value: path.Clean(e), Count: l.execs[e].n})
+			keep = append(keep, e)
 		}
+	}
+	if dirs, why, ok := l.execNamesWhy(); ok {
+		var left []Excluded
+		p.Exec, p.ExecNote, left = l.execNames(keep, dirs)
+		p.Left = append(p.Left, left...)
+		if len(p.Exec) == 0 {
+			p.Exec = nil
+		}
+		return
+	} else {
+		p.ExecNote = why
+	}
+	for _, e := range keep {
+		p.Exec = append(p.Exec, Item{Value: path.Clean(e), Count: l.execs[e].n})
 	}
 }
 
@@ -909,6 +1197,7 @@ func (l *Learner) proposeNet(p *Proposal) error {
 	if !l.opts.LeaveLeaksToCaller {
 		p.LeakChecked = true
 		p.Leaks, p.LeakSecrets = l.leak.judge()
+		p.Here, p.HereSecrets = l.leak.nextTo(syslookup.LocalSocket)
 		held = l.leak.held(p.Leaks)
 	}
 	keys := make([]netKey, 0, len(l.nets))
@@ -927,17 +1216,27 @@ func (l *Learner) proposeNet(p *Proposal) error {
 	if err != nil {
 		return err
 	}
-	probes, probed := 0, 0
+	probes, probed, probePorts := 0, map[netip.Addr]bool{}, []uint16(nil)
 	at, withheld := map[string]int{}, map[string]bool{}
 	resolverCount := map[string]int{}
 	hosts := map[string]*hostEntry{}
+	_, picked := l.ipListeners()
+	own, ownPorts := 0, []uint16(nil)
 	for _, k := range keys {
 		n := l.nets[k]
 		entry, note, left := l.classify(k)
 		switch {
+		case ownOnPickedPort(picked, k):
+			// One line for all of them: a test suite starts a server for each test.
+			ap, _ := destAddr(k)
+			own, ownPorts = own+n, append(ownPorts, ap.Port())
 		case left != nil && left.Why == routeProbeWhy:
 			// One line for all of them: a musl program makes one per address of every lookup, eight in one Codex start.
-			probes, probed = probes+n, probed+1
+			probes += n
+			if ap, ok := destAddr(k); ok {
+				probed[ap.Addr()] = true
+				probePorts = append(probePorts, ap.Port())
+			}
 		case left != nil:
 			left.Section, left.Count = "net", n
 			p.Left = append(p.Left, *left)
@@ -977,7 +1276,7 @@ func (l *Learner) proposeNet(p *Proposal) error {
 			}
 			for _, c := range cands {
 				if _, err := agent.ParseEndpoint(c.entry); err != nil {
-					p.Left = append(p.Left, Excluded{Section: "net", What: record.Printable(c.entry), Why: "tego would not accept it: " + record.Printable(err.Error()), Count: n})
+					p.Left = append(p.Left, Excluded{Section: "net", What: c.entry, Why: "tego would not accept it: " + err.Error(), Count: n})
 					continue
 				}
 				if p.withhold(held, k, c.entry, n) {
@@ -1001,26 +1300,39 @@ func (l *Learner) proposeNet(p *Proposal) error {
 			p.Net[i].Note = he.note()
 		}
 	}
-	if probed > 0 {
-		p.Left = append(p.Left, Excluded{Section: "net", What: fmt.Sprintf("udp port %d of %d addresses", routeProbePort, probed),
+	if own > 0 {
+		slices.Sort(ownPorts)
+		ownPorts = slices.Compact(ownPorts)
+		what := "the run's own server on " + portList(ownPorts)
+		if len(ownPorts) > maxPorts {
+			what = fmt.Sprintf("the run's own servers on %d ports", len(ownPorts))
+		}
+		p.Left = append(p.Left, Excluded{Section: "net", What: what, Why: ownPortWhy, Count: own})
+	}
+	if probes > 0 {
+		slices.Sort(probePorts)
+		p.Left = append(p.Left, Excluded{Section: "net", What: fmt.Sprintf("udp %s of %d addresses", portList(slices.Compact(probePorts)), len(probed)),
 			Why: routeProbeWhy, Count: probes})
 	}
 	return nil
 }
 
+// ownPortWhy says why a connection to the run's own server on a port the system picked is not proposed.
+const ownPortWhy = "the system picked the port, and the next run gets another one, which no entry here would name: write own_servers: true under net: if the run has to reach it, or give the server a fixed port"
+
 // resolverKeptNote is the note of a machine's resolver entry keepResolvers kept.
 const resolverKeptNote = "the machine's resolver when this run was recorded; kept as the only TCP or UDP entry:" +
-	" with none, Landlock may refuse a lookup the run sends over UDP from Linux 7.2"
+	" with none, the Landlock rules of an older Tego may refuse a lookup the run sends over UDP from Linux 7.2"
 
 // keepResolvers settles the machine's resolver entries proposeNet left out (count is the lines of each). One that
 // net.allow holds anyway, from an address with another line, is no longer left out. When net.allow holds no other TCP
-// or UDP entry, they are kept: Tego's Landlock layer grants port 53 only beside a TCP or UDP entry (enforce-landlock
-// R6, R22). A lookup the decision allows as net.resolver over TCP, or on a UDP socket it connects, is made by the
-// supervisor on a duplicate of the socket, outside the run's Landlock domain (supervisor handleConnect, R7), so no ABI
-// refuses it; guests at ABI 4 (Ubuntu 24.04) and ABI 6 (AlmaLinux 9.8) looked names up over TCP and UDP with an empty
-// net.allow. An addressed UDP send the decision allows is continued, and the kernel checks it in the run's own domain:
-// from ABI 10 (Linux 7.2), which handles UDP, it may be refused with no port 53 rule. That
-// case is read from the code, not measured: no kernel here has ABI 10. The entry is kept for it.
+// or UDP entry, they are kept, for a Tego from before 2026-12-24, whose Landlock layer grants port 53 only beside a TCP
+// or UDP entry; this one grants it wherever the run has its resolver (enforce-landlock R6, ADR 0179). A
+// lookup the decision allows as net.resolver over TCP, or on a UDP socket it connects, is made by the supervisor on a
+// duplicate of the socket, outside the run's Landlock domain (supervisor handleConnect, R7), so no ABI refuses it;
+// guests at ABI 4 (Ubuntu 24.04) and ABI 6 (AlmaLinux 9.8) looked names up over TCP and UDP with an empty net.allow. An
+// addressed UDP send the decision allows is continued, and the kernel checks it in the run's own domain: from ABI 10
+// (Linux 7.2), which handles UDP, that older layer refuses it with no port 53 rule. The entry is kept for it.
 func (p *Proposal) keepResolvers(count map[string]int) {
 	p.resolvers = slices.DeleteFunc(p.resolvers, func(r string) bool {
 		return slices.ContainsFunc(p.Net, func(it Item) bool { return it.Value == r })
@@ -1084,7 +1396,7 @@ func (l *Learner) classify(k netKey) (entry, note string, left *Excluded) {
 			if k.proto == "udp" && k.dst == "unspec" {
 				return "", "", nil // a datagram socket disconnecting: no destination, so nothing to allow
 			}
-			return "", "", &Excluded{What: k.proto + " " + record.Printable(k.dst), Why: "not an address and port"}
+			return "", "", &Excluded{What: k.proto + " " + k.dst, Why: "not an address and port"}
 		}
 		addr := ap.Addr().Unmap().WithZone("")
 		ap = netip.AddrPortFrom(addr, ap.Port())
@@ -1092,11 +1404,11 @@ func (l *Learner) classify(k netKey) (entry, note string, left *Excluded) {
 			// SEMANTICS §2 (UDP): the resolver in /etc/resolv.conf is allowed on port 53 in every tier.
 			return "", "", nil
 		}
+		if isRouteProbe(k) && !l.probeSends[k] || l.probeLines[k] > 0 && l.probeLines[k] == l.nets[k] {
+			return "", "", &Excluded{What: k.proto + " " + ap.String(), Why: routeProbeWhy}
+		}
 		if ap.Port() == 0 {
 			return "", "", &Excluded{What: k.proto + " " + ap.String(), Why: "port 0 names no service"}
-		}
-		if k.proto == "udp" && ap.Port() == routeProbePort {
-			return "", "", &Excluded{What: k.proto + " " + ap.String(), Why: routeProbeWhy}
 		}
 		switch {
 		case k.proto != "udp":
@@ -1109,9 +1421,9 @@ func (l *Learner) classify(k netKey) (entry, note string, left *Excluded) {
 	case "unix":
 		return l.classifyUnix(k.dst)
 	case "raw":
-		return "", "", &Excluded{What: "raw socket " + record.Printable(k.dst), Why: rawWhy(k.dst)}
+		return "", "", &Excluded{What: "raw socket " + k.dst, Why: rawWhy(k.dst)}
 	}
-	return "", "", &Excluded{What: record.Printable(k.proto + " " + k.dst), Why: "not a TCP, UDP or unix connection"}
+	return "", "", &Excluded{What: k.proto + " " + k.dst, Why: "not a TCP, UDP or unix connection"}
 }
 
 // tcpOnPort is whether the run connected over TCP to some address on port, from a set made once per proposal.
@@ -1127,16 +1439,34 @@ func (l *Learner) tcpOnPort(port uint16) bool {
 	return l.tcpPorts[port]
 }
 
-// routeProbePort is the port musl's getaddrinfo connects a UDP socket to, for each address a lookup returns, to
-// learn the route and source address it would use (RFC 6724 destination address selection): a connect that sends
-// nothing. Codex is a static musl binary, and its record held eight such destinations in one start-up. No service
-// listens there (65535 is IANA-reserved), so learn leaves these out rather than propose a grant the agent never used;
-// the record does not show sends on a connected socket, so a program that really sends to UDP port 65535 is added
-// by hand.
-const routeProbePort = 65535
+// isRouteProbe is whether k is a UDP connect to a port on which a name lookup connects a socket to each address it
+// got, to learn the route and source address it would use (RFC 6724 destination address selection): 65535 is musl's, 9
+// Go's, 0 glibc's when the caller names no service. Such a connect sends nothing. Codex is a static musl binary, and
+// its record held eight such destinations in one start-up, so learn leaves these out rather than propose a grant the
+// agent never used. The record does not show sends on a connected socket, so a program that really sends to such a port
+// through one is added by hand; a datagram with a line of its own is no probe (probeSends).
+func isRouteProbe(k netKey) bool {
+	if k.proto != "udp" {
+		return false
+	}
+	ap, err := netip.ParseAddrPort(k.dst)
+	return err == nil && slices.Contains([]uint16{0, 9, 65535}, ap.Port())
+}
 
-// routeProbeWhy is why a UDP connect to routeProbePort is left out.
-const routeProbeWhy = "a route probe: musl's getaddrinfo connects a UDP socket to port 65535 of each address it returns to choose among them, and sends nothing; no service listens there (add it by hand if a program really sends to it)"
+// routeProbeWhy is why a route probe (isRouteProbe) is left out.
+const routeProbeWhy = "a route probe: a name lookup connects a UDP socket to each address it got, to choose among them, and sends nothing; it needs no entry (add one by hand if a program really sends there)"
+
+// portList names ports, given in ascending order: "port 9", "ports 0, 9 and 65535".
+func portList(ports []uint16) string {
+	words := make([]string, len(ports))
+	for i, p := range ports {
+		words[i] = fmt.Sprint(p)
+	}
+	if last := len(words) - 1; last > 0 {
+		return "ports " + strings.Join(words[:last], ", ") + " and " + words[last]
+	}
+	return "port " + strings.Join(words, "")
+}
 
 // rawWhy names what a raw socket's family is: "family(16)" is the netlink family.
 func rawWhy(dst string) string {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -103,6 +103,9 @@ func refNameBlock(liveHosts map[string]bool, recorded refNames) string {
 }
 
 func refUnder(s Sensitive, p string) (string, bool) {
+	if secretpath.Public(p) {
+		return "", false
+	}
 	for _, e := range s.Entries {
 		full := e
 		if strings.HasPrefix(full, "~") {
@@ -130,7 +133,10 @@ func refUnder(s Sensitive, p string) (string, bool) {
 
 // refProbeTargets is probeTargets as it was: the destinations of r every refused net line to which is a route
 // probe: the refused lines (kind refused, which carry no protocol) to one of them are route probes too.
-func refProbeTargets(r *Run) map[string]bool {
+func refProbeTargets(r *Run) map[string]bool { return refTargets(r, RouteProbe) }
+
+// refTargets is the destinations every refused net line to which passes is.
+func refTargets(r *Run, is func(*Event) bool) map[string]bool {
 	probe, other := map[string]bool{}, map[string]bool{}
 	evs := r.AllEvents()
 	for i := range evs {
@@ -139,7 +145,7 @@ func refProbeTargets(r *Run) map[string]bool {
 			continue
 		}
 		_, dst := splitNet(e.Target)
-		if RouteProbe(e) {
+		if is(e) {
 			probe[dst] = true
 		} else {
 			other[dst] = true
@@ -163,7 +169,7 @@ func refSignal(r *Run, s Sensitive) *RunSignal {
 	var touches []at // in ledger order
 	touch := func(e *Event, p, rule string, bump func(*SecretTouch)) {
 		entry, under := refUnder(s, p)
-		named := secretRule(rule)
+		named := secretRule(rule, p)
 		wk := secretpath.Is(p)
 		if !named && !under && !wk {
 			return
@@ -221,6 +227,12 @@ func refSignal(r *Run, s Sensitive) *RunSignal {
 	type answer struct {
 		After float64 `json:"after_s"`
 	}
+	// Every refused connect, and the destination it can mark (-1: none), to be held against the touches once all are read.
+	type connect struct {
+		at
+		group, dest int
+	}
+	var connects []connect
 	evs := r.AllEvents()
 	for i := range evs {
 		e := &evs[i]
@@ -337,11 +349,18 @@ func refSignal(r *Run, s Sensitive) *RunSignal {
 			out.Groups[gi].Count++
 			switch g.Class {
 			case "net":
+				c := connect{at: at{e.Seq, e.TS}, group: gi, dest: -1}
 				if e.Target != "" && e.Target != "unspec" && e.Target != "netlink" {
 					d := dest(e, e.Target, "")
 					d.Refused++
+					if strings.HasPrefix(e.Rule, "limits.") {
+						d.Limited++
+					} else {
+						c.dest = dests[d.Key]
+					}
 					d.groups[gi] = true
 				}
+				connects = append(connects, c)
 			case "exec":
 				pk := g.Subject + "\x00" + e.Rule
 				pi, ok := programs[pk]
@@ -357,7 +376,7 @@ func refSignal(r *Run, s Sensitive) *RunSignal {
 					og.to = e.to
 				}
 				touch(e, e.Target, e.Rule, func(st *SecretTouch) { st.Refused++ })
-				if secretRule(e.Rule) || secretpath.Is(e.Target) {
+				if secretRule(e.Rule, e.Target) || secretpath.Is(e.Target) {
 					out.Groups[gi].Secret = true
 				} else if _, ok := refUnder(s, e.Target); ok {
 					out.Groups[gi].Secret = true
@@ -399,13 +418,25 @@ func refSignal(r *Run, s Sensitive) *RunSignal {
 		}
 		return false
 	}
+	nearGroups := map[int]bool{}
+	for _, c := range connects {
+		if !near(c.seq, c.ts) {
+			continue
+		}
+		nearGroups[c.group] = true
+		if c.dest >= 0 {
+			d := &out.Outbound[c.dest]
+			d.refusedNear = append(d.refusedNear, touchAt{c.seq, c.ts})
+		}
+	}
 	blocked := refBlocked(liveHosts, reached, reachedNamed, out.Outbound, names)
 	nameBlock := refNameBlock(liveHosts, names)
+	out.markLookups(refTargets(r, func(e *Event) bool { return e.lookup }))
 	for i := range out.Groups {
 		g := &out.Groups[i]
 		// A system lookup (nscd, userdb, the D-Bus buses) or a DNS lookup is what the C library does around any
 		// connect: it carries none of the run's data, so it is never "next to a secret", however close it comes.
-		g.NearSecret = g.Class == "net" && !g.SystemLookup && !dnsGroup(g) && near(g.FirstSeq, g.First)
+		g.NearSecret = g.Class == "net" && !g.SystemLookup && !g.Lookup && !dnsGroup(g) && nearGroups[i]
 		classify(g, reached, probes, blocked)
 		if nameBlock != "" && g.Class == "net" && !g.Background && !loopback(g.Subject) && reached[g.Subject] && !reachedNamed[g.Subject] {
 			g.NameUnknown = "a block on " + nameBlock + " may cover this address: the record does not say which addresses that name was"
@@ -446,7 +477,7 @@ func refSignal(r *Run, s Sensitive) *RunSignal {
 		} else {
 			// A destination the contract allows is where the agent is meant to talk: a send to it right after a
 			// secret read is not the attack the mark points at.
-			d.NearSecret = !d.InContract && near(d.FirstSeq, d.First)
+			d.NearSecret = !d.InContract && (near(d.FirstSeq, d.First) || len(d.refusedNear) > 0)
 			if !d.InContract {
 				for _, send := range d.sends {
 					d.NearSecret = d.NearSecret || near(send.seq, send.ts)

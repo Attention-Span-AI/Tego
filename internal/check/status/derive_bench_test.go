@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package status
 
@@ -37,6 +37,35 @@ func BenchmarkDerive(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				if _, err := Derive(r, false, now, 0); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkDeriveFull is BenchmarkDerive over the same ledgers for the fold that decodes every line (deriveFull), the
+// time Derive had before it skimmed the kinds it does not read in full.
+func BenchmarkDeriveFull(b *testing.B) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "..", "spec", "record", "v1", "fixtures", "run-fixture.jsonl"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, copies := range []int{100, 1400} {
+		dir := b.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, ledger.EventsFile), bytes.Repeat(src, copies), 0o600); err != nil {
+			b.Fatal(err)
+		}
+		r, err := ledger.OpenReader(dir)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Cleanup(func() { _ = r.Close() })
+		now := time.Now()
+		b.Run(strconv.Itoa(copies*98), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := deriveFull(r, false, now, 0); err != nil {
 					b.Fatal(err)
 				}
 			}

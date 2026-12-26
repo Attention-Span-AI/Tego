@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # smoke-exec-rules.sh — the kernel matrix's exec command-rule cell (ADR 0048 C6). It runs one `tego run`
 # under `exec: {deny: [rm -r, git push]}` at $KT_TIER and checks that the denied commands are refused at their

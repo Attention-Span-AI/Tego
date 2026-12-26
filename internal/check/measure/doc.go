@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package measure computes per-run metrics: steps, refused, asked, answered, wait seconds, replanned/retried/aborted, tokens in and out, cache, estimated cost, idle max, repeats.
 //

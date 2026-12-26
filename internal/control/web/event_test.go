@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -116,6 +116,7 @@ func detailServer(t *testing.T) (*Server, *http.Cookie, string, string) {
 // line as written with the agent's text escaped, the five lines on each side as links, and the same program across
 // runs with links to Logs; the scope chips offer the program and its command.
 func TestEventDetailsPage(t *testing.T) {
+	t.Parallel()
 	s, c, contract, _ := detailServer(t)
 	w := do(s, "GET", "/runs/"+detailRun+"/lines/2", "127.0.0.1:8484", c)
 	body := w.Body.String()
@@ -179,6 +180,7 @@ func TestEventDetailsPage(t *testing.T) {
 // token, from another Origin or with no Origin is refused and writes nothing; with both it writes the contract and
 // keeps .bak, for the command scope and an ancestor folder, and returns to the line's page with the saved state.
 func TestEventActPreviewAndWrite(t *testing.T) {
+	t.Parallel()
 	s, c, contract, _ := detailServer(t)
 	target := "/runs/" + detailRun + "/lines/2"
 	body := do(s, "GET", target+"?a=block&cmd=1", "127.0.0.1:8484", c).Body.String()

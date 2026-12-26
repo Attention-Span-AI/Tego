@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -22,7 +22,7 @@ import (
 // PlaneBlockFill is one live-block row to write or delete.
 type PlaneBlockFill struct {
 	// FD is the launcher's O_PATH descriptor of the keyed object, or of a name row's directory. Each row has its own:
-	// the fill's wants key has one kind left for them (bpf.PlaneFillBlockKey). The fill lends its number for the pass
+	// the fill's wants key has one kind left for them (bpf.PlaneFillKey with kind 0). The fill lends its number for the pass
 	// only (sys.LendAll).
 	FD *sys.FD
 	// Ino is FD's inode number when it was opened (fstat), which the fill must find there.
@@ -150,10 +150,8 @@ func blockTemplate(r PlaneBlockFill, gen uint32) ebpfbindings.PlaneFillRow {
 }
 
 // fillBlocks writes rows' templates under this launcher's tgid, runs one pass of the fill over its descriptor table,
-// and returns what the kernel reported for each, in order. A row's descriptor appears at most once. The templates are
-// keyed by the descriptors' numbers, which sys.LendAll lends for the pass: they are written, read and deleted inside
-// it, so no key outlives the lease that makes its number name the row's file (ADR 0023).
-func (f *planeFiller) fillBlocks(runIdx, gen uint32, rows []PlaneBlockFill) (got []ebpfbindings.PlaneFillRow, err error) {
+// and returns what the kernel reported for each, in order. A row's descriptor appears at most once.
+func (f *planeFiller) fillBlocks(runIdx, gen uint32, rows []PlaneBlockFill) ([]ebpfbindings.PlaneFillRow, error) {
 	if f.blocks == nil {
 		return nil, fmt.Errorf("plane block: the %s fill has no %s", f.obj, ebpfbindings.MapPlaneBlocks)
 	}
@@ -163,9 +161,6 @@ func (f *planeFiller) fillBlocks(runIdx, gen uint32, rows []PlaneBlockFill) (got
 	if gen == 0 {
 		return nil, errors.New("plane block: gen 0 is no run's")
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	tgid := uint32(os.Getpid())
 	owners := make([]*sys.FD, len(rows))
 	vals := make([]ebpfbindings.PlaneFillRow, len(rows))
 	seen := make(map[*sys.FD]bool, len(rows))
@@ -177,17 +172,29 @@ func (f *planeFiller) fillBlocks(runIdx, gen uint32, rows []PlaneBlockFill) (got
 		owners[i] = r.FD
 		vals[i] = blockTemplate(r, gen)
 	}
+	return f.leasedPass("plane block", runIdx, gen, 0, owners, vals)
+}
+
+// leasedPass is one pass of the fill over the descriptors owners, one template of vals each (keyed as a row of kind what
+// by its descriptor's number), and what the kernel reported for each, in order. The numbers are lent by sys.LendAll for
+// the pass: the templates are written, read and deleted inside it, so no key outlives the lease that makes its number name
+// the row's file (ADR 0023). who names the caller in an error.
+func (f *planeFiller) leasedPass(who string, runIdx, gen uint32, what ebpfbindings.PlaneFillWhat, owners []*sys.FD,
+	vals []ebpfbindings.PlaneFillRow) (got []ebpfbindings.PlaneFillRow, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	tgid := uint32(os.Getpid())
 	cfg := ebpfbindings.PlaneFillCfg{Tgid: tgid, RunIdx: runIdx, Gen: gen}
 	if err := putRoom(func() error { return f.config.Put(tgid, &cfg) }, f.purgeStale); err != nil {
-		return nil, fmt.Errorf("plane block: config: %w", err)
+		return nil, fmt.Errorf("%s: config: %w", who, err)
 	}
 	defer func() {
 		if derr := f.config.Delete(tgid); derr != nil && err == nil {
-			err = fmt.Errorf("plane block: remove the config: %w", derr)
+			err = fmt.Errorf("%s: remove the config: %w", who, derr)
 		}
 	}()
 	err = sys.LendAll(owners, func(nums []int) error {
-		keys := ebpfbindings.PlaneFillBlockKeys(tgid, nums)
+		keys := ebpfbindings.PlaneFillKeys(tgid, what, nums)
 		perr := putWantsRoom(f.wants, keys, vals, f.purgeStale)
 		if perr == nil {
 			_, perr = runFillPass(f.prog, false)

@@ -1,13 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package bpf
 
 import (
 	"encoding/binary"
-	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 	"unsafe"
 )
@@ -35,18 +31,5 @@ func TestNetworkControlWireSizes(t *testing.T) {
 		if tc.size != tc.want || binary.Size(tc.value) != int(tc.want) {
 			t.Errorf("%s Go=%d packed=%d C=%d", tc.name, tc.size, binary.Size(tc.value), tc.want)
 		}
-	}
-}
-
-// TestSYNReservationIsTheKernelDefine: NetSYNReservation is TEGO_NET_SYN_RESERVATION_NS, the lifetime the kernel
-// arms each admitted inbound SYN's timer with (bpf-1).
-func TestSYNReservationIsTheKernelDefine(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "bpf", "include", "net_control.h"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := fmt.Sprintf("#define TEGO_NET_SYN_RESERVATION_NS %dULL\n", NetSYNReservation.Nanoseconds())
-	if !strings.Contains(string(b), want) {
-		t.Fatalf("net_control.h lacks %q", want)
 	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -51,13 +51,13 @@ func (f *eventsFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&f.raw, "raw", false, "print the record's stored bytes exactly (a split record's files joined in order), no line parsed, dropped or ended; refuses a record whose files' names break it")
 	fs.BoolVar(&f.cells, "cells", false, "print each event as one line of four tab-separated cells (seq, verdict, rule, detail) as the table writes them, for a script")
 	fs.IntVar(&f.limit, "limit", 0, "stop after this many events")
-	fs.BoolVar(&f.last, "last", false, "only the last refusal, gap or limit (what went wrong); read from the end, so damage before it is left to --verify")
+	fs.BoolVar(&f.last, "last", false, "only the named run's last refusal, gap or limit (not the newest run); read from the end, so damage before it is left to --verify")
 	fs.BoolVar(&f.verify, "verify", false, "check the hash chain and the chain.log anchor instead of printing events")
 	fs.BoolVar(&f.follow, "follow", false, "keep printing as the run appends, checking the chain line by line; exit 0 at run_end")
 	fs.Var(&f.kinds, "kind", "event kind to keep; repeatable")
 	fs.Var(&f.sources, "source", "producer to keep; repeatable")
 	fs.Var(&f.verdicts, "verdict", "allow, ask, refused or observed; repeatable")
-	fs.Var(&f.rules, "rule", "declared entry to keep, or \"unmatched\"; repeatable")
+	fs.Var(&f.rules, "rule", "declared entry to keep, or \"unmatched\" (the table says \"no rule allows it\" on a refusal); repeatable")
 	fs.Var(&f.steps, "step", "model step to keep (-1: lines tied to no step); repeatable")
 }
 
@@ -271,15 +271,45 @@ func lastMatch(ctx context.Context, r *ledger.Reader, f events.Filter) (ledger.E
 // abbreviation's name, the error says so, and so does a note on stderr when the abbreviation names a run; cmd names
 // the command in that note.
 //
+// A session's name (tego-sample-7f3a) is held to the same rule: it names the session under the ledger root, whatever the
+// current directory holds and whether or not it can be read. A name of that shape that no session has may still be a
+// directory's (./run-copy); a note says that the record came from there.
+//
 // An argument that is neither a directory nor shaped like a run id is errBadRunID, and, when mustExist, a run id
 // naming no directory is errRunNotFound: the caller's typo, a usage error exiting 2 in every command (R25). `events
 // --verify` passes mustExist false: a run whose directory is gone while its anchor line stays is a ledger that does
 // not verify, a finding it has to reach.
 func resolveRunDir(cmd, ref string, mustExist bool, mc *machineOnce) (string, error) {
+	byID := ledger.IsRunID(ref) || runAbbrevShaped(ref)
+	if byID {
+		dir, err := resolveRunRef(cmd, ref, mustExist, mc)
+		if err != nil && runRefUsage(err) {
+			if sdir, ok := sessionRunIn(ref, mc); ok {
+				return sdir, nil
+			}
+		}
+		return dir, err
+	}
+	if sdir, ok := sessionRunIn(ref, mc); ok {
+		if note := localDirNote(ref); note != "" {
+			message(mc.stderr, "", 0, 0, fmt.Sprintf("tego %s: note: %s names the session of run %s%s", cmd, ref, filepath.Base(sdir), note), "")
+		}
+		return sdir, nil
+	}
 	dir, err := resolveRunRef(cmd, ref, mustExist, mc)
-	if err != nil && runRefUsage(err) {
-		if sdir, ok := sessionRunIn(ref, mc); ok {
-			return sdir, nil
+	if _, _, named := sessionShape(ref); !named {
+		return dir, err
+	}
+	if err == nil {
+		message(mc.stderr, "", 0, 0, fmt.Sprintf("tego %s: note: no session is named %s; this is the directory ./%s", cmd, ref, ref), "")
+		return dir, nil
+	}
+	// A file of the name is what the person means, and keeps its own refusal.
+	if _, statErr := os.Lstat(ref); errors.Is(statErr, fs.ErrNotExist) {
+		if m, loadErr := mc.load(); loadErr == nil {
+			if root, rootErr := ledgerRootOf(m); rootErr == nil {
+				err = sessionRefusal(ref, root, err)
+			}
 		}
 	}
 	return dir, err
@@ -310,6 +340,9 @@ func resolveRunRef(cmd, ref string, mustExist bool, mc *machineOnce) (string, er
 			return "", fmt.Errorf("%s: %w: the directory holds no %s", ref, errRunNotFound, recordBase(dir))
 		}
 		return dir, nil
+	}
+	if words := windowsPathWords(ref, true); words != "" {
+		return "", fmt.Errorf("%q %w or a run directory; %s", ref, errBadRunID, words)
 	}
 	return "", fmt.Errorf("%q %w or a run directory", ref, errBadRunID)
 }
@@ -393,6 +426,7 @@ func runIDUnder(ref, root string) (string, error) {
 		if s, ok := sessionRun(ref, root); ok {
 			return s, nil
 		}
+		err = sessionRefusal(ref, root, err)
 	}
 	return id, err
 }
@@ -409,9 +443,11 @@ func runIDOrAbbrev(ref, root string) (string, error) {
 }
 
 // runRefUsage reports whether err is the caller's mistake in naming a run, a usage error (R25): an argument that is
-// not a run id nor long enough to abbreviate one, one that names no run, or one that two or more runs have.
+// not a run id nor long enough to abbreviate one, one that names no run or no session, or one that two or more runs
+// have.
 func runRefUsage(err error) bool {
-	return errors.Is(err, errBadRunID) || errors.Is(err, errRunNotFound) || errors.Is(err, errAmbiguousRun)
+	return errors.Is(err, errBadRunID) || errors.Is(err, errRunNotFound) || errors.Is(err, errNoSession) ||
+		errors.Is(err, errAmbiguousRun)
 }
 
 // minRunAbbrev is the fewest characters past what the runs of one host share that abbreviate a run id, git's floor

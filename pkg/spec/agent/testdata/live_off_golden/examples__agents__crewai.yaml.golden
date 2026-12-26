@@ -1,0 +1,13 @@
+load:
+compile:
+error: $REPO/examples/agents/crewai.yaml:20:11: command "./.venv/bin/python": $REPO/examples/agents/.venv/bin/python does not exist [path-missing]
+  fix: fix the path or name the binary by basename to search PATH
+error: $REPO/examples/agents/crewai.yaml:27:7: fs.write "~/.local/share/crewai/": parent $HOME/.local does not exist (run creates only the entry itself) [path-missing]
+  fix: mkdir -p $HOME/.local/share
+error: $REPO/examples/agents/crewai.yaml:28:7: fs.write "~/.config/crewai/": parent $HOME/.config does not exist (run creates only the entry itself) [path-missing]
+  fix: mkdir -p $HOME/.config
+error: $REPO/examples/agents/crewai.yaml:31:11: exec.allow "./.venv/": $REPO/examples/agents/.venv does not exist [path-missing]
+  fix: fix the path or name the binary by basename to search PATH
+note: $REPO/examples/agents/crewai.yaml:43:9: limits.wall 30m is a hard cap on the run's whole time: it ends the run at that mark even while the agent is working or the person is typing [wall-hard-cap]
+  fix: for an interactive session set limits.stall_after (the person's typing counts as activity) and keep wall for a bound on the whole job
+error: invalid contract: $REPO/examples/agents/crewai.yaml:20:11: command "./.venv/bin/python": $REPO/examples/agents/.venv/bin/python does not exist [path-missing]

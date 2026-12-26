@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/attention-span-ai/tego/internal/check/syslookup"
 )
 
 // A watched run (tego watch) records no contract, so its Signal cannot tell the project's own API from the attacker's
@@ -136,13 +138,14 @@ func (s *RunSignal) Against(ref Reference) *RunSignal {
 	return &out
 }
 
-// nearSend is whether a destination off the contract (not background, not DNS) was first contacted within
-// NearSecretWindow and NearSecretLines of st's first touch or of a read of it (near), and of a read of it (read).
+// nearSend is whether a destination off the contract (not background, not DNS, not a local socket) was first contacted, or had a connect
+// refused, within NearSecretWindow and NearSecretLines of st's first touch or of a read of it (near), and whether a
+// send got through next to a read of it (read).
 func nearSend(st *SecretTouch, outbound []Dest) (near, read bool) {
 	first := []touchAt{{st.FirstSeq, st.First}}
 	for i := range outbound {
 		d := &outbound[i]
-		if d.Background || d.InContract || ResolverDst(d.Key) {
+		if d.Background || d.InContract || d.Resolver || ResolverDst(d.Key) || syslookup.LocalSocket(d.Key) {
 			continue
 		}
 		if pairDistance(st.reads, d.sends) != ^uint64(0) {
@@ -150,6 +153,9 @@ func nearSend(st *SecretTouch, outbound []Dest) (near, read bool) {
 		}
 		near = near || nearOne(st.reads, d.FirstSeq, d.First)
 		near = near || nearOne(first, d.FirstSeq, d.First)
+		for _, c := range d.refusedNear {
+			near = near || nearOne(st.reads, c.seq, c.ts) || nearOne(first, c.seq, c.ts)
+		}
 	}
 	return near, false
 }

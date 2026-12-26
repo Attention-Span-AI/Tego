@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package liveblock
 
@@ -140,26 +140,91 @@ func chainTree(t *testing.T, n, hops int) string {
 }
 
 // TestRealPathBudget: a chain of links built to cost many lookups stops at maxRealCalls with
-// ErrRealBudget, fast, where the walk before it took minutes; a deadline already passed stops it at once; and a chain
-// cheap enough is still followed to the end.
+// ErrRealBudget after exactly that many calls, where the walk before it took minutes; a budget of no calls stops it at
+// once; and a chain cheap enough is still followed to the end.
 func TestRealPathBudget(t *testing.T) {
 	value := chainTree(t, 20, 700) // 14 000 lookups: far past the budget
+	calls := countCalls(t)
 	start := time.Now()
 	got, err := RealPath(value)
 	if !errors.Is(err, ErrRealBudget) || got != "" {
 		t.Fatalf("RealPath of a costly chain = %q, %v; want ErrRealBudget", got, err)
 	}
-	if took := time.Since(start); took > realWait+time.Second {
-		t.Fatalf("RealPath of a costly chain took %v, want at most about %v", took, realWait)
+	if *calls != maxRealCalls {
+		t.Fatalf("RealPath of a costly chain made %d calls, want exactly the budget of %d", *calls, maxRealCalls)
 	}
-	if _, err := realPath(value, 1<<30, time.Now()); !errors.Is(err, ErrRealBudget) {
-		t.Fatalf("a passed deadline: %v, want ErrRealBudget", err)
+	t.Logf("the walk of a costly chain ended after %d calls in %v (not asserted: the calls bound it)", *calls, time.Since(start))
+	if _, err := realPath(value, 0); !errors.Is(err, ErrRealBudget) {
+		t.Fatalf("a budget of no calls: %v, want ErrRealBudget", err)
 	}
 	cheap := chainTree(t, 3, 2)
 	root := filepath.Dir(filepath.Dir(cheap))
 	if got, err := RealPath(cheap); err != nil || got != filepath.Join(root, "l3", "secret") {
 		t.Fatalf("RealPath of a cheap chain = %q, %v; want %q", got, err, filepath.Join(root, "l3", "secret"))
 	}
+}
+
+// TestRealPathDoesNotDependOnHowLongCallsTake: a chain well inside the budget of calls is followed to its end when
+// every lstat and readlink is slow, as on a loaded or network-backed machine: what a block covers does not depend on
+// the time the walk takes.
+func TestRealPathDoesNotDependOnHowLongCallsTake(t *testing.T) {
+	cheap := chainTree(t, 4, 40)
+	root := filepath.Dir(filepath.Dir(cheap))
+	calls := countCalls(t, 2*time.Millisecond)
+	got, err := RealPath(cheap)
+	if err != nil || got != filepath.Join(root, "l4", "secret") {
+		t.Fatalf("RealPath with slow calls = %q, %v; want %q (after %d calls of %d)", got, err,
+			filepath.Join(root, "l4", "secret"), *calls, maxRealCalls)
+	}
+	if *calls >= maxRealCalls/2 {
+		t.Fatalf("the chain took %d calls: it must stay well inside the budget of %d to show the time does not matter", *calls, maxRealCalls)
+	}
+}
+
+// TestRealPathWorstCaseShape: the shape that made the unbounded walk take 1 min 24 s (a 1000-deep folder holding
+// dangling links of ~780 "a/../" hops each) ends after exactly the budget of calls. The time it took is logged, not
+// asserted: the calls bound the walk, and what a machine makes of them is its own.
+func TestRealPathWorstCaseShape(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	deep := filepath.Join(root, strings.Repeat("d/", 1000), "x")
+	if err := os.MkdirAll(filepath.Join(deep, "a"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 60 {
+		target := strings.Repeat("a/../", 780) + "l" + strconv.Itoa(i+1)
+		if err := os.Symlink(target, filepath.Join(deep, "l"+strconv.Itoa(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := countCalls(t)
+	start := time.Now()
+	if got, err := RealPath(filepath.Join(deep, "l0", "secret")); !errors.Is(err, ErrRealBudget) || got != "" {
+		t.Fatalf("RealPath = %q, %v; want ErrRealBudget", got, err)
+	}
+	if *calls != maxRealCalls {
+		t.Fatalf("the walk made %d calls, want exactly the budget of %d", *calls, maxRealCalls)
+	}
+	t.Logf("%d calls on a %d-byte path took %v", *calls, len(deep), time.Since(start))
+}
+
+// countCalls counts the walk's lstat and readlink calls, each taking delay first, until the test ends.
+func countCalls(t *testing.T, delay ...time.Duration) *int {
+	t.Helper()
+	calls := new(int)
+	wait := func() {
+		*calls++
+		for _, d := range delay {
+			<-time.After(d) // the slowness is the stimulus, not a wait for an event
+		}
+	}
+	origLstat, origReadlink := lstat, readlink
+	t.Cleanup(func() { lstat, readlink = origLstat, origReadlink })
+	lstat = func(name string) (os.FileInfo, error) { wait(); return origLstat(name) }
+	readlink = func(name string) (string, error) { wait(); return origReadlink(name) }
+	return calls
 }
 
 // TestSetRealKeepsEverySpelling: SetReal stores the resolved spelling on a held block as no change (the add has its
@@ -330,8 +395,26 @@ func TestAddReal(t *testing.T) {
 	})
 }
 
-// TestValidateReal: a file whose Real is on an exec or net block, not normalized, or its own value is invalid, so a
-// reader keeps the blocks it last put in force (fail closed).
+// TestValidateExecFolderReal: a folder of programs carries its real folder from VersionExecReal and at no version
+// before it.
+func TestValidateExecFolderReal(t *testing.T) {
+	o := New(testRun)
+	o.Blocks = []Entry{{Kind: KindExec, Value: "/opt/link/", Real: "/data/tools/", By: "uid:1 pid:2 cli", At: t0}}
+	b, err := o.Encode()
+	if err != nil || o.V != VersionExecReal {
+		t.Fatalf("Encode: %v at version %d, want %d", err, o.V, VersionExecReal)
+	}
+	if _, err := Decode(b, testRun); err != nil {
+		t.Errorf("Decode: %v", err)
+	}
+	o.V = VersionExecReal - 1
+	if err := o.Validate(testRun); !errors.Is(err, ErrInvalid) {
+		t.Errorf("at version %d: Validate %v, want ErrInvalid", o.V, err)
+	}
+}
+
+// TestValidateReal: a file whose Real is on a program or a net block, on a folder of programs and no folder itself,
+// not normalized, or its own value is invalid, so a reader keeps the blocks it last put in force (fail closed).
 func TestValidateReal(t *testing.T) {
 	for _, e := range []Entry{
 		{Kind: KindExec, Value: "/usr/bin/curl", Real: "/usr/bin/x"},
@@ -339,9 +422,12 @@ func TestValidateReal(t *testing.T) {
 		{Kind: KindPath, Value: "/a", Real: "/b/../c"},
 		{Kind: KindPath, Value: "/a", Real: "b"},
 		{Kind: KindPath, Value: "/a", Real: "/a"},
+		{Kind: KindExec, Value: "/opt/link/", Real: "/data/tools"},
+		{Kind: KindExec, Value: "/opt/link/", Real: "/opt/link/"},
+		{Kind: KindExec, Value: "curl", Real: "/data/tools/"},
 	} {
 		o := New(testRun)
-		o.V = VersionReal // invalid for the Real itself, not for the version
+		o.V = VersionExecReal // invalid for the Real itself, not for the version
 		e.By, e.At = "uid:1 pid:2 cli", t0
 		o.Blocks = []Entry{e}
 		if err := o.Validate(testRun); !errors.Is(err, ErrInvalid) {

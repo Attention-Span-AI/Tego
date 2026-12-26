@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -11,6 +11,8 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -41,8 +43,18 @@ type relayShim struct {
 	out    io.Writer
 	stderr io.Writer
 	env    func(string) string
-	// start registers its waiting child before releasing it to exec cmd.
-	start func(*proc.Cmd, func(mcprelay.Frame) error) (int, error)
+	// start registers its waiting child before releasing it to exec the pinned program with cmd's arguments and env
+	// (mcprelay.EncodeEnv's form).
+	start func(cmd *proc.Cmd, env []byte, prog mcprelay.Program, register func(mcprelay.Frame) error) (int, error)
+	// serverEnv is the environment the service sent in its ok to the hello: the run's start environment, the only one
+	// the server gets.
+	serverEnv []byte
+	// serverDir is the folder the service sent in the same ok: the run's start folder, which compile read the
+	// command's relative words from, and where the server starts whatever folder the client ran the shim in.
+	serverDir string
+	// program is the file the service sent in the same ok: the one the launcher pinned when the run started, which the
+	// stage runs whatever the command's first word or the start PATH leads to now.
+	program mcprelay.Program
 }
 
 // shimEnvRefused are variables the shim refuses to run under: a library preloaded into the shim could forward
@@ -67,7 +79,10 @@ func (s *relayShim) run(ctx context.Context) int {
 		return code
 	}
 	defer srv.closeChannels()
-	fwd := &shimForward{shim: s, link: link, srv: srv, done: make(chan int, 3), closed: make(chan struct{})}
+	if code := s.confirmStart(link, srv); code != identity.ExitOK {
+		return code
+	}
+	fwd := &shimForward{shim: s, link: link, srv: srv, ended: make(chan struct{}), done: make(chan int, 1)}
 	go fwd.clientLines()
 	go fwd.serverLines()
 	go fwd.serviceFrames()
@@ -134,6 +149,25 @@ func (l *relayLink) admit(frame mcprelay.Frame) error {
 	return nil
 }
 
+// started tells the service the stage's exec happened and waits for its answer. The service says ok only when the
+// run's exec decision saw that exec start the declared program; refusal is its no, which ends the server before a
+// line passes, and err a relay that went away.
+func (l *relayLink) started(pid int) (refusal string, err error) {
+	if err := l.out.Write(mcprelay.Frame{Started: pid}); err != nil {
+		return "", err
+	}
+	ans, err := l.answer()
+	switch {
+	case err != nil:
+		return "", err
+	case ans.OK:
+		return "", nil
+	case ans.Error != "":
+		return ans.Error, nil
+	}
+	return "", errors.New("the relay did not confirm the server's start")
+}
+
 // dial connects to the run's relay service, whose loopback address the run put in the environment. A nil link is
 // the exit code to return.
 func (s *relayShim) dial(ctx context.Context) (*relayLink, int) {
@@ -168,13 +202,24 @@ func (s *relayShim) hello(l *relayLink) int {
 	case !ans.OK:
 		fmt.Fprintf(s.stderr, "tego mcp relay: the relay refused server %s: %s\n", s.server, ans.Error)
 		return identity.ExitFinding
+	case len(ans.Env) == 0:
+		fmt.Fprintf(s.stderr, "tego mcp relay: the relay sent no environment for server %s\n", s.server)
+		return identity.ExitError
+	case !filepath.IsAbs(ans.Dir):
+		fmt.Fprintf(s.stderr, "tego mcp relay: the relay sent no start folder for server %s\n", s.server)
+		return identity.ExitError
+	case ans.Program == nil || !filepath.IsAbs(ans.Program.Path) || ans.Program.Name == "":
+		fmt.Fprintf(s.stderr, "tego mcp relay: the relay sent no program for server %s\n", s.server)
+		return identity.ExitError
 	}
+	s.serverEnv, s.serverDir, s.program = ans.Env, ans.Dir, *ans.Program
 	return identity.ExitOK
 }
 
 // shimServer is the declared server's process and the shim's ends of its two stdio channels.
 type shimServer struct {
 	cmd        *proc.Cmd
+	pid        int
 	toServer   *os.File
 	fromServer *os.File
 	exited     chan struct{} // closed once the server has been reaped
@@ -185,10 +230,14 @@ func (v *shimServer) closeChannels() {
 	_ = v.toServer.Close()
 }
 
-// startServer starts the declared server through the service's admission and tells the service its pid. A nil server
-// is the exit code to return.
+// startServer starts the declared server through the service's admission. A nil server is the exit code to return.
 func (s *relayShim) startServer(l *relayLink) (*shimServer, int) {
-	cmd := proc.Command(s.argv[0], s.argv[1:]...)
+	// No PATH search here: the shim's PATH and folder are the agent's to set, and the start PATH's folders may be ones
+	// the run writes. The program is the file pinned when the run started, and the relay names its argv[0]: the declared
+	// word, or the path it was found at for a bare one, which the server could look up on PATH again.
+	cmd := proc.Command(s.program.Path, s.argv[1:]...)
+	cmd.Args[0] = s.program.Name
+	cmd.Dir = s.serverDir
 	toServer, serverIn, err := serverChannel()
 	if err != nil {
 		fmt.Fprintf(s.stderr, "tego mcp relay: %v\n", err)
@@ -202,41 +251,47 @@ func (s *relayShim) startServer(l *relayLink) (*shimServer, int) {
 		return nil, identity.ExitError
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = serverIn, serverOut, os.Stderr
-	pid, err := s.start(cmd, l.admit)
+	pid, err := s.start(cmd, s.serverEnv, s.program, l.admit)
 	// The server's ends are the server's now: a copy kept here would keep its input and output from ever ending.
 	_, _ = serverIn.Close(), serverOut.Close()
-	srv := &shimServer{cmd: cmd, toServer: toServer, fromServer: fromServer, exited: make(chan struct{})}
+	srv := &shimServer{cmd: cmd, pid: pid, toServer: toServer, fromServer: fromServer, exited: make(chan struct{})}
 	if err != nil {
 		srv.closeChannels()
 		fmt.Fprintf(s.stderr, "tego mcp relay: start server %s: %v\n", s.server, err)
 		return nil, identity.ExitError
 	}
-	if err := l.out.Write(mcprelay.Frame{Started: pid}); err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		srv.closeChannels()
-		fmt.Fprintf(s.stderr, "tego mcp relay: the relay went away: %v\n", err)
-		return nil, identity.ExitError
-	}
 	return srv, identity.ExitOK
+}
+
+// confirmStart tells the service the server started and returns ExitOK when the service takes it. Any other answer
+// ends the server before a line passes: the program that ran is not the one the contract declares, or the relay is
+// gone.
+func (s *relayShim) confirmStart(l *relayLink, srv *shimServer) int {
+	refusal, err := l.started(srv.pid)
+	if refusal == "" && err == nil {
+		return identity.ExitOK
+	}
+	_ = srv.cmd.Process.Kill()
+	_ = srv.cmd.Wait()
+	if refusal != "" {
+		fmt.Fprintf(s.stderr, "tego mcp relay: the relay ended server %s: %s\n", s.server, refusal)
+		return identity.ExitFinding
+	}
+	fmt.Fprintf(s.stderr, "tego mcp relay: the relay went away: %v\n", err)
+	return identity.ExitError
 }
 
 // shimForward carries lines between the client, the server and the service. The service decides every line: client
 // and server lines go to the service only, and its frames are the only thing written to either side.
 type shimForward struct {
-	shim   *relayShim
-	link   *relayLink
-	srv    *shimServer
-	outMu  sync.Mutex // the client's output
-	srvMu  sync.Mutex // the server's input
-	done   chan int   // the exit code, once any side ends
-	closed chan struct{}
-	once   sync.Once
-}
-
-func (f *shimForward) finish(code int) {
-	f.once.Do(func() { close(f.closed) })
-	f.done <- code
+	shim  *relayShim
+	link  *relayLink
+	srv   *shimServer
+	outMu sync.Mutex    // the client's output
+	srvMu sync.Mutex    // the server's input
+	code  int           // the server's exit code, once ended is closed
+	ended chan struct{} // closed when the server has ended, before the service hears it
+	done  chan int      // the shim's exit code, once the service hung up
 }
 
 // clientLines sends each line the client writes to the service. The client closing its end closes the server's input.
@@ -264,47 +319,47 @@ func (f *shimForward) clientLines() {
 func (f *shimForward) serverLines() {
 	br := bufio.NewReaderSize(f.srv.fromServer, 64<<10)
 	for {
-		line, size, err := mcprelay.ReadLineSize(br, mcprelay.MaxLine)
+		line, size, ends, err := mcprelay.ReadLineEnds(br, mcprelay.MaxLine)
 		if err != nil {
 			break
 		}
 		frame := mcprelay.Frame{S: line}
 		if size > 0 {
-			frame = mcprelay.Frame{Oversize: "s", Size: size}
+			frame = mcprelay.Frame{Oversize: "s", Size: size, Head: ends.Head, Tail: ends.Tail}
 		}
 		if err := f.link.out.Write(frame); err != nil {
 			break
 		}
 	}
-	code := 0
 	err := f.srv.cmd.Wait()
 	close(f.srv.exited)
 	if err != nil {
 		var ee interface{ ExitCode() int }
 		if errors.As(err, &ee) {
-			code = ee.ExitCode()
+			f.code = ee.ExitCode()
 		} else {
-			code = identity.ExitError
+			f.code = identity.ExitError
 		}
 	}
-	_ = f.link.out.Write(mcprelay.Frame{Exit: &code})
-	f.finish(code)
+	close(f.ended)
+	_ = f.link.out.Write(mcprelay.Frame{Exit: &f.code}) // serviceFrames sees a loss
 }
 
-// serviceFrames writes what the service decided to the server or the client. When the service goes away it stops the
-// server and ends the shim.
+// serviceFrames writes what the service decided to the server or the client, until the service hangs up, and ends the
+// shim. The service hangs up once it has read that the server ended, so the server's last lines are through by then.
+// When it goes away before that, the shim stops the server.
 func (f *shimForward) serviceFrames() {
 	for {
 		frame, err := f.link.in.Read()
 		if err != nil {
 			select {
-			case <-f.closed:
-				return
+			case <-f.ended:
+				f.done <- f.code
 			default:
+				fmt.Fprintf(f.shim.stderr, "tego mcp relay: the run's MCP relay went away (%v); stopping server %s\n", err, f.shim.server)
+				killServer(f.srv.cmd, f.srv.exited)
+				f.done <- identity.ExitError
 			}
-			fmt.Fprintf(f.shim.stderr, "tego mcp relay: the run's MCP relay went away (%v); stopping server %s\n", err, f.shim.server)
-			killServer(f.srv.cmd, f.srv.exited)
-			f.finish(identity.ExitError)
 			return
 		}
 		switch {
@@ -323,9 +378,10 @@ func (f *shimForward) serviceFrames() {
 // serverChannel is one of the server's two stdio channels: an AF_UNIX socket pair, mine the shim's end and theirs the
 // server's. Not a pipe, because a pipe can be opened again through /proc/<pid>/fd/N by anything allowed to read that
 // link, which needs no ptrace attach and no rule of the run's refuses, and a run's write there is a line the relay never
-// decided. A socket cannot be: sock_no_open answers ENXIO, so only pidfd_getfd or ptrace reach it, and both need ATTACH
-// (ADR 0126's stated residual). Only mine is non-blocking, for the runtime's poller; the flag is per end, and the server
-// gets the blocking descriptor a program expects. A server that opens /dev/stdin by name fails with the same ENXIO.
+// decided. A socket cannot be: sock_no_open answers ENXIO, so only pidfd_getfd or ptrace reach it, and the run's filter
+// refuses both to every process of a run that relays a stdio server (ADR 0126, amendment 2026-12-21). Only mine is
+// non-blocking, for the runtime's poller; the flag is per end, and the server gets the blocking descriptor a program
+// expects. A server that opens /dev/stdin by name fails with the same ENXIO.
 func serverChannel() (mine, theirs *os.File, err error) {
 	a, b, err := sys.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
@@ -364,10 +420,11 @@ func killServer(cmd *proc.Cmd, exited <-chan struct{}) {
 	}
 }
 
-// startRelayedServer starts a waiting copy of tego, registers that exact child, then releases it to exec the server
-// in place. The close-on-exec control socket keeps Started after the exec gate, and reports exec failures. Failure
-// to register, release or exec kills and reaps the stage, so an uncertain child never reaches the server.
-func startRelayedServer(cmd *proc.Cmd, register func(mcprelay.Frame) error) (int, error) {
+// startRelayedServer starts a waiting copy of tego, registers that exact child, then releases it to exec prog in place
+// with cmd's arguments and env as its whole environment (mcprelay.Release). The close-on-exec control socket keeps
+// Started after the exec gate, and reports exec failures. Failure to register, release or exec kills and reaps the
+// stage, so an uncertain child never reaches the server.
+func startRelayedServer(cmd *proc.Cmd, env []byte, prog mcprelay.Program, register func(mcprelay.Frame) error) (int, error) {
 	control, childControl, err := serverChannel()
 	if err != nil {
 		return 0, err
@@ -380,7 +437,7 @@ func startRelayedServer(cmd *proc.Cmd, register func(mcprelay.Frame) error) (int
 	if cmd.Err != nil {
 		return 0, cmd.Err
 	}
-	cmd.Args = append([]string{exe, mcprelay.ServerCommand, cmd.Path}, cmd.Args...)
+	cmd.Args = append([]string{exe, mcprelay.ServerCommand, prog.Path}, cmd.Args...)
 	cmd.Path = exe
 	cmd.ExtraFiles = []*os.File{childControl}
 	var st unix.Stat_t
@@ -410,7 +467,7 @@ func startRelayedServer(cmd *proc.Cmd, register func(mcprelay.Frame) error) (int
 	if err := control.SetDeadline(time.Now().Add(shimHelloWait)); err != nil {
 		return 0, err
 	}
-	if _, err := control.Write([]byte{1}); err != nil {
+	if err := mcprelay.Release(control, env, prog); err != nil {
 		return 0, err
 	}
 	msg, err := io.ReadAll(io.LimitReader(control, 4096))
@@ -422,4 +479,27 @@ func startRelayedServer(cmd *proc.Cmd, register func(mcprelay.Frame) error) (int
 	}
 	started = true
 	return id.PID, nil
+}
+
+// startOwnServer is startRelayedServer in the shim's own process, which it makes the subreaper of what the server
+// starts: a server's process whose parent ended comes to the shim, not to the run's launcher, so the relay still knows
+// it for the server's (mcprelay.Owns). The shim waits for those as they end, for as long as it lives; the server itself
+// is waited for where its output ends (shimForward.serverLines).
+func startOwnServer(cmd *proc.Cmd, env []byte, prog mcprelay.Program, register func(mcprelay.Frame) error) (int, error) {
+	if err := sys.SetChildSubreaper(true); err != nil {
+		return 0, err
+	}
+	pid, err := startRelayedServer(cmd, env, prog, register)
+	if err != nil {
+		return pid, err
+	}
+	go func() {
+		ended := make(chan os.Signal, 1)
+		signal.Notify(ended, unix.SIGCHLD)
+		for {
+			mcprelay.ReapAdopted(pid)
+			<-ended
+		}
+	}()
+	return pid, nil
 }

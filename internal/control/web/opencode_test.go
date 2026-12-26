@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -62,6 +62,7 @@ func TestOpenCodeSignsInOnce(t *testing.T) {
 // TestOpenCodeExpires: a code unused for openCodeTTL is refused, a wrong or short code is refused, and a HEAD does
 // not use a code up.
 func TestOpenCodeExpires(t *testing.T) {
+	t.Parallel()
 	s := newServer(t, fixture(t))
 	now := time.Date(2026, 10, 27, 9, 0, 0, 0, time.UTC)
 	s.cfg.Now = func() time.Time { return now }

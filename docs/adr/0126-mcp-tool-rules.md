@@ -221,7 +221,7 @@ Locked run while it ran (docs/GAPS.md C39). Built:
   is not written yet (no events file, an empty one, or a first line still being written) is refused too, as still
   starting (`liveblock.ErrStarting`, `[starting]`: "try again in a few seconds"), never as Locked: a launcher holds
   its run a few seconds before it writes run_start, and an Adjustable run was refused as Locked in that window
-  (*amended 2026-11-11*, acceptance 2B). A complete first line that does not decode, or is not run_start, is refused
+  (*amended 2026-11-11*). A complete first line that does not decode, or is not run_start, is refused
   as not readable (`liveblock.ErrStartUnreadable`, `[start-unreadable]`), with no "try again", since waiting does
   not change it (*amended 2026-11-11*, second review). A run no launcher holds gets the writers' not-running refusal first,
   as `liveblock.CheckFence` orders it: `liveblock.CheckLoosening` refuses it `ErrNotRunning` itself, so a free lock is
@@ -559,7 +559,7 @@ remote server whose direct endpoint the network policy refuses. The README and U
 **Recommendation: (b)** for this release. SEC06 removes the demonstrated no-attach start theft without changing
 process authority. Option (a) changes debugging and descriptor access across every tier and needs lifecycle and
 kernel-matrix proof before a boundary claim is credible. Choosing (b) accepts the remaining C50 risk explicitly;
-it neither closes C50 nor authorizes removing the preview label. No owner decision is recorded here.
+it neither closes C50 nor authorizes removing the preview label.
 
 ## Amendment 2026-11-26: the client file at a root tier (public issue 98)
 

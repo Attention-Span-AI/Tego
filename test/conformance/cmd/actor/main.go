@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command actor is the conformance suite's agent (ADR 0017): a small static program that performs the syscalls
 // a cell names, one after another, and prints each one's own result as a JSON line. The kernel's answer is the
@@ -40,6 +40,9 @@ type Action struct {
 	// Argv is an exec's whole vector, argv[0] included (an exec cell of a command rule, ADR 0048); empty for
 	// [path, "noop"].
 	Argv []string `json:"argv,omitempty"`
+	// OwnFilter: the exec is made under a seccomp filter of the actor's own that answers readlink with ENOENT
+	// (ownFilterExec).
+	OwnFilter bool `json:"own_filter,omitempty"`
 }
 
 // noopEnv marks a child the actor started with an argv of the cell's own: the child (a copy of the actor under a
@@ -69,6 +72,9 @@ func main() {
 	}
 	if len(os.Args) == 4 && os.Args[1] == spellStage {
 		stageMain(os.Args[2], os.Args[3])
+	}
+	if len(os.Args) >= 4 && os.Args[1] == ownFilterStage {
+		ownFilterExec(os.Args[2], os.Args[3:])
 	}
 	if len(os.Args) == 4 && os.Args[1] == controlStage {
 		controlStageMain(os.Args[2], os.Args[3])
@@ -209,6 +215,9 @@ func perform(a Action) error {
 	case "chmod":
 		return syscall.Chmod(a.Path, 0o600)
 	case "exec":
+		if a.OwnFilter {
+			return runStage(exec.Command("/proc/self/exe", append([]string{ownFilterStage, a.Path}, a.Argv...)...))
+		}
 		// The child inherits the actor's descriptors: os/exec would otherwise open /dev/null for a nil stream,
 		// a write the contract may refuse, and the cell would be about that open, not the exec.
 		cmd := exec.Command(a.Path, "noop")
@@ -256,6 +265,8 @@ func perform(a Action) error {
 		return c.Close()
 	case "send-udp":
 		return sendUDP(a.Addr)
+	case "probe-udp":
+		return performProbe(a)
 	case "connect-unix": // a pathname, or @name for an abstract name (Go's net spells it so)
 		c, err := net.DialTimeout("unix", a.Addr, 3*time.Second)
 		if err != nil {
@@ -279,17 +290,27 @@ func envAddr(name string) (string, error) {
 	return u.Host, nil
 }
 
+// sockaddrOf is a host:port as a socket address.
+func sockaddrOf(addr string) (unix.Sockaddr, error) {
+	ua, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		return nil, err
+	}
+	if ip4 := ua.IP.To4(); ip4 != nil {
+		return &unix.SockaddrInet4{Port: ua.Port, Addr: [4]byte(ip4)}, nil
+	}
+	return &unix.SockaddrInet6{Port: ua.Port, Addr: [16]byte(ua.IP.To16())}, nil
+}
+
 // sendUDP sends one byte to addr from an unconnected UDP socket with sendto(2), so the errno is the send path's own.
 func sendUDP(addr string) error {
-	ua, err := net.ResolveUDPAddr("udp", addr)
+	sa, err := sockaddrOf(addr)
 	if err != nil {
 		return err
 	}
-	family, sa := unix.AF_INET, unix.Sockaddr(nil)
-	if ip4 := ua.IP.To4(); ip4 != nil {
-		sa = &unix.SockaddrInet4{Port: ua.Port, Addr: [4]byte(ip4)}
-	} else {
-		family, sa = unix.AF_INET6, &unix.SockaddrInet6{Port: ua.Port, Addr: [16]byte(ua.IP.To16())}
+	family := unix.AF_INET
+	if _, six := sa.(*unix.SockaddrInet6); six {
+		family = unix.AF_INET6
 	}
 	fd, err := unix.Socket(family, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {

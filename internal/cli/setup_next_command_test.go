@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -25,7 +25,7 @@ func TestStartNextCommandQuotesProject(t *testing.T) {
 	if err := os.Mkdir(app, 0700); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errs := runGuide(t, "4\npython3\n2\n"+app+"\n1\n")
+	code, out, errs := runGuide(t, "5\npython3\n2\n"+app+"\n\n")
 	if code != identity.ExitOK {
 		t.Fatalf("%d %s %s", code, out, errs)
 	}
@@ -57,7 +57,7 @@ func TestGuideNextStepsRepairThisShell(t *testing.T) {
 		t.Run(fmt.Sprintf("installed-on-path-%t", onPath), func(t *testing.T) {
 			f := onFixture(t, "fresh")
 			noLogins(t)
-			t.Setenv("CODEX_API_KEY", "shell-token")
+			t.Setenv("ANTHROPIC_API_KEY", "shell-token")
 			t.Chdir(f.Home)
 			bin := filepath.Join(f.Home, ".local", "bin")
 			if err := os.MkdirAll(bin, 0700); err != nil {
@@ -67,7 +67,7 @@ func TestGuideNextStepsRepairThisShell(t *testing.T) {
 			t.Cleanup(func() { guideLookPath, guideInstall, learnEUID = oldLook, oldInstall, oldUID })
 			learnEUID = func() int { return 1000 }
 			guideLookPath = func(program string) (string, error) {
-				if program == "codex" {
+				if program == "claude" {
 					path := filepath.Join(bin, program)
 					_, err := os.Stat(path)
 					return path, err
@@ -75,14 +75,14 @@ func TestGuideNextStepsRepairThisShell(t *testing.T) {
 				return oldLook(program)
 			}
 			guideInstall = func(context.Context, string, io.Writer) error {
-				return os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\nexit 0\n"), 0700)
+				return os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexit 0\n"), 0700)
 			}
 			path := os.Getenv("PATH")
 			if onPath {
 				path = bin + ":" + path
 			}
 			t.Setenv("PATH", path)
-			code, out, errs := runGuide(t, "3\n1\n1\n1\n")
+			code, out, errs := runGuide(t, "2\n1\n1\n\n")
 			if code != identity.ExitOK {
 				t.Fatalf("%d %s %s", code, out, errs)
 			}
@@ -91,7 +91,7 @@ func TestGuideNextStepsRepairThisShell(t *testing.T) {
 			if strings.Contains(next, export) == onPath {
 				t.Fatalf("PATH guidance: %s", next)
 			}
-			if !onPath && strings.Index(next, export) > strings.Index(next, "tego run") {
+			if !onPath && strings.Index(next, export) > strings.Index(next, "tego claude") {
 				t.Fatalf("PATH export follows first run: %s", next)
 			}
 		})
@@ -103,21 +103,21 @@ func TestGuideNextStepsRepairThisShell(t *testing.T) {
 			guideShell = func() string { return "bash" }
 			f := onFixture(t, "fresh")
 			noLogins(t)
-			fakeProgram(t, "codex")
+			fakeProgram(t, "claude")
 			t.Chdir(f.Home)
-			if err := saveLogin(f.Home, "CODEX_API_KEY", "saved-token"); err != nil {
+			if err := saveLogin(f.Home, "ANTHROPIC_API_KEY", "saved-token"); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("CODEX_API_KEY", old)
-			code, out, errs := runGuide(t, "1\n2\n1\nnew-token\n1\n1\n1\n")
+			t.Setenv("ANTHROPIC_API_KEY", old)
+			code, out, errs := runGuide(t, "1\nc\n3\n2\n2\nnew-token\n\n")
 			if code != identity.ExitOK {
 				t.Fatalf("%d %s %s", code, out, errs)
 			}
 			_, next, _ := strings.Cut(out, "Next steps")
-			if strings.Contains(next, "unset CODEX_API_KEY") != (old != "new-token") {
+			if strings.Contains(next, "unset ANTHROPIC_API_KEY") != (old != "new-token") {
 				t.Fatalf("replacement guidance: %s", next)
 			}
-			if old != "new-token" && strings.Index(next, "unset CODEX_API_KEY") > strings.Index(next, "tego run") {
+			if old != "new-token" && strings.Index(next, "unset ANTHROPIC_API_KEY") > strings.Index(next, "tego claude") {
 				t.Fatalf("unset follows first run: %s", next)
 			}
 		})
@@ -129,21 +129,21 @@ func TestGuideNextStepsRepairThisShell(t *testing.T) {
 		guideShell = func() string { return "fish" }
 		f := onFixture(t, "fresh")
 		noLogins(t)
-		fakeProgram(t, "codex")
+		fakeProgram(t, "claude")
 		t.Chdir(f.Home)
-		if err := saveLogin(f.Home, "CODEX_API_KEY", "saved-token"); err != nil {
+		if err := saveLogin(f.Home, "ANTHROPIC_API_KEY", "saved-token"); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("CODEX_API_KEY", "old-token")
-		code, out, errs := runGuide(t, "1\n2\n1\nnew-token\n1\n1\n1\n")
+		t.Setenv("ANTHROPIC_API_KEY", "old-token")
+		code, out, errs := runGuide(t, "1\nc\n3\n2\n2\nnew-token\n\n")
 		if code != identity.ExitOK {
 			t.Fatalf("%d %s %s", code, out, errs)
 		}
 		_, next, _ := strings.Cut(out, "Next steps")
-		if !strings.Contains(next, "set -e CODEX_API_KEY") || strings.Contains(next, "unset") {
+		if !strings.Contains(next, "set -e ANTHROPIC_API_KEY") || strings.Contains(next, "unset") {
 			t.Fatalf("fish guidance: %s", next)
 		}
-		if strings.Index(next, "set -e CODEX_API_KEY") > strings.Index(next, "tego run") {
+		if strings.Index(next, "set -e ANTHROPIC_API_KEY") > strings.Index(next, "tego claude") {
 			t.Fatalf("erase follows first run: %s", next)
 		}
 	})

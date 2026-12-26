@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# A CrewAI agent in a Python virtual environment. The agent may change ./out/ and the two folders CrewAI keeps in your
+# home folder, start programs of the environment and python3, and reach the model through Tego's forwarder. Every other
+# write, program and connection is refused and recorded.
+#
+# Before the first run, in the project folder (CrewAI stops if its temporary folder is not there):
+#   python3 -m venv .venv && .venv/bin/pip install crewai
+#   mkdir -p out/tmp ~/.local/share/crewai ~/.config/crewai
+# and change /path/to/project below to that folder.
+#
+# A .env file in the project stops CrewAI as it is imported: CrewAI loads it, Tego refuses .env files, and Python ends
+# with PermissionError. Move the file out of the project and name its variables under env.pass, or name the file under
+# fs.write, which lets the agent read and change it (docs/user/environment.md, "An application with its own settings
+# file").
+#
+# Run it:  tego run crewai.yaml
+version: 0
+name: crewai
+command: ["./.venv/bin/python", "agent.py"]
+models:
+  - { provider: openai, host: api.openai.com, port: 443 }
+capture: forwarder
+fs:
+  write:
+    - "./out/"                    # the agent's work, and its temporary folder (TMPDIR below)
+    - "~/.local/share/crewai/"    # CrewAI keeps a small database here
+    - "~/.config/crewai/"         # and writes its settings here
+    - "/dev/null"                 # a write here stores nothing
+exec:
+  allow: ["./.venv/", "python3"]  # add the programs your tools start
+net:
+  allow: []                       # the model goes through the forwarder; add the hosts your tools call
+env:
+  pass: ["PATH", "HOME", "LANG", "OPENAI_API_KEY"]
+  set:
+    TMPDIR: "/path/to/project/out/tmp"   # CrewAI needs a temporary folder it can write to
+    CREWAI_DISABLE_TELEMETRY: "true"     # CrewAI sends usage data to its makers unless this is set
+    PYTHONDONTWRITEBYTECODE: "1"         # no .pyc files beside the sources, which the agent may not change
+limits:
+  pids: 256
+  memory: 4GiB
+  wall: 30m
+record: summary
+tier: auto

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -80,14 +80,44 @@ func (s *Service) remote() bool {
 	return !pathcheck.InHelper() && s.Compile == nil && s.Check == nil && s.Writer == nil && s.live == nil && s.readsHeld == nil && s.block == nil && s.facts == nil && s.unblock == nil && s.overlay == nil && s.Resolver == nil && s.clock == nil
 }
 
+// remoteService asks the bounded helper for a method that writes nothing: its error is the exchange's, or the service's.
 func remoteService[T any](s *Service, ctx context.Context, method string, args any) (T, error) {
+	v, _, err := askHelper[T](s, ctx, method, args)
+	return v, err
+}
+
+// remoteWrite is remoteService for a method that writes. An answer that did not come is a *LostAnswer carrying w, what
+// Became looks for: the write may have been made. It is never asked again here.
+func remoteWrite[T any](s *Service, ctx context.Context, method string, args any, w LostWrite) (T, error) {
+	w.Method, w.At, w.Date = method, s.draftTime(), s.date()
+	v, x, err := askHelper[T](s, ctx, method, args)
+	if !x.unanswered {
+		return v, err
+	}
+	err = pathcheck.NoAnswer(err)
+	if !errors.Is(err, ErrNoAnswer) {
+		return v, err // no helper started, so nothing was asked and nothing is changed
+	}
+	lost := &LostAnswer{Write: w, err: err}
+	lost.review(x.drafts)
+	return v, lost
+}
+
+// exchanged is what an exchange leaves besides its answer: whether its error is the exchange's own, so that no answer
+// was read, and the reviews that went to the helper with it.
+type exchanged struct {
+	unanswered bool
+	drafts     *draftTransfer
+}
+
+func askHelper[T any](s *Service, ctx context.Context, method string, args any) (value T, x exchanged, err error) {
 	ctx, cancel := pathcheck.Bound(ctx)
 	defer cancel()
 	ctx = contracts.WithCallerContext(ctx)
 	var zero T
 	encoded, err := pathcheck.Encode(args)
 	if err != nil {
-		return zero, err
+		return zero, x, err
 	}
 	caller := contracts.CallerContext(ctx)
 	var draftNow *time.Time
@@ -109,16 +139,17 @@ func remoteService[T any](s *Service, ctx context.Context, method string, args a
 	if s.Machine != nil {
 		state.Machine, err = json.Marshal(s.Machine.Snapshot())
 		if err != nil {
-			return zero, err
+			return zero, x, err
 		}
 	}
 	if retainedDraftOperation(method, args) {
 		var release func()
 		state.Drafts, release, err = s.leaseDrafts(ctx)
 		if err != nil {
-			return zero, err
+			return zero, x, err
 		}
 		defer release()
+		x.drafts = state.Drafts
 	}
 	s.mu.Lock()
 	for _, st := range s.cache {
@@ -133,12 +164,18 @@ func remoteService[T any](s *Service, ctx context.Context, method string, args a
 	}
 	ctx = pathcheck.WithLocations(ctx, locations...)
 	var reply serviceReply
-	if err = pathcheck.Call(ctx, "control.rules", serviceRequest{State: state, Method: method, Args: encoded}, &reply); err != nil {
-		return zero, err
+	request := serviceRequest{State: state, Method: method, Args: encoded}
+	call := pathcheck.Call
+	if s.Exchange != nil {
+		call = s.Exchange
+	}
+	x.unanswered = true // until the reply is read whole
+	if err = call(ctx, "control.rules", request, &reply); err != nil {
+		return zero, x, err
 	}
 	if state.Drafts != nil {
 		if err := s.importDrafts(reply.Drafts); err != nil {
-			return zero, err
+			return zero, x, err
 		}
 	}
 	s.mu.Lock()
@@ -150,10 +187,13 @@ func remoteService[T any](s *Service, ctx context.Context, method string, args a
 	}
 	s.mu.Unlock()
 	if len(reply.Value) > 0 {
-		if err = json.Unmarshal(reply.Value, &zero); err != nil {
-			return zero, err
+		var v T
+		if err = json.Unmarshal(reply.Value, &v); err != nil {
+			return zero, x, err
 		}
+		value = v
 	}
+	x.unanswered = false
 	if reply.Error != "" {
 		var causes []error
 		for _, kind := range reply.Kinds {
@@ -161,9 +201,9 @@ func remoteService[T any](s *Service, ctx context.Context, method string, args a
 				causes = append(causes, serviceErrors[kind])
 			}
 		}
-		return zero, &pathcheck.RemoteError{Message: reply.Error, Causes: causes}
+		return value, x, &pathcheck.RemoteError{Message: reply.Error, Causes: causes}
 	}
-	return zero, nil
+	return value, x, nil
 }
 func (s *Service) pack(value any, err error) ([]byte, error) {
 	reply := serviceReply{}
@@ -224,9 +264,11 @@ func serviceOperation(parent context.Context, payload []byte) ([]byte, error) {
 	case "ApplyRaw":
 		return operate(s, req.Args, func(a struct{ Req RawReq }) (any, error) { return s.ApplyRaw(ctx, a.Req) })
 	case "History":
-		return operate(s, req.Args, func(a struct{ Ref string }) (any, error) { return s.History(a.Ref) })
+		return operate(s, req.Args, func(a historyArgs) (any, error) { return s.historyOf(ctx, a) })
 	case "Revert":
 		return operate(s, req.Args, func(a struct{ Req RevertReq }) (any, error) { return s.Revert(ctx, a.Req) })
+	case "Became":
+		return operate(s, req.Args, func(a struct{ W LostWrite }) (any, error) { return s.Became(ctx, a.W) })
 	case "Feed":
 		return operate(s, req.Args, func(struct{}) (any, error) { return s.Feed() })
 	case "PlanNew":

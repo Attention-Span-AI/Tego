@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package forwarder
 
@@ -133,7 +133,7 @@ func TestALimitGateIsOneAtomicLoadOnTheRequestPath(t *testing.T) {
 		t.Fatalf("an open gate allocated %v times per call, want 0", n)
 	}
 	l := &Listener{}
-	if l.refuseAtLimit(nil, nil, 0) {
+	if l.refuseAtLimit(nil, nil, 0, "") {
 		t.Fatal("a listener with no gate refused a request")
 	}
 }
@@ -178,7 +178,7 @@ func TestARequestHeldWhenTheGateClosesIsRefusedOnRelease(t *testing.T) {
 	}, func(context.Context, ask.Request) (ask.Decision, error) {
 		close(asked)
 		<-release
-		return ask.Decision{Approved: true}, nil
+		return ask.Decision{AskID: "q-gate", Approved: true}, nil
 	}, func(w http.ResponseWriter, r *http.Request) { upstream.Add(1) })
 	type answer struct {
 		status int
@@ -218,6 +218,10 @@ func TestARequestHeldWhenTheGateClosesIsRefusedOnRelease(t *testing.T) {
 	for _, e := range sink.of(record.KindNet) {
 		if e.Rule == "limits.tokens" && e.Verdict == record.VerdictRefused && e.Reason == record.ReasonLimitTokens {
 			refused++
+			// The request was approved and then stopped: the refusal is that ask's outcome (record revision 43).
+			if !strings.Contains(string(e.Payload), `"ask_id":"q-gate"`) {
+				t.Errorf("the refusal after the approval names no ask: %s", e.Payload)
+			}
 		}
 	}
 	if refused != 1 {

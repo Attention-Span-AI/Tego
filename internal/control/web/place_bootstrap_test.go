@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -46,7 +46,7 @@ for (const [initial,arrived,want] of [['old','old',0],['old','old early',1],['',
  const handlers={},windowHandlers={};
  const say={get textContent(){return text;},set textContent(v){text=v;if(v)spoken++;}};
  const nav={dataset:{get askKeys(){return keys;}}};
- const strip={scrollLeft:0,clientWidth:50,scrollWidth:180,classList:{toggle(){}},addEventListener(){},querySelector(){return {offsetLeft:100,offsetWidth:50};}};
+ const strip={scrollLeft:0,clientWidth:50,scrollWidth:180,classList:{toggle(){}},addEventListener(){},getBoundingClientRect(){return {left:0,right:50};},querySelector(){return {getBoundingClientRect(){return {left:100,right:150};}};}};
  const body={dataset:{sig:'initial',rev:'1',title:'Tego'},setAttribute(){}};
  const document={body,hidden:false,head:{appendChild(s){loaded.push(s.src);}},
   querySelector(q){return q==='.nav[data-ask-keys]'&&navPresent?nav:null;},
@@ -60,9 +60,9 @@ for (const [initial,arrived,want] of [['old','old',0],['old','old early',1],['',
  const context=vm.createContext({window,document,EventSource,Object:trackedObject,CustomEvent:class{constructor(type){this.type=type;}},
   location:{pathname:'/runs',search:'',hash:''},history:{state:null,replaceState(){}},
   performance:{getEntriesByType(){return [];}},sessionStorage:{getItem(){return null;},removeItem(){}},
-  setTimeout(fn){timers.push(fn);return timers.length;},setInterval(){return 1;},clearTimeout(){}});
+  setTimeout(fn){timers.push(fn);return timers.length;},setInterval(){return 1;},clearTimeout(){},getComputedStyle(){return {paddingInlineEnd:'0px'};}});
  vm.runInContext(sources.live,context,{filename:'live.js'});
- assert.deepEqual(loaded,['/static/place.js','/static/guide.js'],'live.js must load the presentation and guide scripts');
+ assert.deepEqual(loaded,['/static/place.js','/static/guide.js','/static/pause.js'],'live.js must load the presentation, guide and pause scripts');
  vm.runInContext(sources.place,context,{filename:'place.js'});
  function flush(){while(timers.length)timers.shift()();}
  function merged(){document.dispatchEvent({type:'tego:merged'});flush();}
@@ -99,6 +99,6 @@ for (const [initial,arrived,want] of [['old','old',0],['old','old early',1],['',
  assert.equal(spoken,expectedSpeech,'entering again with the same requests must stay quiet');
  merged();assert.equal(spoken,expectedSpeech,'the view arrival must not be announced again on the next live merge');
  strip.scrollLeft=0;window.tegoLive.after();
- assert.equal(strip.scrollLeft,84,'after a view merge the active tab must come back into view');
+ assert.equal(strip.scrollLeft,100,'after a view merge the active tab must come back into view, moved no further than its end at the end of the strip');
 }
 `

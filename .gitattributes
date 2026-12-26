@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Line endings. Every text file is stored with LF and checked out with LF on every platform, so a clone on Windows
 # (Git for Windows defaults to core.autocrlf=true, which would write CRLF) still holds shell and Python scripts that
 # run under WSL and fixtures whose bytes a test compares. eol=lf overrides core.autocrlf and core.eol.
@@ -13,6 +13,14 @@ pkg/spec/agent/testdata/additional-mountinfo/nspawn-selfbind.mountinfo -text
 pkg/spec/agent/testdata/chroot-mountinfo/nspawn.mountinfo -text
 internal/bpf/testdata/verifierstats/*.log -text
 tools/spike/walk/results-2026-09-29.tsv -text
+# Derived tables that scripts/regen.sh rewrites, one sorted line per entry. Where two branches change nearby lines, git
+# keeps both sides and regen.sh then makes the file exact (it drops a doubled line); a stale or doubled line fails the
+# test that reads the file until it does. Union is right because every line stands alone and the tests, not the
+# merge, decide what the lines must be. A reader site that the two sides gave different routes keeps both rows: the
+# route is a person's choice, so the test stays red until a person makes it. In the public tree, which leaves some
+# source files out, the tests pass a row whose source file is not there.
+internal/cli/testdata/adopt-admission-calls.tsv merge=union
+tools/rulecheck/baseline_readers.txt merge=union
 *.bin -text
 *.o -text
 *.gz -text

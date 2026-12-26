@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/check/measure"
+	"github.com/attention-span-ai/tego/internal/check/receipt"
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -65,6 +66,9 @@ func TestReceiptAgreesWithDashboardAndMeasure(t *testing.T) {
 			if rc.Refusals.Total != run.Refusals || rc.Refusals.Total != m.Refused {
 				t.Errorf("refusals: receipt %d, dashboard %d, measure %d", rc.Refusals.Total, run.Refusals, m.Refused)
 			}
+			if n, err := receipt.CountRefused(t.Context(), r); err != nil || n != rc.Refusals.Total {
+				t.Errorf("tego session list counts %d refusals (%v), the receipt %d", n, err, rc.Refusals.Total)
+			}
 			// The Refusals tab lists as many refusals as the count beside it (folded rows carry their Count).
 			listed := 0
 			for _, row := range RunRefusals(run) {
@@ -118,14 +122,16 @@ func TestReceiptSensitiveContextHasItsOwnCacheKey(t *testing.T) {
 
 // Supervisor-held opens can carry syscall_ret without errno (held_open.go).
 func TestFailedOpenReturnIsNotASensitiveRead(t *testing.T) {
-	e := record.Event{Kind: record.KindFS, Verdict: record.VerdictAllow, Payload: json.RawMessage(`{"op":"open","path":"/p/workpapers/plan.data","syscall_ret":-13}`)}
-	ev := fromRecord(&e)
-	if !ev.readNothing {
-		t.Fatal("negative kernel return treated as a read")
-	}
-	r := &Run{Events: []Event{ev}, Cwd: "/p"}
-	sig := Signal(r, Sensitive{Entries: []string{"./workpapers/"}, Cwd: "/p"})
-	if len(sig.Secrets) != 1 || sig.Secrets[0].Unread != 1 {
-		t.Fatalf("failed-open signal %+v", sig.Secrets)
+	for _, end := range []string{`"syscall_ret":-13`, `"absent":true`} { // and a name no file had, which the kernel then refuses with ENOENT
+		e := record.Event{Kind: record.KindFS, Verdict: record.VerdictAllow, Payload: json.RawMessage(`{"op":"open","path":"/p/workpapers/plan.data",` + end + `}`)}
+		ev := fromRecord(&e)
+		if !ev.readNothing {
+			t.Fatalf("%s treated as a read", end)
+		}
+		r := &Run{Events: []Event{ev}, Cwd: "/p"}
+		sig := Signal(r, Sensitive{Entries: []string{"./workpapers/"}, Cwd: "/p"})
+		if len(sig.Secrets) != 1 || sig.Secrets[0].Unread != 1 {
+			t.Fatalf("%s: failed-open signal %+v", end, sig.Secrets)
+		}
 	}
 }

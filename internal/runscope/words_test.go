@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runscope_test
 
@@ -10,12 +10,11 @@ import (
 	"github.com/attention-span-ai/tego/internal/testutil/answertest"
 )
 
-// TestZeroWordsAreTheTable: with no sentence of its own, a caller reads exactly what Why, PlainFirst and Advice say,
+// TestZeroWordsAreTheTable: with no sentence of its own, a caller reads exactly what PlainFirst and Advice say,
 // for every row of the table every caller's test walks.
 func TestZeroWordsAreTheTable(t *testing.T) {
 	for _, r := range answertest.Rows() {
-		if runscope.WhyWith(r.Answer, runscope.Words{}) != runscope.Why(r.Answer) ||
-			runscope.AdviceWith(r.Answer, runscope.Words{}) != runscope.Advice(r.Answer) ||
+		if runscope.AdviceWith(r.Answer, runscope.Words{}) != runscope.Advice(r.Answer) ||
 			runscope.PlainFirstWith(r.Answer, runscope.Words{}) != runscope.PlainFirst(r.Answer) {
 			t.Errorf("row %q: zero Words differ from the table", r.Name)
 		}
@@ -27,7 +26,7 @@ func TestZeroWordsAreTheTable(t *testing.T) {
 func TestWordsReplaceOneCauseAndNeverTheVerdict(t *testing.T) {
 	words := runscope.Words{NotAtTop: "this is a container"}
 	for _, r := range answertest.Rows() {
-		same := runscope.WhyWith(r.Answer, words) == runscope.Why(r.Answer) &&
+		same := runscope.WhyWith(r.Answer, words) == runscope.WhyWith(r.Answer, runscope.Words{}) &&
 			runscope.AdviceWith(r.Answer, words) == runscope.Advice(r.Answer) &&
 			runscope.PlainFirstWith(r.Answer, words) == runscope.PlainFirst(r.Answer)
 		if r.Cause == runscope.CauseInitNotAtRoot {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package uprobe
 
@@ -21,6 +21,7 @@ import (
 	"github.com/cilium/ebpf/ringbuf"
 
 	"github.com/attention-span-ai/tego/internal/bpf"
+	"github.com/attention-span-ai/tego/internal/platform/nixos"
 	"github.com/attention-span-ai/tego/internal/platform/proc"
 	"github.com/attention-span-ai/tego/internal/runtime/capture/httpstream"
 	"github.com/attention-span-ai/tego/internal/runtime/derive"
@@ -546,6 +547,13 @@ func (u *Uprobe) openKernel(hash string, cgroupID uint64, ring bool) error {
 	return nil
 }
 
+// errNoCaptureRing is openRing's error for a run the tier-2 backend gave no capture ring at slot.
+func errNoCaptureRing(slot uint32) error {
+	return fmt.Errorf("uprobe: this run has no capture ring at its slot %d: the host's bpf.ring_budget had no "+
+		"room for it (`tego machine check` shows the rings in use; raise bpf.ring_budget in /etc/tego/config.yaml%s or "+
+		"wait for other runs to end)", slot, nixos.ConfigHow("bpf.ring_budget"))
+}
+
 // openRing opens this run's own capture ring and lost counter from the build's pinned outer by the run's slot
 // (ADR 0026 (1), (3), (5)): the ring is this run's alone, so this source is its only reader by construction. A
 // run with no capture ring at its slot is a run the tier-2 backend gave none: its capture is not uprobe, or the
@@ -562,9 +570,7 @@ func (u *Uprobe) openRing() error {
 		return fmt.Errorf("uprobe: %w", err)
 	}
 	if !ok {
-		return fmt.Errorf("uprobe: this run has no capture ring at its slot %d: the host's bpf.ring_budget had no "+
-			"room for it (`tego machine check` shows the rings in use; raise bpf.ring_budget in /etc/tego/config.yaml or "+
-			"wait for other runs to end)", slot)
+		return errNoCaptureRing(slot)
 	}
 	reader, err := ringbuf.NewReader(ring)
 	if err != nil {
@@ -621,6 +627,9 @@ func (u *Uprobe) Start(ctx context.Context, run source.RunRef, sink source.Sink)
 	u.run, u.sink = run, sink
 	if run.CgroupID != 0 {
 		u.cgroups[run.CgroupID] = struct{}{}
+	}
+	for _, id := range run.LeafCgroupIDs {
+		u.cgroups[id] = struct{}{} // the kernel stamps a task's own cgroup, a leaf of the run's scope
 	}
 	hash := u.bpfHash
 	done := make(chan struct{})

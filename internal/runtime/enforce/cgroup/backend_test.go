@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -1029,7 +1029,7 @@ func TestBuildHashWithoutObjects(t *testing.T) {
 	if !errors.Is(err, ErrProgramLoad) {
 		t.Fatalf("Prepare without objects = %v, want ErrProgramLoad", err)
 	}
-	if !strings.Contains(err.Error(), "tegobpf") {
+	if !strings.Contains(err.Error(), backend.NotBuiltFix()) {
 		t.Fatalf("the error does not name the fix: %v", err)
 	}
 }

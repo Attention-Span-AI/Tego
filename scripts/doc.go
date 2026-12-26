@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package scripts holds regression tests for repository maintenance scripts.
 // Imports: standard library only.

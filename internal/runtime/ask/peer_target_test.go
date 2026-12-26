@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ask_test
 
@@ -15,6 +15,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/runscope"
 	"github.com/attention-span-ai/tego/internal/runtime/ask"
+	"github.com/attention-span-ai/tego/pkg/spec/askproto"
 )
 
 // TestBrokerNeverServesRawTarget: the broker's list and detail show every client a held request's target in its
@@ -63,7 +64,7 @@ func TestBrokerNeverServesRawTarget(t *testing.T) {
 	}
 	for _, s := range list {
 		want := ids[s.AskID]
-		if s.TargetTruncated != (len(want) > 128) || !strings.HasPrefix(want, s.Target) || (!s.TargetTruncated && s.Target != want) {
+		if listed, cut := askproto.Cut(want, askproto.MaxSummaryTarget); s.TargetTruncated != cut || s.Target != listed {
 			t.Errorf("listed %s as %q (truncated %v); want %q", s.AskID, s.Target, s.TargetTruncated, want)
 		}
 		d, err := ask.DetailFor(ctx, w.dir, os.Getpid(), s.AskID)

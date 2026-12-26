@@ -1,0 +1,91 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+/* The one stylesheet of the one-page guides beside it. scripts/guide-pdfs.sh prints each guide on one US Letter page and
+   refuses one that takes more, that cuts a command, or that has text under 9 pt.
+   The page has two columns: what to know on the left, what to type on the right. Every part of it uses the same right
+   column (--right), so the commands and the lists stand on one line down the page. A command too long for it takes the
+   whole width (.wide).
+   The colours, the display font and the mark are the dashboard's, internal/control/web/static: tokens.css (light), with
+   each token's name beside it, fonts/anton.woff2 and favicon.svg. */
+@font-face { font-family: Anton; src: url("../../../internal/control/web/static/fonts/anton.woff2") format("woff2"); }
+
+:root {
+  --ink: #2D3142;      /* --c-text, --c-brand */
+  --ink-3: #565B6E;    /* --c-text3 */
+  --paper: #FFFFFF;    /* --c-surface */
+  --code: #F3F2EF;     /* --c-code */
+  --line: #C5C9D5;     /* --c-border-strong */
+  --ask: #F26327;      /* --c-ask: marks only, never text (about 3:1 on white) */
+  --ask-text: #9B370C; /* --c-ask-text */
+  --refused: #B42343;  /* --c-refused */
+  /* Fonts of fixed weights: Chrome puts a variable font (Ubuntu Sans) in a PDF as drawings, one letter at a time. */
+  --sans: "Liberation Sans", Arial, "Helvetica Neue", "Noto Sans", sans-serif;
+  --mono: "DejaVu Sans Mono", "Liberation Mono", Menlo, Consolas, monospace;
+  --display: Anton, "Liberation Sans Narrow", "Arial Narrow", var(--sans);
+  --number: 18pt;
+  --right: 246pt;
+  --gap: 18pt;
+}
+
+@page { size: 8.5in 11in; margin: 0.5in 0.6in; }
+
+* { box-sizing: border-box; }
+
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+
+/* The page is 10 in high inside its margins. What a guide leaves free goes between its sections, and every footer stands at
+   the same place. */
+body {
+  display: flex;
+  flex-direction: column;
+  min-height: 9.95in;
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 9.5pt/12pt var(--sans);
+}
+
+h1, h2, p, ul, ol, dl, dd, pre { margin: 0; padding: 0; }
+h1 { font: 400 24pt/1.2 var(--display); }
+h2 { font-size: 12pt; line-height: 1.2; margin-bottom: 3pt; }
+p + p { margin-top: 4pt; }
+
+header { display: flex; justify-content: space-between; align-items: center; padding-bottom: 5pt; border-bottom: 1.5pt solid var(--ink); }
+.brand { display: flex; align-items: center; gap: 6pt; font: 400 16pt/1 var(--display); }
+.brand img { width: 24pt; height: 24pt; }
+
+main { flex: 1; display: flex; flex-direction: column; justify-content: space-between; }
+.pair, .steps li { display: grid; grid-template-columns: minmax(0, 1fr) var(--right); column-gap: var(--gap); align-items: start; }
+.pair, .steps { margin-top: 11pt; }
+.wide { grid-column: 1 / -1; }
+.goal { font-size: 11pt; }
+
+ul { padding-left: 12pt; } /* room for the whole marker: Chrome cuts what stands left of the page box */
+ul li + li { margin-top: 2pt; }
+ul li::marker { color: var(--ask); }
+
+.steps { list-style: none; counter-reset: step; }
+.steps li { position: relative; padding-left: var(--number); }
+.steps li + li { margin-top: 8pt; }
+.steps li::before { counter-increment: step; content: counter(step); position: absolute; left: 0; color: var(--ask-text); font-weight: 700; }
+
+/* A command is never broken by the page: a broken line would be pasted as two commands. */
+code { font-family: var(--mono); font-size: 9pt; font-variant-ligatures: none; white-space: nowrap; }
+pre { padding: 4pt 7pt; border-radius: 3pt; background: var(--code); line-height: 1.3; }
+pre code { white-space: pre; }
+.steps li > pre { margin-top: -3.5pt; } /* the command stands on the line of the sentence beside it */
+.wide pre { margin-top: 3pt; }
+.wide pre + p { margin-top: 3pt; }
+pre.say, pre.file { background: var(--paper); box-shadow: inset 0 0 0 1pt var(--ask); }
+pre.out { background: var(--paper); box-shadow: inset 0 0 0 0.75pt var(--refused); color: var(--refused); }
+
+/* What to choose in the setup, in the order it asks: down the left column, then down the right one. */
+dl { grid-column: 1 / -1; display: grid; grid-template: repeat(2, auto) / minmax(0, 1fr) var(--right); grid-auto-flow: column; column-gap: var(--gap); margin-top: 3pt; }
+dl div { display: grid; grid-template-columns: 48pt 1fr; }
+dt { color: var(--ink-3); }
+dl + p { grid-column: 1 / -1; margin-top: 3pt; }
+
+.notes { margin-top: 7pt; }
+.notes p + p { margin-top: 3pt; }
+footer { margin-top: 9pt; padding-top: 5pt; border-top: 0.75pt solid var(--line); color: var(--ink-3); font-size: 9pt; }
+a { color: inherit; text-decoration: none; white-space: nowrap; }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -18,6 +18,7 @@ import (
 // pinned capture: uprobe keeps its mode (its run is refused for a declared budget instead), and record: summary
 // keeps uprobe, whose probes read a direct connection's TLS.
 func TestRecordOffAutoCapturesWithTheForwarder(t *testing.T) {
+	t.Parallel()
 	const head = "version: 0\nname: offauto\ncommand: [\"python\", \"agent.py\"]\n"
 	const models = "models:\n  - { provider: anthropic, host: api.anthropic.com, port: 443 }\n"
 	direct := Action{Kind: ActionNetConnect, Host: "api.anthropic.com", Port: 443}

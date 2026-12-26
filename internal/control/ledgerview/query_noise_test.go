@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -29,6 +29,19 @@ func TestSystemNoise(t *testing.T) {
 		{"a process's memory", read("/proc/1234/mem"), false},
 		{"a file through a process's root", read("/proc/1234/root/etc/shadow"), false},
 		{"a file through a process's cwd", read("/proc/self/cwd/notes.txt"), false},
+		{"a library of a Nix package", read("/nix/store/" + nixHash + "-glibc-2.40-66/lib/libc.so.6"), true},
+		{"a 64-bit library of a Nix package", read("/nix/store/" + nixHash + "-gcc-14-lib/lib64/libstdc++.so.6"), true},
+		{"a locale of a Nix package", read("/nix/store/" + nixHash + "-glibc-locales-2.40/share/locale/de/LC_MESSAGES/x.mo"), true},
+		{"a zone file of a Nix package", read("/nix/store/" + nixHash + "-tzdata-2025b/share/zoneinfo/Europe/Berlin"), true},
+		{"a zone file on NixOS", read("/etc/zoneinfo/UTC"), true},
+		{"an etc file through /etc/static", read("/etc/static/nsswitch.conf"), true},
+		{"a program of a Nix package", read("/nix/store/" + nixHash + "-curl-8.11/bin/curl"), false},
+		{"a script in a Nix package", read("/nix/store/" + nixHash + "-foo-1/libexec/run.sh"), false},
+		{"the store itself", read("/nix/store/"), false},
+		{"a store path with no hash", read("/nix/store/glibc/lib/libc.so.6"), false},
+		{"a Nix package's folder named like a library", read("/nix/store/" + nixHash + "-x/share/locale-helper/run"), false},
+		{"a way out of a Nix package's lib folder", read("/nix/store/" + nixHash + "-x/lib/../bin/curl"), false},
+		{"a refused library of a Nix package", with(read("/nix/store/"+nixHash+"-glibc-2.40-66/lib/libc.so.6"), func(e *Event) { e.Verdict = "refused" }), false},
 		{"a key through a process's root", read("/proc/self/root/home/u/.ssh/id_rsa"), false},
 	} {
 		e := c.e
@@ -38,3 +51,6 @@ func TestSystemNoise(t *testing.T) {
 		}
 	}
 }
+
+// nixHash is the 32 characters a store path's name starts with (the digits and the letters but e, o, u and t).
+const nixHash = "b6gvzjyb2pg0kjfwrjmg1vfhh54ad73z"

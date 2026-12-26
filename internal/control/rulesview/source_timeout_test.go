@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulesview
 
@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -123,37 +122,17 @@ func TestInForceSourceTransportTimeoutKeepsRecordedRules(t *testing.T) {
 		t.Fatalf("starts launcher=%d worker=%d", launchers, workers)
 	}
 	// One left behind would keep a helper reservation of this uid until someone killed it.
-	if left := helperWorkersLeft(10 * time.Second); len(left) != 0 {
-		t.Fatalf("test workers outlived their caller: pids %v", left)
-	}
-}
-
-// helperWorkersLeft lists the helper processes of this test image that are
-// still alive, after waiting up to wait for them to end. A process that has
-// exited and waits to be reaped has ended: its image link no longer reads.
-func helperWorkersLeft(wait time.Duration) []int {
-	exe, err := os.Executable()
+	left, err := contracts.OwnHelpersLeft(10 * time.Second)
 	if err != nil {
-		return nil
+		t.Fatal(err)
 	}
-	deadline := time.Now().Add(wait)
-	for {
-		var left []int
-		dirs, _ := filepath.Glob("/proc/[0-9]*")
-		for _, dir := range dirs {
-			pid, _ := strconv.Atoi(filepath.Base(dir))
-			if image, err := os.Readlink(dir + "/exe"); err != nil || image != exe || pid == os.Getpid() {
-				continue
-			}
-			args, _ := os.ReadFile(dir + "/cmdline")
-			if words := strings.Split(string(args), "\x00"); len(words) > 1 && words[1] == contracts.HelperCommand {
-				left = append(left, pid)
-			}
+	if len(left) != 0 {
+		t.Errorf("test workers outlived their caller: pids %v", left)
+	}
+	for _, pid := range left {
+		if pid > 0 { // 0 is a worker that has not said who it is
+			_ = unix.Kill(pid, unix.SIGKILL)
 		}
-		if len(left) == 0 || time.Now().After(deadline) {
-			return left
-		}
-		time.Sleep(20 * time.Millisecond)
 	}
 }
 

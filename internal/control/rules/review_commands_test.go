@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -14,6 +14,7 @@ import (
 // JSON marshal fails even for a nil callback in a sh rule; the snapshot must
 // represent built-in code explicitly rather than discard command authority.
 func TestBuilderReviewedCommandRulesSave(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"new", "existing"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newFixture(t)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package mcprelay
 
@@ -88,7 +88,9 @@ func newHTTPRelay(s *Service, sv Server) (*httpRelay, error) {
 	}
 	h := &httpRelay{s: s, sv: sv, target: u, ln: ln}
 	tr := &http.Transport{Proxy: nil, ForceAttemptHTTP2: true, MaxIdleConns: 16, IdleConnTimeout: 90 * time.Second,
-		TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 0}
+		TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 0,
+		// A dead connection is let go, as the model forwarder's is (forwarder.NewTransport).
+		HTTP2: &http.HTTP2Config{SendPingTimeout: 30 * time.Second, PingTimeout: 15 * time.Second}}
 	h.client = &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	h.srv = &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second,
 		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
@@ -413,20 +415,20 @@ func (h *httpRelay) decide(ctx context.Context, calls []call, batch bool, wire [
 			h.s.emitCall(pid, server, TransportHTTP, cl.tool, res.Rule, record.VerdictAllow, record.AuthorityRule, "")
 			return httpDecision{body: wire, lists: lists}
 		case mcptool.Ask:
-			ok, reason := false, "ask-unavailable"
+			ok, reason, askID := false, "ask-unavailable", ""
 			if pid > 0 {
-				ok, reason = h.s.askPerson(ctx, server, cl.tool, res.Rule, pid)
+				ok, reason, askID = h.s.askPerson(ctx, server, cl.tool, res.Rule, pid)
 			}
 			if ok {
 				// As on stdio (holdAsk): a Deny put in force during the hold outranks the approval.
 				if now := h.s.decide(server, cl.tool); now.Decision == mcptool.Deny {
-					h.s.emitCall(pid, server, TransportHTTP, cl.tool, now.Rule, record.VerdictRefused, record.AuthorityRule, mcptool.ReasonDenied)
+					h.s.emitAsked(askID, pid, server, TransportHTTP, cl.tool, now.Rule, record.VerdictRefused, record.AuthorityRule, mcptool.ReasonDenied)
 					return httpDecision{answers: []json.RawMessage{mcptool.Refusal(cl.id, server, cl.tool, now.Rule, mcptool.ReasonDenied)}}
 				}
-				h.s.emitCall(pid, server, TransportHTTP, cl.tool, res.Rule, record.VerdictAllow, record.AuthorityHuman, "")
+				h.s.emitAsked(askID, pid, server, TransportHTTP, cl.tool, res.Rule, record.VerdictAllow, record.AuthorityHuman, "")
 				return httpDecision{body: wire, lists: lists}
 			}
-			h.s.emitCall(pid, server, TransportHTTP, cl.tool, res.Rule, record.VerdictRefused, record.AuthorityRule, reason)
+			h.s.emitAsked(askID, pid, server, TransportHTTP, cl.tool, res.Rule, record.VerdictRefused, record.AuthorityRule, reason)
 			return httpDecision{answers: []json.RawMessage{mcptool.Refusal(cl.id, server, cl.tool, res.Rule, reason)}}
 		default:
 			h.s.emitCall(pid, server, TransportHTTP, cl.tool, res.Rule, record.VerdictRefused, record.AuthorityRule, mcptool.ReasonDenied)
@@ -439,6 +441,7 @@ func (h *httpRelay) decide(ctx context.Context, calls []call, batch bool, wire [
 	type verdict struct {
 		ok     bool
 		reason string
+		askID  string
 	}
 	asked := make([]verdict, len(items))
 	var wg sync.WaitGroup
@@ -449,10 +452,10 @@ func (h *httpRelay) decide(ctx context.Context, calls []call, batch bool, wire [
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			asked[i] = verdict{false, "ask-unavailable"}
+			asked[i] = verdict{false, "ask-unavailable", ""}
 			if pid > 0 {
-				ok, reason := h.s.askPerson(ctx, server, it.cl.tool, it.res.Rule, pid)
-				asked[i] = verdict{ok, reason}
+				ok, reason, askID := h.s.askPerson(ctx, server, it.cl.tool, it.res.Rule, pid)
+				asked[i] = verdict{ok, reason, askID}
 			}
 		}()
 	}
@@ -460,7 +463,7 @@ func (h *httpRelay) decide(ctx context.Context, calls []call, batch bool, wire [
 	var d httpDecision
 	var pass []json.RawMessage
 	refuse := func(it batchItem, authority record.Authority) {
-		h.s.emitCall(pid, server, TransportHTTP, it.cl.tool, it.rule, record.VerdictRefused, authority, it.reason)
+		h.s.emitAsked(it.askID, pid, server, TransportHTTP, it.cl.tool, it.rule, record.VerdictRefused, authority, it.reason)
 		if len(it.cl.id) > 0 {
 			d.answers = append(d.answers, it.answer(server))
 		}
@@ -471,13 +474,13 @@ func (h *httpRelay) decide(ctx context.Context, calls []call, batch bool, wire [
 			v := asked[i]
 			switch {
 			case !v.ok:
-				it.kind, it.rule, it.reason = itemRefuse, it.res.Rule, v.reason
+				it.kind, it.rule, it.reason, it.askID = itemRefuse, it.res.Rule, v.reason, v.askID
 			default:
 				if now := h.s.decide(server, cl.tool); now.Decision == mcptool.Deny {
-					it.kind, it.rule, it.reason = itemRefuse, now.Rule, mcptool.ReasonDenied
+					it.kind, it.rule, it.reason, it.askID = itemRefuse, now.Rule, mcptool.ReasonDenied, v.askID
 					break
 				}
-				h.s.emitCall(pid, server, TransportHTTP, cl.tool, it.res.Rule, record.VerdictAllow, record.AuthorityHuman, "")
+				h.s.emitAsked(v.askID, pid, server, TransportHTTP, cl.tool, it.res.Rule, record.VerdictAllow, record.AuthorityHuman, "")
 				it.kind = itemPass
 				pass = append(pass, cl.raw)
 				continue
@@ -826,7 +829,7 @@ func (h *httpRelay) holder(ctx context.Context) int {
 		return 0
 	}
 	h.s.mu.Lock()
-	cg := h.s.run.CgroupID
+	cg, _ := h.s.run.AgentRoot()
 	h.s.mu.Unlock()
 	info := v.info
 	if !v.haveInfo {

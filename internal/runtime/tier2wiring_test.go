@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/runtime/enforce"
 	"github.com/attention-span-ai/tego/internal/runtime/enforce/api"
 	"github.com/attention-span-ai/tego/internal/runtime/launch"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
@@ -232,7 +234,9 @@ func dnsRunner(h api.Handle) *runner {
 // TestDNSRefreshMovesTheTiersRows is §6 E7 wired: a refresh that moves a host entry's addresses reaches the
 // tier as the run's table with the new addresses and nothing else changed, and a refresh that brings the same
 // answer again reaches it not at all, before the move and after it. A worker that forgot a move it had handed
-// over rewrote every row, and repeated any warning, on every tick for the rest of the run.
+// over rewrote every row, and repeated any warning, on every tick for the rest of the run. The address the name
+// answered a moment before the move is handed over with the new one: the set admits it for five minutes more
+// (ADR 0176), and the rows admit what the set admits.
 func TestDNSRefreshMovesTheTiersRows(t *testing.T) {
 	h := &refreshingHandle{called: make(chan struct{}, 1)}
 	r := dnsRunner(h)
@@ -243,7 +247,7 @@ func TestDNSRefreshMovesTheTiersRows(t *testing.T) {
 	set := dns.NewSet(r.rt.Net, nil, dns.Options{Lookup: lk, MinTTL: time.Millisecond})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- r.refreshDNS(ctx, set, time.Millisecond) }()
+	go func() { done <- r.refreshDNS(ctx, r.newTierRows(set), time.Millisecond) }()
 	select {
 	case <-h.called:
 	case <-time.After(5 * time.Second):
@@ -266,8 +270,8 @@ func TestDNSRefreshMovesTheTiersRows(t *testing.T) {
 		t.Fatalf("%d RefreshNet calls, want 1: only a change is handed over", len(tables))
 	}
 	got := tables[0]
-	if want := []netip.Addr{netip.MustParseAddr("203.0.113.9")}; !slices.Equal(got.Net[0].IPs, want) {
-		t.Errorf("host entry %v, want the refreshed %v", got.Net[0].IPs, want)
+	if want := []netip.Addr{netip.MustParseAddr("198.51.100.4"), netip.MustParseAddr("203.0.113.9")}; !slices.Equal(got.Net[0].IPs, want) {
+		t.Errorf("host entry %v, want the refreshed address and the one answered just before it, %v", got.Net[0].IPs, want)
 	}
 	if !slices.Equal(got.Net[1].IPs, r.rt.Net[1].IPs) || got.Net[1].Raw != r.rt.Net[1].Raw {
 		t.Errorf("the literal entry changed: %+v", got.Net[1])
@@ -277,6 +281,110 @@ func TestDNSRefreshMovesTheTiersRows(t *testing.T) {
 	}
 	if !slices.Equal(r.rt.Net[0].IPs, []netip.Addr{netip.MustParseAddr("198.51.100.4")}) {
 		t.Errorf("the run's own table was modified: %v", r.rt.Net[0].IPs)
+	}
+}
+
+// answerOnce answers its first lookup and fails every later one, as a resolver that goes away does.
+type answerOnce struct {
+	mu     sync.Mutex
+	answer []netip.Addr
+	calls  int
+}
+
+func (l *answerOnce) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls++
+	if l.calls > 1 {
+		return nil, errors.New("SERVFAIL")
+	}
+	return l.answer, nil
+}
+
+// TestTheTiersRowsHaveALookedUpAddressBeforeTheConnect is the hand-over startNotifyLoop gives the supervisor (Options.
+// Names): an answer that a missed destination brought is in the table the tier took before anyone who waited for it can
+// read it from the set, so the connect that is then let on is one the rows admit. A tier that did not take the table is
+// handed it again by the worker's next pass.
+func TestTheTiersRowsHaveALookedUpAddressBeforeTheConnect(t *testing.T) {
+	h := &refreshingHandle{called: make(chan struct{}, 1)}
+	r := dnsRunner(h)
+	r.rt.Net[0].ResolvedAt, r.rt.Net[0].TTL = time.Now(), time.Hour
+	moved := netip.MustParseAddr("203.0.113.9")
+	set := dns.NewSet(r.rt.Net, nil, dns.Options{Lookup: &answerOnce{answer: []netip.Addr{moved}}})
+	rows := r.newTierRows(set)
+	again := dns.NewAgain(dns.Follower{Set: set, After: rows.follow})
+	defer again.Close()
+
+	h.fail = errors.New("the map is full")
+	round := again.Look(uint16(r.rt.Net[0].Port))
+	for {
+		ended, more := round.Next()
+		var tables, admitted int
+		again.Read(func() {
+			tables = len(h.got())
+			if set.Match(netip.AddrPortFrom(moved, uint16(r.rt.Net[0].Port)), dns.ProtoTCP) != nil {
+				admitted = 1
+			}
+		})
+		if tables != admitted {
+			t.Fatalf("%d tables handed over with the address admitted %d times, want both or neither", tables, admitted)
+		}
+		if !more {
+			break
+		}
+		testutil.Await(t, ended, "the lookup's end")
+	}
+	h.mu.Lock()
+	h.fail = nil
+	h.mu.Unlock()
+	rows.follow()
+	rows.follow()
+	tables := h.got()
+	if len(tables) != 2 || !slices.Contains(tables[1].Net[0].IPs, moved) {
+		t.Fatalf("%d hand-overs, want the refused one, the same again, and no third", len(tables))
+	}
+}
+
+// TestTheTiersRowsHoldAnEarlierAddressUntilItsTime is ADR 0176 decision 8 at the run's DNS worker: the table the
+// tier's rows are written from holds the address a name answered before its latest answer, so a connect the
+// supervisor admits and relays is not refused by the row, and once that address's five minutes are up the worker
+// hands the table without it, on the clock alone, although every lookup since has failed. Rows that waited for a
+// lookup to succeed would admit the address for as long as the resolver stayed away.
+func TestTheTiersRowsHoldAnEarlierAddressUntilItsTime(t *testing.T) {
+	h := &refreshingHandle{called: make(chan struct{}, 1)}
+	r := dnsRunner(h)
+	start := time.Unix(1_700_000_000, 0)
+	r.rt.Net[0].ResolvedAt, r.rt.Net[0].TTL = start, time.Minute
+	var sinceStart atomic.Int64
+	sinceStart.Store(int64(time.Minute))
+	lk := &answerOnce{answer: []netip.Addr{netip.MustParseAddr("203.0.113.9")}}
+	set := dns.NewSet(r.rt.Net, nil, dns.Options{Lookup: lk, MinTTL: time.Millisecond,
+		Now: func() time.Time { return start.Add(time.Duration(sinceStart.Load())) }})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- r.refreshDNS(ctx, r.newTierRows(set), time.Millisecond) }()
+	handed := func(n int, what string) []netip.Addr {
+		t.Helper()
+		testutil.Await(t, h.called, what)
+		tables := h.got()
+		if len(tables) != n {
+			t.Fatalf("%d RefreshNet calls, want %d", len(tables), n)
+		}
+		return tables[n-1].Net[0].IPs
+	}
+	got := handed(1, "the lookup that moved the host's address never reached the tier")
+	if want := []netip.Addr{netip.MustParseAddr("198.51.100.4"), netip.MustParseAddr("203.0.113.9")}; !slices.Equal(got, want) {
+		t.Fatalf("the tier was handed %v, want the latest answer and the address answered before it, %v", got, want)
+	}
+	sinceStart.Store(int64(dns.KeepEarlier)) // five minutes after the compiled answer
+	got = handed(2, "the earlier address's time was up and the tier was never handed the table without it")
+	if want := []netip.Addr{netip.MustParseAddr("203.0.113.9")}; !slices.Equal(got, want) {
+		t.Fatalf("past the earlier address's time the tier was handed %v, want %v", got, want)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("refreshDNS: %v", err)
 	}
 }
 
@@ -290,7 +398,7 @@ func TestDNSRefreshRetriesAFailedMove(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- r.refreshDNS(ctx, set, time.Millisecond) }()
+	go func() { done <- r.refreshDNS(ctx, r.newTierRows(set), time.Millisecond) }()
 	for deadline := time.Now().Add(5 * time.Second); len(h.got()) < 2; {
 		if time.Now().After(deadline) {
 			t.Fatalf("%d RefreshNet calls after a failure, want a retry", len(h.got()))
@@ -311,7 +419,7 @@ func TestDNSRefreshWithoutKernelRows(t *testing.T) {
 	set := dns.NewSet(r.rt.Net, nil, dns.Options{Lookup: lk, MinTTL: time.Millisecond})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- r.refreshDNS(ctx, set, time.Millisecond) }()
+	go func() { done <- r.refreshDNS(ctx, r.newTierRows(set), time.Millisecond) }()
 	for deadline := time.Now().Add(5 * time.Second); set.Match(netip.MustParseAddrPort("203.0.113.9:443"), dns.ProtoTCP) == nil; {
 		if time.Now().After(deadline) {
 			t.Fatal("the supervisor's set never followed the refresh")

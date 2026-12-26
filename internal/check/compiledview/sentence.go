@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package compiledview
 
@@ -42,7 +42,10 @@ const (
 	TextEnvRemoved   = "Enforced: other variables are removed before the agent starts"
 	TextLive         = "Refused by tego until the run ends"
 	TextTegoCommands = "Best effort: tego checks the words of each command it starts"
-	TextDatagram     = "Best effort: tego checks each datagram's address, but sends one it allows by the agent's own call, which a program built to race tego could redirect"
+	// TextOwnServersTier is net.own_servers above tier landlock (ADR 0206): the run opens no port by it.
+	TextOwnServersTier = "No effect for this run: only the Basic level lets the agent run its own servers"
+
+	TextDatagram = "Best effort: tego checks each datagram's address, but sends one it allows by the agent's own call, which a program built to race tego could redirect"
 	// TextDatagramRoot is the root tier's residual: its kernel program for a unix datagram's name needs Linux 6.7 or
 	// later, and no decision plane decides this run (ADR 0113).
 	TextDatagramRoot = "Best effort below Linux 6.7: the kernel checks a unix datagram's address only from 6.7, or where a decision plane runs, and below that tego checks a copy of it, which a program built to race tego could redirect"

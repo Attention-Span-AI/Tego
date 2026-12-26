@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build tegotesthooks
 
@@ -89,6 +89,35 @@ func TestTestPricesHook(t *testing.T) {
 	testPricesHook("/h", plain)(set)
 	if set.Prices.Value != "/etc/p.yaml" {
 		t.Errorf("a layer's prices became %q", set.Prices.Value)
+	}
+}
+
+// TestTestHomeHook: a test build takes the home compile reads the built-in home rows from from TEGO_TEST_HOME, an
+// absolute path only, and never under AT_SECURE or when AT_SECURE cannot be read.
+func TestTestHomeHook(t *testing.T) {
+	t.Parallel()
+	plain := func() (bool, error) { return false, nil }
+	secure := func() (bool, error) { return true, nil }
+	unknown := func() (bool, error) { return false, errors.New("no auxv") }
+	for _, c := range []struct {
+		home string
+		at   func() (bool, error)
+		want string
+	}{
+		{"/t/home/", plain, "/t/home"},
+		{"", plain, "/passwd"},
+		{"rel/home", plain, "/passwd"},
+		{"/t/home", secure, "/passwd"},
+		{"/t/home", unknown, "/passwd"},
+	} {
+		m := config.Builtin()
+		m.Home = "/passwd"
+		if hook := testHomeHook(c.home, c.at); hook != nil {
+			hook(m)
+		}
+		if m.Home != c.want {
+			t.Errorf("TEGO_TEST_HOME %q: home %q, want %q", c.home, m.Home, c.want)
+		}
 	}
 }
 

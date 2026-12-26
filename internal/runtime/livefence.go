@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/attention-span-ai/tego/internal/liveblock"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
@@ -306,6 +308,29 @@ func (r *runner) checkAdjustable() error {
 				", so a read fence refusal could be raced with a symlink")
 		}
 	}
+	return fenceFilesExist(r.rt.Live)
+}
+
+// fenceStat reads the identity of a fence program; a seam for tests, whose fence names programs this machine lacks.
+var fenceStat = unix.Stat
+
+// fenceFilesExist refuses an Adjustable run whose fence names a program file the launcher cannot examine: the live
+// layer pins each program's (device, inode) when the run starts (resolveLiveBlocks), and one it cannot read would be
+// refused by name only, which a copy or another link gets round. Compile found each file; one gone since (a store path
+// collected between compile and now) stops the run here, with words.
+func fenceFilesExist(live *agent.LiveTable) error {
+	for _, e := range live.Entries {
+		if e.Kind != agent.LiveKindExec {
+			continue
+		}
+		for _, p := range append([]string{e.Value}, e.Images...) {
+			var st unix.Stat_t
+			if err := fenceStat(p, &st); err != nil {
+				return fmt.Errorf("%w: the fence's program %s cannot be examined (%v), so the live layer could not tell which file it names: "+
+					"it may have been removed since the contract was compiled (ADR 0125 decision 6)", ErrLiveStart, p, err)
+			}
+		}
+	}
 	return nil
 }
 
@@ -386,15 +411,12 @@ func (r *runner) adjustableLoopEnded(ctx context.Context) error {
 	}
 }
 
-// runGone reports whether the run's cgroup holds no process but the open deputy. A run with no cgroup to read is not
-// known to be gone (fail closed).
+// runGone reports whether the agent's leaf of the run's scope holds no process; the open deputy beside it does not
+// count. What cannot be read, a cgroup that is not there included, is not known to be gone (fail closed).
 func (r *runner) runGone() bool {
 	if r.cg.Path == "" {
 		return false
 	}
-	pid := ""
-	if r.deputy != nil {
-		pid = strconv.Itoa(r.deputy.PID())
-	}
-	return onlyProcess(r.cg.Path, pid)
+	events, err := os.ReadFile(filepath.Join(r.cg.AgentTree().Path, "cgroup.events"))
+	return err == nil && strings.Contains(string(events), "populated 0")
 }

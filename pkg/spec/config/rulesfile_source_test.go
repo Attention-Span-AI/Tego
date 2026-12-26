@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package config
 
@@ -24,7 +24,7 @@ type rulesSource struct {
 }
 
 // rulesLoadSites is every function outside pkg/spec/agent that hands rules text to the loader (agent.Load,
-// agent.LoadBytes, agent.LoadBytesBounded, agent.LoadTestTable, agent.LoadTestTableBytes), keyed
+// agent.LoadBytes, agent.LoadRecordedBytes, agent.LoadBytesBounded, agent.LoadTestTable, agent.LoadTestTableBytes), keyed
 // "<file>:<function>" (a method as "(<receiver>).<name>"), with where its bytes come from. A new loader fails
 // TestRulesFilesAreReadThroughOneFunction until it is listed here, with the readers it reads through.
 var rulesLoadSites = map[string]rulesSource{
@@ -34,15 +34,25 @@ var rulesLoadSites = map[string]rulesSource{
 	// tego run <name>, tego rules, the guide: a registry entry (the project's agent.yaml, .tego/agents, the user
 	// registry), read by readEntry.
 	"internal/cli/contractref.go:(contractRef).load": {readers: []string{"internal/registry/registry.go:readEntry"}},
+	// What the installer asks a new tego: each saved rules file, with the profiles it extends.
+	"internal/cli/refused_rules.go:lacksHere": {readers: []string{"internal/registry/registry.go:readEntry"}},
 	// A run's recorded copy of its contract.
 	"internal/cli/contractcopy.go:loadContractCopy": {readers: []string{"internal/cli/contractcopy.go:readCopy"}},
 	"internal/cli/mcp.go:mcpRunContract":            {readers: []string{"internal/cli/contractcopy.go:readCopy"}},
 	// tego rules edit, tego rules import and tego setup check the text a person's rules file holds, or their edit of it, read by
 	// readRulesPath.
 	"internal/cli/rules_edit.go:checkRules": {readers: []string{"internal/cli/rulesread.go:readRulesPath"}},
-	// tego setup's "Use saved rules": the user registry's rules, listed by harness, read by readRulesPath.
-	"internal/cli/setup_guide_rules.go:savedRulesFor": {readers: []string{"internal/cli/rulesread.go:readRulesPath"}},
-	"internal/cli/learn.go:saveProposal":              {notAFile: "the proposal tego learn made, in memory, before it is saved"},
+	// tego rules edit compiles the file as it was and as the person saved it, to record which way the edit moves what the
+	// next run may do: both texts are read by (*editFolder).read, the file before the editor and the editor's copy after.
+	"internal/cli/rules_edit.go:compiledTable": {readers: []string{"internal/cli/rules_edit.go:(*editFolder).read"}},
+	// tego allow compiles the file as it is and with the change, before it writes it.
+	"internal/cli/rulesfile.go:(*RulesFile).Compile": {readers: []string{"internal/rulefile/guard.go:(*pinned).read"}},
+	// tego setup and tego claude ask which program and folder a saved name is for.
+	"internal/cli/setup_agent.go:registryRules":             {readers: []string{"internal/cli/rulesread.go:readRulesPath"}},
+	"internal/check/learn/readback.go:rulesOf":              {notAFile: "the text learn made, in memory, read back before it is handed out"},
+	"internal/cli/learn.go:saveProposal":                    {notAFile: "the proposal tego learn made, in memory, before it is saved"},
+	"internal/control/rulesview/insights.go:learnAdmission": {notAFile: "learn's own exec.allow proposal for the dashboard's view, built in memory and compiled to ask what it admits (ADR 0174 D15); never written"},
+	"internal/cli/learn_execnames.go:learnExecAdmission":    {notAFile: "learn's own exec.allow proposal, built in memory and compiled to ask what it admits (ADR 0174 D15); never written"},
 	// The dashboard's contract list: a file the catalog opens through rulefile.Read, or a registry entry.
 	"internal/contracts/catalog.go:(*Catalog).loadContract": {readers: []string{"internal/rulefile/guard.go:(*pinned).read",
 		"internal/registry/registry.go:readEntry"}},
@@ -51,14 +61,15 @@ var rulesLoadSites = map[string]rulesSource{
 	// The next run's compile: a registry entry, a rule change to a file rulefile.Read read, or a dashboard request.
 	"internal/nextrun/nextrun.go:Compile": {readers: []string{"internal/registry/registry.go:readEntry",
 		"internal/rulefile/guard.go:(*pinned).read"}},
-	"internal/control/rulesview/inforce.go:checkSource":  {readers: []string{"internal/control/rulesview/rulesview.go:readRegularNoFollow"}},
-	"internal/control/rulesview/rulesview.go:loadCopy":   {readers: []string{"internal/control/rulesview/rulesview.go:readRegularNoFollow"}},
-	"internal/control/draftcompile/compile.go:compile":   {notAFile: "the draft text of a dashboard request"},
-	"internal/setup/check.go:CheckFile":                  {notAFile: "the contract tego setup composes, in memory"},
+	"internal/control/rulesview/inforce.go:checkSource": {readers: []string{"internal/control/rulesview/rulesview.go:readRegularNoFollow"}},
+	"internal/control/rulesview/rulesview.go:loadCopy":  {readers: []string{"internal/control/rulesview/rulesview.go:readRegularNoFollow"}},
+	"internal/control/draftcompile/compile.go:compile":  {notAFile: "the draft text of a dashboard request"},
+	// The loader of a request's "before" text: the rules file as it was, or a run's recorded copy, both in the request.
+	"internal/control/draftcompile/compile.go:(Request).loadBefore": {notAFile: "the before text of a dashboard request"},
+	// tego setup's start screen compiles saved rules too; what it composes comes from no file.
+	"internal/setup/check.go:compileFile":                {readers: []string{"internal/cli/rulesread.go:readRulesPath"}},
 	"internal/setup/compose.go:CheckReviewFile":          {notAFile: "the review contract tego setup composes, in memory"},
 	"internal/testutil/contracttest/contract.go:BuildAt": {readers: []string{"pkg/spec/agent/load.go:readCapped"}},
-	"test/vm/cmd/adoptprobe/main.go:table":               {notAFile: "a contract literal the guest probe writes"},
-	"test/vm/cmd/adoptprobe/main.go:phasePlane":          {notAFile: "a contract literal the guest probe writes"},
 	"tools/baselinefixture/main.go:run":                  {notAFile: "contract literals the fixture builder holds in memory"},
 }
 
@@ -66,6 +77,7 @@ var rulesLoadSites = map[string]rulesSource{
 // where the profile bytes it returns come from.
 var profileSources = map[string]rulesSource{
 	"internal/profilesrc/dir.go:(Dir).Resolve":                 {readers: []string{"internal/profilesrc/dir.go:(Dir).resolve"}},
+	"internal/profilesrc/slot.go:(slotNames).Resolve":          {notAFile: "it asks the source of the slot, which is listed here where a build has one"},
 	"internal/cli/contractcopy.go:(sealedProfiles).Resolve":    {notAFile: "a run's sealed copy extends nothing"},
 	"internal/control/rulesview/rulesview.go:(sealed).Resolve": {notAFile: "a run's sealed copy extends nothing"},
 	"pkg/spec/presets/presets.go:(Source).Resolve":             {notAFile: "the presets built into the binary"},
@@ -371,7 +383,7 @@ func sortedKeys(m map[string]bool) []string {
 }
 
 // loaderNames are the functions of pkg/spec/agent that parse rules text.
-var loaderNames = []string{"Load", "LoadBytes", "LoadBytesBounded", "LoadTestTable", "LoadTestTableBytes"}
+var loaderNames = []string{"Load", "LoadBytes", "LoadRecordedBytes", "LoadBytesBounded", "LoadTestTable", "LoadTestTableBytes"}
 
 // isLoaderRef reports whether sel names one of the agent package's loaders, called or not.
 func isLoaderRef(sel *ast.SelectorExpr, agentName string) bool {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -218,7 +218,7 @@ func contextOnly(f ledgerview.Filter) bool {
 	n := f.Not
 	return f.Kind == "" && len(f.Kinds) == 0 && len(f.Verdicts) == 0 && f.Text == "" && len(f.Words) == 0 &&
 		len(f.Rules) == 0 && f.PathPrefix == "" && len(f.Hosts) == 0 && f.Source == "" && f.PID == 0 && !f.OnlyRefus &&
-		len(n.Kinds) == 0 && len(n.Verdicts) == 0 && len(n.Rules) == 0 && len(n.Hosts) == 0 && len(n.Words) == 0 &&
+		len(n.Kinds) == 0 && len(n.Verdicts) == 0 && len(n.Rules) == 0 && len(n.Paths) == 0 && len(n.Hosts) == 0 && len(n.Words) == 0 &&
 		len(f.Programs) == 0 && len(f.Steps) == 0 && len(f.Targets) == 0 && len(n.Programs) == 0 && len(n.Targets) == 0
 }
 

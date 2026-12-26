@@ -426,8 +426,8 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
-===== golang.org/x/net v0.62.0 =====
-Source: golang.org/x/net@v0.62.0/LICENSE
+===== golang.org/x/net v0.64.0 =====
+Source: golang.org/x/net@v0.64.0/LICENSE
 
 Copyright 2009 The Go Authors.
 
@@ -458,8 +458,8 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-===== golang.org/x/sys v0.49.0 =====
-Source: golang.org/x/sys@v0.49.0/LICENSE
+===== golang.org/x/sys v0.50.0 =====
+Source: golang.org/x/sys@v0.50.0/LICENSE
 
 Copyright 2009 The Go Authors.
 
@@ -1360,8 +1360,8 @@ SOFTWARE.
 
 
 
-===== golang.org/x/sync v0.24.0 =====
-Source: golang.org/x/sync@v0.24.0/LICENSE
+===== golang.org/x/sync v0.25.0 =====
+Source: golang.org/x/sync@v0.25.0/LICENSE
 
 Copyright 2009 The Go Authors.
 

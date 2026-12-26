@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // The guide follows only the server's guide facts. No click ticks a stop.
 (function () {
   'use strict';

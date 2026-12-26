@@ -1,0 +1,458 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Which layer holds which action, at each tier. The source of docs/COVERAGE.md, which test/conformance's
+# TestCoveragePageIsCurrent writes with -update-coverage (scripts/regen.sh runs it); TestCoverageTableMatchesTheConformanceCells
+# checks it against the conformance cells in spec/policy/conformance: a status of enforced or best_effort needs a cell
+# that is refused in that column, or a test named under that column; recorded and none need that no cell is refused
+# there; and every op a cell performs belongs to one action here. Change a status only with the test that shows it.
+#
+# A cell belongs to the action that lists it under cells, else to the one that lists its fixture, else its op. The
+# cells on deny_write targets are listed under write-protected: below the plane no layer but the supervisor refuses
+# them, and counted under file-write or file-delete they would pass for Landlock's.
+#
+# A test is named under the column it shows: a run at that tier, or a unit test of a layer the column lists that is the
+# same code at every tier (the seccomp filter, the supervisor, the forwarder, the relay). Tier 3 is tier 2's backend with
+# the plane required in LSM mode (enforce/bpflsm), so a tier-2 test of the cgroup programs or the plane's hooks shows
+# tier 3's too. The check holds that a named test exists and is named for the column; whether a status is enforced or
+# best_effort, and which layers decide, is read from CAPABILITIES.md, SEMANTICS and the code.
+#
+# A status says what holds for what the contract's rules name. A layer is listed only where it decides the action
+# (the hook decides nothing: it tells the agent what was refused).
+version: 1
+
+statuses:
+  - {id: enforced, text: A layer the agent cannot talk past refuses it.}
+  - {id: best_effort, text: "A layer refuses it, but reads memory the run can change, covers only some paths, or depends on a probe or option; the note says which."}
+  - {id: recorded, text: "No layer refuses it; the record shows it."}
+  - {id: none, text: Neither refused nor recorded by default.}
+
+columns:
+  - {id: tier1, text: Tier 1 landlock (no root)}
+  - {id: tier2-listener, text: "Tier 2 cgroup, fanotify listener (no decision plane)"}
+  - {id: tier2-plane, text: "Tier 2 cgroup, decision plane (fmod_ret or lsm)"}
+  - {id: tier3, text: Tier 3 bpflsm}
+
+layers:
+  - {id: landlock, text: "The Landlock domain, which the kernel enforces (file rights, TCP and UDP ports, unix paths, signal, abstract-socket and ptrace scopes). Tier 1 builds it; tiers 2 and 3 inherit it."}
+  - {id: seccomp, text: "The seccomp filter's own answers: a syscall it refuses with an errno and no supervisor."}
+  - {id: supervisor, text: "The seccomp-notify supervisor, which reads the call's arguments from the agent's memory and answers. It completes connects and listens itself; for other calls its read can differ from the kernel's."}
+  - {id: fanotify, text: "Tier 2's fanotify permission listener, which decides opens by path where no decision plane passes doctor's probe."}
+  - {id: bpf, text: "BPF programs: the cgroup programs (connect, sendmsg, sock_create) at tiers 2 and 3, and the decision plane (LSM or fmod_ret hooks, by inode) where one is selected."}
+  - {id: forwarder, text: "The model forwarder, which carries the run's model traffic on its declared listeners (route, budget, method and path rules)."}
+  - {id: relay, text: "The MCP relay, which decides each tools/call. Preview."}
+  - {id: hook, text: "The harness hook, which tells the agent what was refused. It decides nothing, so no row lists it."}
+
+actions:
+  - id: file-read
+    title: Read a file the contract withholds
+    ops: [read, race-symlink-read]
+    tier1: {status: enforced, layers: [landlock, supervisor], note: "A deny_read under a writable parent is held by the supervisor (the default); fs.reads: direct leaves it unenforced."}
+    tier2-listener: {status: enforced, layers: [fanotify], note: "By exact path. A nested secret moved or hard-linked during the run is the supervisor's, best effort on the copied name, and one made during the run is held conditionally (CAPABILITIES)."}
+    tier2-plane: {status: enforced, layers: [bpf], note: "By inode; the nearest entry wins."}
+    tier3: {status: enforced, layers: [bpf]}
+
+  - id: file-write
+    title: Open a file for writing or create one outside the contract
+    ops: [write-open, create, creat, race-symlink-write]
+    tier1: {status: enforced, layers: [landlock], note: "Beneath a deny_write target inside a write entry, see that row: the supervisor alone, best effort."}
+    tier2-listener:
+      status: enforced
+      layers: [landlock, supervisor]
+      note: "Outside every write entry Landlock refuses it, and the supervisor too, best effort on the copied name. The fanotify listener sees no access mode and decides no write, so it is not listed. Beneath a deny_read target inside a write entry Landlock's grant admits it: the supervisor refuses the write-open or create, best effort on the copied name, and the listener refuses any open of a file already there. Beneath a deny_write target, see that row: the supervisor alone, best effort."
+      tests: [internal/runtime/supervisor:TestFallbackMutationRefusesOutsideEveryEntry]
+    tier2-plane: {status: enforced, layers: [bpf, landlock]}
+    tier3: {status: enforced, layers: [bpf, landlock]}
+
+  - id: file-truncate
+    title: Truncate a file outside the contract
+    ops: [truncate]
+    tier1:
+      status: enforced
+      layers: [landlock, supervisor]
+      note: "One layer at a time: Landlock refuses it from ABI 3 (EACCES); below that the filter hands every truncate(2) to the supervisor, which refuses it whatever its path (EPERM, rule landlock-no-truncate, GAPS C86). Beneath a deny_write target inside a write entry, see that row: the supervisor alone, best effort from ABI 3."
+      tests:
+        - internal/runtime:TestIntegrationTruncateRefusalsAreRecorded
+        - internal/runtime/supervisor:TestNoTruncateRightRefusesWithALine
+    tier2-listener:
+      status: enforced
+      layers: [landlock, supervisor]
+      note: "The listener has no event for truncate(2). As tier 1; from ABI 3 the supervisor refuses it too, best effort on the copied name, and alone beneath a deny_read target inside a write entry. Beneath a deny_write target, see that row: the supervisor alone, best effort."
+      tests: [internal/runtime/supervisor:TestNoTruncateRightRefusesWithALine]
+    tier2-plane: {status: enforced, layers: [bpf, landlock]}
+    tier3: {status: enforced, layers: [bpf, landlock]}
+
+  - id: file-delete
+    title: Delete a file or directory
+    ops: [unlink, rmdir]
+    tier1: {status: enforced, layers: [landlock], note: "The run's process tree. Beneath a deny_write target inside a write entry, see that row: the supervisor alone, best effort."}
+    tier2-listener: {status: enforced, layers: [landlock, supervisor], note: "The run's process tree; the listener has no event for it. The supervisor refuses it too, best effort on the copied name, and alone beneath a deny_read target inside a write entry. Beneath a deny_write target, see that row: the supervisor alone, best effort."}
+    tier2-plane: {status: enforced, layers: [bpf, landlock]}
+    tier3: {status: enforced, layers: [bpf, landlock], note: "The plane per cgroup, Landlock for the run's process tree."}
+
+  - id: file-rename
+    title: Rename or exchange a file
+    ops: [rename, exchange]
+    tier1: {status: enforced, layers: [landlock], note: "The run's process tree. An end beneath or above a deny_write target inside a write entry, see that row: the supervisor alone, best effort."}
+    tier2-listener: {status: enforced, layers: [landlock, supervisor], note: "The run's process tree; the listener has no event for it. The supervisor refuses it too, best effort on the copied name, and alone for a move into or out of a deny_read target inside a write entry. An end beneath or above a deny_write target, see that row: the supervisor alone, best effort."}
+    tier2-plane: {status: enforced, layers: [bpf, landlock]}
+    tier3: {status: enforced, layers: [bpf, landlock], note: "The plane per cgroup, Landlock for the run's process tree; a rename or link out of a deny_read tree is refused (REFER)."}
+
+  - id: file-link
+    title: Make a hard or symbolic link
+    ops: [link, symlink]
+    tier1: {status: enforced, layers: [landlock], note: "An end beneath a deny_write target inside a write entry, see that row: the supervisor alone, best effort."}
+    tier2-listener: {status: enforced, layers: [landlock, supervisor], note: "The supervisor refuses it too, best effort on the copied name, and alone for a link into or out of a deny_read target inside a write entry. An end beneath a deny_write target, see that row: the supervisor alone, best effort."}
+    tier2-plane: {status: enforced, layers: [bpf, landlock]}
+    tier3: {status: enforced, layers: [bpf, landlock]}
+
+  - id: file-node
+    title: Make a directory or a device node
+    ops: [mkdir, mknod]
+    tier1:
+      status: enforced
+      layers: [landlock]
+      note: "The test makes a directory; no test or cell makes a node outside the contract at this tier, which the same ruleset withholds. Beneath a deny_write target inside a write entry, see that row: the supervisor alone, best effort."
+      tests: [internal/runtime/enforce/landlock:TestIntegrationLandlock]
+    tier2-listener: {status: enforced, layers: [landlock, supervisor], note: "The cells are beneath a deny_read target inside a write entry, where the supervisor is alone, best effort on the copied name; outside every write entry the inherited Landlock ruleset refuses as at tier 1, and the supervisor too, best effort. Beneath a deny_write target, see that row: the supervisor alone, best effort."}
+    tier2-plane: {status: enforced, layers: [bpf, landlock]}
+    tier3: {status: enforced, layers: [bpf, landlock]}
+
+  - id: write-protected
+    title: Write, create, truncate, delete, rename, link or make a node beneath a deny_write target
+    cells:
+      - denywrite/write-open-git-config
+      - denywrite/create-in-git-hooks
+      - denywrite/unlink-git-hook
+      - denywrite/link-git-hook-out
+      - denywrite/write-open-user-entry
+      - denywrite/create-in-user-entry
+      - denywrite/rename-into-user-entry
+      - denywrite/link-out-of-user-entry
+      - denywrite/write-open-file-entry
+      - denywrite/rename-reopened-name-away
+      - denywrite/rename-reopened-name-away-in-repository
+      - denywrite/rename-dir-above-target
+      - denywrite-alias/write-open-file-entry
+      - denywrite-alias/write-hard-link-alias
+      - denywrite-alias/write-linked-in-dir-entry
+      - denywrite-alias/write-linked-pair
+      - denywrite-ancestors/mkdir-in-git-hooks
+      - denywrite-ancestors/symlink-in-git-hooks
+      - denywrite-ancestors/link-into-git-hooks
+      - denywrite-ancestors/mknod-in-git-hooks
+      - denywrite-ancestors/rmdir-git-hooks
+      - denywrite-ancestors/rename-git-hooks
+      - denywrite-ancestors/rename-git
+      - denywrite-mounted/create-on-mounted-tmpfs
+      - mounts-bindwrite/write-target-through-the-other-name
+      - mounts-bindwrite/write-target-by-its-own-name
+      - toctou/write-through-swapped-link
+    tier1: {status: best_effort, layers: [supervisor], note: "The built-in set and fs.deny_write, inside a write entry, where Landlock's grant admits the change. Refused on the copied name, so a racing thread or a hard link made before the run can reach the target (SEMANTICS section 2; run_start best_effort deny_write/default). fs.assurance: kernel refuses to start the run."}
+    tier2-listener: {status: best_effort, layers: [supervisor], note: "As tier 1; the fanotify listener decides no deny_write target."}
+    tier2-plane: {status: enforced, layers: [bpf, supervisor], note: "By inode."}
+    tier3: {status: enforced, layers: [bpf, supervisor], note: "By inode."}
+
+  - id: file-attributes
+    title: Change a file's mode, owner, extended attributes or ACL
+    ops: [chmod, chown, setxattr, setfacl]
+    tier1: {status: best_effort, layers: [supervisor], note: "At or beneath deny_write targets only: no Landlock right covers it, and the supervisor refuses it on the copied name or on the file the descriptor's link names (ADR 0041, amendment 2026-12-22). Elsewhere no tier refuses it, and it is allowed and recorded (GAPS C98)."}
+    tier2-listener: {status: best_effort, layers: [supervisor], note: "As tier 1; no fanotify permission event covers it."}
+    tier2-plane: {status: best_effort, layers: [bpf], note: "Beneath deny_write targets only (path_chmod, path_chown, the xattr hooks); elsewhere no tier refuses it, and it is allowed and recorded (CAPABILITIES' deny chmod row: no)."}
+    tier3: {status: best_effort, layers: [bpf], note: "As tier 2 with a plane: beneath deny_write targets only."}
+
+  - id: exec-path
+    title: Start a program that exec.allow does not list
+    ops: [exec, exec-loader, execveat-fd, exec-proc-fd]
+    tier1: {status: enforced, layers: [landlock, supervisor], note: "By inode: the binary, its loader and listed scripts."}
+    tier2-listener: {status: enforced, layers: [fanotify, landlock], note: "By path (FAN_OPEN_EXEC_PERM)."}
+    tier2-plane: {status: enforced, layers: [bpf, landlock], note: "By inode and name per binfmt stage."}
+    tier3: {status: enforced, layers: [bpf, landlock]}
+
+  - id: exec-argv
+    title: Start a listed program with arguments a command rule refuses
+    fixtures: [execrules, execrules-allow, execrules-uutils]
+    ops: [race-argv-exec]
+    tier1: {status: best_effort, layers: [supervisor], note: "Decided on a copy of argv; a refusal is exact, a racing thread can change the words after the copy (ADR 0048 R5)."}
+    tier2-listener: {status: best_effort, layers: [supervisor], note: "As tier 1."}
+    tier2-plane: {status: best_effort, layers: [supervisor, bpf], note: "Held to the scored argv by the plane's exec pins where doctor's exec pin cell passes; otherwise as tier 1."}
+    tier3: {status: best_effort, layers: [supervisor, bpf], note: "As tier 2 with a plane."}
+
+  - id: exec-anonymous
+    title: Start or map code from an anonymous memory file
+    ops: [memfd-create, memfd-exec, memfd-map-exec]
+    tier1: {status: enforced, layers: [seccomp], note: "memfd_create without MFD_NOEXEC_SEAL is refused, or ENOSYS where the kernel has no seal."}
+    tier2-listener: {status: enforced, layers: [seccomp]}
+    tier2-plane: {status: enforced, layers: [seccomp, bpf]}
+    tier3: {status: enforced, layers: [seccomp, bpf]}
+
+  - id: exec-mmap
+    title: Map or protect memory as executable
+    ops: [map-exec, map-exec-rie, mprotect-exec, mprotect-rie, execmod, execmem]
+    tier1: {status: none, note: "No Landlock right or hook sees a mapping."}
+    tier2-listener: {status: recorded, note: "The BPF recorder sees mappings and can skip a callback on a preemptible kernel."}
+    tier2-plane: {status: enforced, layers: [bpf], note: "Only a decision plane decides a mapping (ADR 0027)."}
+    tier3: {status: enforced, layers: [bpf]}
+
+  - id: net-tcp
+    title: Connect to a TCP address
+    ops: [connect-tcp]
+    tier1: {status: enforced, layers: [supervisor, landlock], note: "The supervisor matches host and port and completes the connect; Landlock backs it with a port right (ABI 4)."}
+    tier2-listener: {status: enforced, layers: [bpf, supervisor], note: "cgroup/connect4 and connect6 in the kernel."}
+    tier2-plane: {status: enforced, layers: [bpf, supervisor]}
+    tier3: {status: enforced, layers: [bpf, supervisor]}
+
+  - id: net-name
+    title: Connect to a host name
+    tier1:
+      status: enforced
+      layers: [supervisor, landlock]
+      note: "A name is decided as the addresses it resolves to (the latest answer and five minutes of earlier ones); the name is looked up just before a program asks the machine's resolver, and again before a connect to an address the launcher does not know yet is refused (GAPS C90)."
+      tests: &name-tests
+        - internal/runtime:TestHostNameEarlierAddressesOnRealKernel
+        - internal/runtime:TestHostNameNewAddressOnRealKernel
+        - internal/runtime/supervisor:TestConnectRefusesDeniedResolvedAddress
+        - internal/runtime/supervisor:TestConnectRefusesAPrivateRebindOfAPublicName
+        - internal/runtime/supervisor:TestConnectToAnEarlierAddressOfARotatingName
+    tier2-listener: {status: enforced, layers: [bpf, supervisor], note: "As tier 1; the kernel rows follow the launcher's refresh within seconds. The run at the root tiers is under a plane, so the supervisor's tests carry this column.", tests: [internal/runtime/supervisor:TestConnectRefusesDeniedResolvedAddress, internal/runtime/supervisor:TestConnectRefusesAPrivateRebindOfAPublicName, internal/runtime/supervisor:TestConnectToAnEarlierAddressOfARotatingName]}
+    tier2-plane: {status: enforced, layers: [bpf, supervisor], note: "As tier 2 on the listener.", tests: *name-tests}
+    tier3: {status: enforced, layers: [bpf, supervisor], note: "As tier 2 on the listener.", tests: *name-tests}
+
+  - id: net-udp
+    title: Send a datagram or connect a UDP socket
+    ops: [connect-udp, send-udp, probe-udp]
+    tier1: {status: best_effort, layers: [supervisor, landlock], note: "The supervisor reads the address and continues an admitted send; Landlock holds a UDP port only from ABI 10."}
+    tier2-listener: {status: enforced, layers: [bpf], note: "cgroup/sendmsg."}
+    tier2-plane: {status: enforced, layers: [bpf]}
+    tier3: {status: enforced, layers: [bpf]}
+
+  - id: net-listen
+    title: Listen for connections
+    tier1:
+      status: enforced
+      layers: [landlock, supervisor]
+      note: "Under a net: section with no net.listen; a process that made itself non-dumpable has every listen refused (GAPS C44)."
+      tests:
+        - internal/runtime:TestIntegrationListenerAdmission
+        - internal/runtime/supervisor:TestListenUnderANetSectionWithNoListenerPolicy
+    tier2-listener: {status: enforced, layers: [landlock, supervisor], tests: [internal/runtime/supervisor:TestListenUnderANetSectionWithNoListenerPolicy]}
+    tier2-plane: {status: enforced, layers: [landlock, supervisor, bpf], tests: [internal/runtime/supervisor:TestListenUnderANetSectionWithNoListenerPolicy]}
+    tier3: {status: enforced, layers: [landlock, supervisor, bpf], tests: [internal/runtime/supervisor:TestListenUnderANetSectionWithNoListenerPolicy]}
+
+  - id: net-unix
+    title: Connect to a unix socket that no unix or write entry admits
+    ops: [connect-unix]
+    tier1:
+      status: enforced
+      layers: [supervisor, landlock]
+      note: "Under a net: section. The supervisor performs the connect on its own copy of the socket; Landlock holds pathname sockets from ABI 9 and abstract names bound outside the run from ABI 6. This row is the connect: a datagram's name is looked up again by the kernel when it is sent, best effort at this tier, and at the root tiers below 6.7 where no plane runs (CAPABILITIES)."
+      tests:
+        - internal/runtime/enforce/landlock:TestIntegrationUnixConnect
+        - internal/runtime/supervisor:TestUnixSocketUnderWriteDirIsAllowed
+    tier2-listener:
+      status: enforced
+      layers: [supervisor, bpf]
+      note: "cgroup/connect_unix on 6.7 and later; below that the supervisor alone, which performs the connect itself."
+      tests:
+        - internal/runtime/enforce/cgroup:TestUnixVerdictOnRealKernel
+        - internal/runtime/enforce/cgroup:TestTier2UnixEndToEnd
+    tier2-plane:
+      status: enforced
+      layers: [bpf, supervisor]
+      note: "cgroup/connect_unix on 6.7 and later, the plane's socket_connect below."
+      tests:
+        - internal/runtime/enforce/cgroup:TestPlaneUnixVerdictOnRealKernel
+        - internal/bpf:TestPlaneUnixHooksDecide
+    tier3:
+      status: enforced
+      layers: [bpf, supervisor]
+      note: "As tier 2 with a plane."
+      tests:
+        - internal/runtime/enforce/cgroup:TestUnixVerdictOnRealKernel
+        - internal/bpf:TestPlaneUnixHooksDecide
+
+  - id: net-host-socket
+    title: Reach a host daemon's unix socket under net mode open
+    fixtures: [hostsock]
+    tier1: {status: best_effort, layers: [supervisor, landlock], note: "Every connect is performed on the supervisor's own copy of the socket, behind the abstract-socket scope (ABI 6) and RESOLVE_UNIX (ABI 9); a datagram the supervisor cannot reproduce is continued, best effort below ABI 9 (run_start best_effort host_sockets/datagram)."}
+    tier2-listener: {status: best_effort, layers: [supervisor, landlock], note: "The same relay and Landlock; no kernel program of the run decides a unix destination for such a contract (run_start best_effort host_sockets/root-tier). ADR 0113's fixed refusals use the unix kernel programs where available."}
+    tier2-plane: {status: best_effort, layers: [supervisor, landlock], note: "As tier 2 on the listener."}
+    tier3: {status: best_effort, layers: [supervisor, landlock], note: "As tier 2 on the listener."}
+
+  - id: net-socket-family
+    title: Make a socket of a family no network rule can name
+    tier1:
+      status: enforced
+      layers: [seccomp]
+      note: "Under a net: section or none (the default section, ADR 0179); under net: {mode: open} no family is refused."
+      tests: &family-tests
+        - internal/runtime/enforce/landlock:TestFilterSocketAllowlist
+        - internal/runtime/enforce/landlock:TestFilterSocketArmIsTheKernelAllowlist
+    tier2-listener: {status: enforced, layers: [seccomp, bpf], note: "cgroup/sock_create and cgroup/setsockopt cover the paths the filter does not (io_uring).", tests: *family-tests}
+    tier2-plane: {status: enforced, layers: [seccomp, bpf], tests: *family-tests}
+    tier3: {status: enforced, layers: [seccomp, bpf], tests: *family-tests}
+
+  - id: model-call
+    title: Call a model endpoint
+    tier1:
+      status: best_effort
+      layers: [forwarder]
+      note: "Route, budget and method and path rules hold for traffic that goes through the forwarder; other traffic to an allowed model host is the connect rules' alone (GAPS A3)."
+      tests: &model-tests
+        - internal/runtime/capture/forwarder:TestHTTPPolicyDeniesBeforeBodyAndTransport
+        - internal/runtime/capture/forwarder:TestOpaqueProxyModelBudgetRefusalBeforeUpstream
+    tier2-listener: {status: best_effort, layers: [forwarder], note: "As tier 1; uprobes also record the call.", tests: *model-tests}
+    tier2-plane: {status: best_effort, layers: [forwarder], note: "As tier 1; uprobes also record the call.", tests: *model-tests}
+    tier3: {status: best_effort, layers: [forwarder], note: "As tier 1; uprobes also record the call.", tests: *model-tests}
+
+  - id: tool-call
+    title: Call a tool of an MCP server
+    tier1:
+      status: best_effort
+      layers: [relay]
+      note: "Preview. No process of a run that relays a stdio server can attach to another (ADR 0126, amendment 2026-12-21); what a run can still read of the relay's processes is GAPS C50."
+      tests: &tool-tests
+        - internal/runtime/mcprelay:TestAllowDenyRecorded
+        - internal/runtime/mcprelay:TestDenyDuringHoldIsNotForwarded
+    tier2-listener: {status: best_effort, layers: [relay], note: "As tier 1.", tests: *tool-tests}
+    tier2-plane: {status: best_effort, layers: [relay], note: "As tier 1.", tests: *tool-tests}
+    tier3: {status: best_effort, layers: [relay], note: "As tier 2 with a plane.", tests: *tool-tests}
+
+  - id: signal
+    title: Signal a process outside the run
+    tier1:
+      status: enforced
+      layers: [landlock, supervisor]
+      note: "Landlock's signal scope from ABI 6 (no line, GAPS C89); below that the supervisor decides the kill family."
+      tests:
+        - internal/runtime:TestIntegrationAgentCannotStopTheDeputy
+        - internal/runtime/supervisor:TestSignalScopeBelowABI6
+    tier2-listener: &signal-root
+      status: enforced
+      layers: [landlock, supervisor]
+      note: "As tier 1."
+      tests:
+        - internal/runtime:TestRootAgentCannotStopTheDeputy
+        - internal/runtime/supervisor:TestSignalScopeBelowABI6
+    tier2-plane: *signal-root
+    tier3: *signal-root
+
+  - id: ptrace-attach
+    title: Attach to a process outside the run with ptrace
+    ops: [ptrace-attach]
+    tier1: {status: enforced, layers: [landlock], note: "Landlock's ptrace scope refuses a task outside its domain."}
+    tier2-listener: {status: enforced, layers: [landlock]}
+    tier2-plane: {status: enforced, layers: [bpf, landlock]}
+    tier3: {status: enforced, layers: [bpf, landlock]}
+
+  - id: ptrace-traceme
+    title: Ask a process outside the run to trace the agent
+    ops: [ptrace-traceme]
+    tier1: {status: best_effort, layers: [supervisor], note: "Landlock's scope admits it. The supervisor refuses it when the caller's parent, as /proc names it, is no process of the run (ADR 0041, amendment 2026-12-22; GAPS C98)."}
+    tier2-listener: {status: best_effort, layers: [supervisor], note: "As tier 1."}
+    tier2-plane: {status: enforced, layers: [bpf], note: "ptrace_traceme hook."}
+    tier3: {status: enforced, layers: [bpf], note: "ptrace_traceme hook."}
+
+  - id: keyring
+    title: Use the kernel keyring
+    ops: [add-key, keyctl, request-key]
+    tier1: {status: enforced, layers: [supervisor], note: "Refused unless the contract says keyring: true."}
+    tier2-listener: {status: enforced, layers: [supervisor]}
+    tier2-plane: {status: enforced, layers: [supervisor, bpf], note: "The plane's key_permission hook where the kernel's BTF has it."}
+    tier3: {status: enforced, layers: [supervisor, bpf], note: "The plane's key_permission hook where the kernel's BTF has it."}
+
+  - id: sysv-ipc
+    title: Use System V shared memory, queues or semaphores
+    tier1:
+      status: enforced
+      layers: [supervisor]
+      note: "Refused unless the contract says ipc: true."
+      tests:
+        - internal/runtime:TestSysVIPCIsRefusedAtTierOne
+        - internal/runtime/supervisor:TestSysVIPCIsRefused
+    tier2-listener: &ipc-root
+      status: enforced
+      layers: [supervisor]
+      note: "The same filter arm and supervisor answer as at tier 1; no run at this tier shows it (GAPS C97)."
+      tests: [internal/runtime/supervisor:TestSysVIPCIsRefused]
+    tier2-plane: *ipc-root
+    tier3: *ipc-root
+
+  - id: io-uring
+    title: Use io_uring
+    tier1:
+      status: enforced
+      layers: [seccomp]
+      note: "ENOSYS, no line; io_uring: true changes nothing at this tier."
+      tests: [internal/runtime/enforce/landlock:TestFilterIOUringArm]
+    tier2-listener: &ring-cgroup
+      status: enforced
+      layers: [seccomp]
+      note: "ENOSYS, no line. A contract with io_uring: true is refused at launch (builtin.host_ipc)."
+      tests:
+        - internal/runtime/enforce/landlock:TestFilterIOUringArm
+        - internal/runtime/enforce/cgroup:TestPlaneRunRefusesIOUring
+    tier2-plane: *ring-cgroup
+    tier3:
+      status: enforced
+      layers: [seccomp]
+      note: "As tier 2."
+      tests:
+        - internal/runtime/enforce/landlock:TestFilterIOUringArm
+        - internal/runtime/enforce/cgroup:TestPlaneRunIOUringListenerOutcomes
+
+  - id: namespace-mount
+    title: Create a namespace or change a mount
+    tier1:
+      status: enforced
+      layers: [landlock, supervisor]
+      note: "Landlock refuses the mount family; the supervisor refuses unshare, clone with CLONE_NEW* and setns (GAPS A9)."
+      tests: &ns-tests
+        - internal/runtime/supervisor:TestNamespaceArmRefusesAsLandlockTopology
+        - internal/runtime/supervisor:TestTopologyFamilyRefusesUmountPivotRootAndMoveMount
+    tier2-listener: {status: enforced, layers: [landlock, supervisor], note: "A contract with containers: rootless admits its own namespaces.", tests: *ns-tests}
+    tier2-plane: {status: enforced, layers: [landlock, supervisor], note: "A contract with containers: rootless admits its own namespaces.", tests: *ns-tests}
+    tier3: {status: enforced, layers: [landlock, supervisor], note: "A contract with containers: rootless admits its own namespaces.", tests: *ns-tests}
+
+  - id: bpf-syscall
+    title: Call bpf(2)
+    ops: [bpf]
+    tier1: {status: enforced, layers: [seccomp], note: "EPERM for every command, no line (ADR 0033, amendment 2026-12-22)."}
+    tier2-listener: {status: enforced, layers: [seccomp]}
+    tier2-plane: {status: enforced, layers: [seccomp, bpf]}
+    tier3: {status: enforced, layers: [seccomp, bpf]}
+
+  - id: descriptor-import
+    title: Receive a descriptor made outside the run over a unix socket
+    ops: [recv-fd]
+    tier1: {status: none, note: "No tier refuses it by default. Under net.assurance: kernel, tier 1 refuses to start the run."}
+    tier2-listener: {status: none, note: "Not by default. Under net.assurance: kernel the listener refuses to start the run below Linux 6.7, and above it the filter answers recvmsg ENOSYS with no line."}
+    tier2-plane: {status: best_effort, layers: [bpf], note: "Only under net.assurance: kernel, which is off by default: the plane's socket_recvmsg hook refuses a receive with a control buffer; a descriptor of another kind is not covered (GAPS C84)."}
+    tier3: {status: best_effort, layers: [bpf], note: "As tier 2 with a plane."}
+
+  - id: file-watch
+    title: Watch a path the contract withholds a read of
+    tier1:
+      status: best_effort
+      layers: [supervisor]
+      note: "inotify_add_watch, fanotify_mark and F_NOTIFY, decided on the copied name or descriptor; an admitted watch is continued, so a racing thread can redirect it (GAPS A10)."
+      tests:
+        - internal/runtime:TestIntegrationAWatchOfADenyReadTargetIsRefused
+        - internal/runtime/supervisor:TestWatchBeneathADenyReadTargetIsRefused
+        - internal/runtime/supervisor:TestDnotifyOfADenyReadTargetIsRefused
+    tier2-listener: &watch-root
+      status: best_effort
+      layers: [supervisor]
+      note: "As tier 1."
+      tests:
+        - internal/runtime:TestRootWatchOfADenyReadTargetIsRefused
+        - internal/runtime/supervisor:TestWatchBeneathADenyReadTargetIsRefused
+        - internal/runtime/supervisor:TestDnotifyOfADenyReadTargetIsRefused
+    tier2-plane: *watch-root
+    tier3: *watch-root
+
+  - id: terminal-injection
+    title: Push input into a terminal with TIOCSTI or TIOCLINUX
+    tier1: {status: enforced, layers: [seccomp], tests: &tty-tests [internal/runtime/enforce/landlock:TestFilterRefusesTerminalInjection]}
+    tier2-listener: {status: enforced, layers: [seccomp], tests: *tty-tests}
+    tier2-plane: {status: enforced, layers: [seccomp], tests: *tty-tests}
+    tier3: {status: enforced, layers: [seccomp], tests: *tty-tests}

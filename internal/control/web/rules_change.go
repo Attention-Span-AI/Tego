@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -70,9 +70,10 @@ const maxRawForm = 3<<20 + maxForm
 // written as a form value (a byte may take three: %XX), with the action and the list of each row and the form's own fields.
 const maxPreviewForm = rules.MaxEdits*(rules.MaxEntry*3+64) + maxForm
 
-// widens is the direction word of a widening (rules.ChangePlan.Direction): undoing anything else asks for the
-// acknowledgement, since undoing a narrowing widens and a mixed change or a free edit cannot be classified.
-const widens = "widens"
+// narrows is the direction word of an undo that gives the next run no more than it has now
+// (rules.HistoryEntry.UndoDirection, computed from the two texts): an undo of any other direction asks for the
+// acknowledgement.
+const narrows = "narrows"
 
 // maxHistory is how many journal entries a page lists.
 const maxHistory = 20
@@ -99,7 +100,7 @@ var changeGroups = []groupMeta{
 	{Key: "fs.deny_write", Title: "Can never change", Lede: "even inside what it may change", Icon: "i-ban",
 		Hint: "A file, or a folder ending with /, inside what it may change", Example: "./.git/"},
 	{Key: "exec.allow", Title: "Programs it may run", Lede: "every other program is refused", Icon: "i-terminal",
-		Hint: "git, /usr/bin/git, or git status", Example: "git"},
+		Hint: "git, the full path that command -v git prints, or git status", Example: "git"},
 	{Key: "net.allow", Title: "Can connect to", Lede: "every other destination is refused", Icon: "i-activity",
 		Hint: "host:port, such as api.github.com:443.", Example: "api.github.com:443"},
 	{Key: "net.ask", Title: "Asks you before it connects to", Lede: "a connection here waits for your answer", Icon: "i-hand", Ask: true,
@@ -237,8 +238,8 @@ type nowRun struct {
 	// Observe is a watched run: what it gets now is recorded, not enforced.
 	Observe bool
 	// Waits says some change cannot be applied to this run now, so it keeps its rules until the agent is started
-	// again; Restart is the terminal line that starts it again with the same contract and command ("" when the run's
-	// record cannot say).
+	// again; Restart is the terminal line that starts it again with the same contract, command and recorded options
+	// ("" when the run's record cannot say).
 	Waits   bool
 	Restart string
 }
@@ -271,14 +272,14 @@ func nowRuns(opts []rules.NowOption) []nowRun {
 // started with, and the change is in force from the next start of the agent. restart is the line that starts it.
 const nextRunWords = "This run keeps the rules it started with. The change is in force the next time the agent starts: stop this run, then start the agent again"
 
-// restartLine is the terminal line that starts run again with its contract and command, or "" when the run is
+// restartLine is the terminal line that starts run again with its contract, options and command, or "" when the run is
 // watched only (it enforces nothing, so a restart would not apply a rule), has no contract file, or cannot be read.
 func (s *Server) restartLine(run string) string {
 	rr, err := ledgerview.LoadRun(s.cfg.Ledger, run)
 	if err != nil || rr.Contract == "" || ledgerview.LiveFactsOf(rr).Observe {
 		return ""
 	}
-	return "tego run " + shellword.Quote(rr.Contract) + startCommand(rr)
+	return "tego run " + shellword.Quote(rr.Contract) + startArgs(rr)
 }
 
 // withRestarts gives each run that waits for the next start the line that starts it.
@@ -329,6 +330,11 @@ type savedData struct {
 	CLI      []string
 	// Warn is what went wrong after a write (the journal line, the live blocks).
 	Warn string
+	// Lost is what is known now of a write whose answer was lost and that is not shown to be made (lost.go), LostAt this
+	// page's own address, which looks again, and LostBack the page that shows the change before it is saved. Asked are
+	// the runs a lost save was also to be applied to at once.
+	Lost, LostAt, LostBack string
+	Asked                  []string
 
 	// Headline, Live and Next are a written change's state on its running runs now, worked out on every render
 	// (settleSaved), so the page's live region turns "Putting it in force" into "Live now" with no reload.
@@ -344,6 +350,8 @@ type savedOut struct {
 	State, Chip, Class, Before, After, Title, Words string
 	// Restart is the line that starts the run again, for an outcome that did not put the block in force.
 	Restart string
+	// Unknown is a placement whose answer never came, on a run whose live blocks cannot be read now (settleBegun).
+	Unknown bool
 }
 
 // savedNext is one list change that waits for the next run on a running run: no live block applies it, or Also apply
@@ -372,12 +380,18 @@ func (s *Server) changeService(w http.ResponseWriter, r *http.Request) (ChangeSe
 
 // changeChrome is the chrome of every Change rules page: the Rules tab. The pages are live like every other; a live
 // update never reloads them and leaves a form someone is filling in as it is (static/live.js).
-func (s *Server) changeChrome(w http.ResponseWriter, title string) (chrome, bool) {
+func (s *Server) changeChrome(w http.ResponseWriter, r *http.Request, title string) (chrome, bool) {
 	snap, ok := s.load(w)
 	if !ok {
 		return chrome{}, false
 	}
 	c := s.chromeOf(snap, title, "rules")
+	if r != nil && r.Method == http.MethodPost {
+		// The answer to a post sits at the post's address, and a live refresh of its regions would ask a GET there that
+		// carries none of the edits (the preview's own would answer 400 and the retry back off): live.js leaves a page
+		// with no signature alone.
+		c.Sig, c.Rev = "", ""
+	}
 	c.PhoneName = "Contracts" // the compact header names the section, as the contract builder pages always have
 	return c, true
 }
@@ -406,7 +420,7 @@ func (s *Server) checkNotFinishedWords(w http.ResponseWriter, words string) {
 	if words != "" {
 		what = "The check did not finish: " + words + "."
 	}
-	s.failPage(w, http.StatusServiceUnavailable, "The contract check could not finish",
+	s.failPage(w, http.StatusServiceUnavailable, "rules", "The contract check could not finish",
 		what+" Reload the contract and its History, then review again before trying to save; a submitted save may already have reached the file.", true)
 }
 
@@ -511,7 +525,7 @@ func (s *Server) changePage(w http.ResponseWriter, r *http.Request, svc ChangeSe
 	if d.C != nil {
 		title += " · " + d.C.Agent
 	}
-	c, ok := s.changeChrome(w, title)
+	c, ok := s.changeChrome(w, r, title)
 	if ok {
 		status := http.StatusOK
 		if len(issues) > 0 {
@@ -568,7 +582,7 @@ func historyOf(svc ChangeService, ref, base string) ([]historyRow, string) {
 		if i == maxHistory {
 			break
 		}
-		row := historyRow{HistoryEntry: h, UndoAck: h.Direction != widens}
+		row := historyRow{HistoryEntry: h, UndoAck: h.UndoDirection() != narrows}
 		row.CanUndo = h.Undoable(base)
 		if row.CanUndo && row.UndoAck {
 			row.Lift = liftOuts(h.Lift)
@@ -688,7 +702,7 @@ func (s *Server) rulesPreview(w http.ResponseWriter, r *http.Request, svc Change
 			s.changePage(w, r, svc, q.Get("c"), builderError{Field: severalField, Message: why})
 			return
 		}
-		s.fail(w, http.StatusBadRequest, "Not a change", why)
+		s.failIn(w, http.StatusBadRequest, "rules", "Not a change", why)
 		return
 	}
 	// A peer that cannot Save must not consume the person's shared review budget.
@@ -710,7 +724,7 @@ func (s *Server) rulesPreview(w http.ResponseWriter, r *http.Request, svc Change
 	d := previewOf(p, edits)
 	d.Now = s.withRestarts(d.Now)
 	d.ReadOnly = readOnly
-	s.renderPreview(w, http.StatusOK, d)
+	s.renderPreview(w, r, http.StatusOK, d)
 }
 
 // previewOf is the preview's data for the plan p of the edit e.
@@ -765,8 +779,8 @@ func changeCLI(path string, edits []rules.Edit, now []rules.NowOption) (string, 
 	return "By hand: in " + path + ", " + strings.Join(what, "; ") + ", then check " + map[bool]string{true: "them", false: "it"}[len(edits) > 1], out
 }
 
-func (s *Server) renderPreview(w http.ResponseWriter, status int, d previewData) {
-	c, ok := s.changeChrome(w, "Check the change · "+d.P.Agent)
+func (s *Server) renderPreview(w http.ResponseWriter, r *http.Request, status int, d previewData) {
+	c, ok := s.changeChrome(w, r, "Check the change · "+d.P.Agent)
 	if ok {
 		s.render(w, status, "rules-preview", c, d)
 	}
@@ -817,6 +831,13 @@ func (s *Server) rulesChangePost(w http.ResponseWriter, r *http.Request) {
 	req := rules.ChangeReq{Session: s.session, Ref: f.Get("c"), Base: f.Get("base"), Edits: edits, AlsoNow: f["now"], Ack: f.Get("ack")}
 	a, err := svc.ApplyChange(r.Context(), req)
 	if err != nil {
+		review := previewPath + "?" + editQuery(req.Ref, edits).Encode()
+		if len(review) > previewBackMax {
+			review = "/rules/change?c=" + url.QueryEscape(req.Ref)
+		}
+		if s.lostAnswer(w, r, err, lostSave{asked: req.AlsoNow, back: review}) {
+			return
+		}
 		if errors.Is(err, rules.ErrReviewGone) {
 			s.fail(w, http.StatusConflict, "Review again", err.Error())
 			return
@@ -846,7 +867,7 @@ func (s *Server) rulesChangePost(w http.ResponseWriter, r *http.Request) {
 	}
 	d := savedData{Ref: a.Plan.Ref, Contract: a.Plan.Contract, Agent: a.Plan.Agent, Applied: a, UndoID: a.ID, Warn: a.Warn,
 		CLI: []string{"tego rules check " + shellWord(a.Plan.Contract)}}
-	d.UndoAck, d.UndoWords = a.Plan.Direction != widens, beforeWords(a.Plan.Sentences)
+	d.UndoWords = beforeWords(a.Plan.Sentences)
 	s.savedAnswer(w, r, d, appliedLine(a))
 }
 
@@ -861,16 +882,21 @@ func appliedLine(a *rules.Applied) string {
 		line = "Saved: the free edit of " + filepath.Base(a.Plan.Contract)
 	}
 	line += ", from the next run."
-	n := 0
+	n, partly := 0, false
 	for _, l := range a.Live {
 		if l.OK {
 			n++
+			partly = partly || l.Partly && !l.Observe
 		}
 	}
-	if n > 0 {
-		line += " Putting it in force now on " + plural4(n, "running run", "running runs") + "."
+	if n == 0 {
+		return line
 	}
-	return line
+	line += " Putting it in force now on " + plural4(n, "running run", "running runs")
+	if partly {
+		line += ". Partly in force there: " + partlyWords
+	}
+	return line + "."
 }
 
 // savedAnswer answers a change written or undone: its Saved page is kept (Server.keep) and the answer goes there,
@@ -888,7 +914,12 @@ func (s *Server) savedAnswer(w http.ResponseWriter, r *http.Request, d savedData
 // Undo read again; once it is no longer kept, Change rules for c.
 func (s *Server) rulesSaved(w http.ResponseWriter, r *http.Request, svc ChangeService) {
 	q := r.URL.Query()
-	d, ok := s.kept(q.Get("id")).(savedData)
+	id := q.Get("id")
+	if l, ok := s.kept(id).(lostSave); ok && l.answer.Write.Ref == q.Get("c") {
+		s.renderSaved(w, svc, s.lostSaved(r.Context(), l, id))
+		return
+	}
+	d, ok := s.kept(id).(savedData)
 	if !ok || d.Ref != q.Get("c") {
 		s.changePage(w, r, svc, q.Get("c"))
 		return
@@ -917,17 +948,23 @@ func (s *Server) renderSaved(w http.ResponseWriter, svc ChangeService, d savedDa
 		if i := slices.IndexFunc(d.Hist.Rows, func(h historyRow) bool { return h.ID == d.UndoID }); i < 0 || !d.Hist.Rows[i].CanUndo {
 			d.UndoID = ""
 		} else {
-			d.UndoAckValue, d.UndoLift = d.Hist.Rows[i].Ack, d.Hist.Rows[i].Lift
+			d.UndoAck, d.UndoAckValue, d.UndoLift = d.Hist.Rows[i].UndoAck, d.Hist.Rows[i].Ack, d.Hist.Rows[i].Lift
 		}
 	} else {
 		d.UndoID = "" // the text cannot be read now, so no Undo can carry its base
 	}
 	s.settleSaved(&d)
 	title := "Saved"
-	if d.Reverted != nil {
+	switch {
+	case d.Reverted != nil:
 		title = "Undone"
+	case d.Lost != "":
+		title = "The answer did not come in time"
 	}
-	c, ok := s.changeChrome(w, title+" · "+d.Agent)
+	if d.Agent != "" {
+		title += " · " + d.Agent
+	}
+	c, ok := s.changeChrome(w, nil, title)
 	if ok {
 		s.render(w, http.StatusOK, "rules-saved", c, d)
 	}
@@ -955,18 +992,25 @@ func (s *Server) settleSaved(d *savedData) {
 		}
 		placedOn[l.Run] = true
 		o := savedOut{LiveResult: l, Words: liveWords(l.Block, shortener{cwd: cwd[l.Run], home: home})}
-		if l.OK {
+		o.Unknown = s.settleBegun(&o.LiveResult)
+		if o.OK {
 			s.settleOut(&o)
 		} else {
 			o.Restart = s.restartLine(l.Run)
 		}
 		d.Live = append(d.Live, o)
 	}
+	for _, run := range d.Asked {
+		if run != "" && !placedOn[run] {
+			placedOn[run] = true
+			d.Next = append(d.Next, savedNext{Run: run, Why: "Apply now was ticked, and no answer came in time. The history shows no live block for this run", Restart: s.restartLine(run)})
+		}
+	}
 	for _, o := range d.Applied.Plan.Now {
 		n := savedNext{Run: o.Run, Change: o.Change, Why: o.Why, FenceLift: o.FenceLift}
 		switch {
 		case o.OK && placedOn[o.Run]:
-			continue // its outcome is in Live
+			continue // its outcome is in Live, or said above
 		case o.OK:
 			n.Why = "Apply now was not ticked for this run"
 		}
@@ -1079,6 +1123,9 @@ func (s *Server) rulesRevert(w http.ResponseWriter, r *http.Request) {
 	f := r.PostForm
 	req := rules.RevertReq{ID: f.Get("id"), Base: f.Get("base"), Ack: f.Get("ack"), Lift: f.Get("lift") != ""}
 	rv, err := svc.Revert(r.Context(), req)
+	if s.lostAnswer(w, r, err, lostSave{undo: true}) {
+		return
+	}
 	if rv == nil && err != nil {
 		_, text, again := refusal(err)
 		if !again {
@@ -1103,7 +1150,7 @@ func (s *Server) rulesRevert(w http.ResponseWriter, r *http.Request) {
 		s.redirectBack(w, r, backTo(r, back), flash{Text: strings.Replace(text, "Nothing was written", "Not undone", 1)})
 		return
 	}
-	d := savedData{Ref: rv.Ref, Contract: rv.Contract, Reverted: rv, UndoID: rv.ID, UndoAck: rv.Direction != widens, UndoLive: undoLiveLine(rv)}
+	d := savedData{Ref: rv.Ref, Contract: rv.Contract, Reverted: rv, UndoID: rv.ID, UndoLive: undoLiveLine(rv)}
 	if err != nil { // written, not journaled (rulefile.ErrJournal)
 		d.Warn = err.Error()
 	}
@@ -1191,8 +1238,11 @@ func (s *Server) rawPost(w http.ResponseWriter, r *http.Request, svc ChangeServi
 		a, err := svc.ApplyRaw(r.Context(), req)
 		if err == nil {
 			sd := savedData{Ref: a.Plan.Ref, Contract: a.Plan.Contract, Agent: a.Plan.Agent, Applied: a, UndoID: a.ID, Warn: a.Warn,
-				UndoAck: true, CLI: []string{"tego rules check " + shellWord(a.Plan.Contract)}}
+				CLI: []string{"tego rules check " + shellWord(a.Plan.Contract)}}
 			s.savedAnswer(w, r, sd, appliedLine(a))
+			return
+		}
+		if s.lostAnswer(w, r, err, lostSave{asked: req.AlsoNow, back: "/rules/change?c=" + url.QueryEscape(ref)}) {
 			return
 		}
 		if errors.Is(err, rules.ErrReviewGone) {
@@ -1236,7 +1286,7 @@ func (s *Server) rawPost(w http.ResponseWriter, r *http.Request, svc ChangeServi
 		}
 	}
 	rememberBuilderView(w, d.View)
-	c, ok := s.changeChrome(w, "Edit YAML · "+d.C.Agent)
+	c, ok := s.changeChrome(w, r, "Edit YAML · "+d.C.Agent)
 	if ok {
 		s.render(w, status, "rules-change", c, d)
 	}

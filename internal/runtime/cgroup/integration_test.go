@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -235,15 +234,6 @@ func TestIntegrationPidsCap(t *testing.T) {
 	_ = cmd.Wait()
 }
 
-var (
-	memhogOnce sync.Once
-	memhogPath string
-	memhogErr  error
-)
-
-// memhogBinary builds testdata/memhog once per test run (same pattern as internal/runtime's
-// tegoBinary): a real subprocess is required because memory.max is enforced by the kernel against
-// a real cgroup member, not something a fake Manager could exercise.
 // rootSubtreeHas reports whether the root cgroup turns controller on for its children (cgroup.subtree_control).
 func rootSubtreeHas(t *testing.T, controller string) bool {
 	t.Helper()
@@ -288,25 +278,17 @@ func onTmpfs(t *testing.T, bin string) string {
 	return cp
 }
 
+// memhogBinary builds testdata/memhog for t: a real subprocess is required because memory.max is enforced by the kernel
+// against a real cgroup member, not something a fake Manager could exercise.
 func memhogBinary(t *testing.T) string {
 	t.Helper()
-	memhogOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "tego-memhog-")
-		if err != nil {
-			memhogErr = err
-			return
-		}
-		memhogPath = filepath.Join(dir, "memhog")
-		cmd := exec.Command("go", "build", "-o", memhogPath, "github.com/attention-span-ai/tego/internal/runtime/cgroup/testdata/memhog")
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			memhogErr = fmt.Errorf("go build memhog: %v: %s", err, out)
-		}
-	})
-	if memhogErr != nil {
-		t.Skipf("cannot build the memhog helper: %v", memhogErr)
+	path := filepath.Join(t.TempDir(), "memhog")
+	cmd := exec.Command("go", "build", "-o", path, "github.com/attention-span-ai/tego/internal/runtime/cgroup/testdata/memhog")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("cannot build the memhog helper: go build memhog: %v: %s", err, out)
 	}
-	return memhogPath
+	return path
 }
 
 // TestIntegrationOOM is §10's "OOM detection" integration case, still missing before this test:
@@ -583,4 +565,110 @@ func TestIntegrationDetectRefusesTheHostTree(t *testing.T) {
 	if _, err := detectDelegated(Mount, data, uid, os.Getpid()); err != nil {
 		t.Fatalf("the mount-level check refused a self-consistent host: %v", err)
 	}
+}
+
+// TestIntegrationLeaves is the scope's two leaves on a real kernel (ADR 0161): a child cloned into the agent leaf, a
+// second moved into the deputy leaf with the read back checked against /proc, the scope's pids.current counting both, a
+// freeze of the agent leaf alone (the deputy leaf and the scope read frozen 0 while the agent leaf reads frozen 1), the
+// scope's cgroup.kill ending both, and the removal taking the leaves with the scope.
+func TestIntegrationLeaves(t *testing.T) {
+	fs := placeOrSkip(t)
+	c, err := fs.Create("itest", newRunID(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = c.Close()
+		_ = fs.Remove(context.Background(), Cgroup{Path: c.Path})
+	})
+	if c.Agent == nil || c.Deputy == nil {
+		t.Fatal("a launched run's scope has no leaves")
+	}
+	// The scope delegates no controller to its leaves, so a process may sit in a leaf.
+	if raw, err := os.ReadFile(filepath.Join(c.Path, fileSubtreeCtl)); err != nil || strings.TrimSpace(string(raw)) != "" {
+		t.Fatalf("the scope's subtree_control is %q (%v), want empty", raw, err)
+	}
+	start := func() *exec.Cmd {
+		cmd := exec.Command("sleep", "60")
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+		if err := sys.CloneIntoCgroup(c.Agent.Dir(), cmd.SysProcAttr, cmd.Start); err != nil {
+			t.Fatalf("clone3(CLONE_INTO_CGROUP) into the agent leaf: %v", err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		return cmd
+	}
+	agent, helper := start(), start()
+	if got, want := procsOfDir(t, c.Agent.Path), 2; got != want {
+		t.Fatalf("the agent leaf lists %d processes, want %d", got, want)
+	}
+	if err := MoveToDeputy(c, helper.Process.Pid); err != nil {
+		t.Fatalf("MoveToDeputy: %v", err)
+	}
+	if procsOfDir(t, c.Agent.Path) != 1 || procsOfDir(t, c.Deputy.Path) != 1 || procsOfDir(t, c.Path) != 0 {
+		t.Fatalf("after the move: agent leaf %d, deputy leaf %d, scope %d processes; want 1, 1, 0",
+			procsOfDir(t, c.Agent.Path), procsOfDir(t, c.Deputy.Path), procsOfDir(t, c.Path))
+	}
+	if raw, err := os.ReadFile(filepath.Join(c.Path, "pids.current")); err == nil && strings.TrimSpace(string(raw)) != "2" {
+		t.Errorf("the scope's pids.current is %s, want 2: the leaves count in it", raw)
+	}
+	// A freeze of the agent leaf stops the agent and leaves the helper beside it running.
+	if err := Freeze(*c.Agent, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := WaitFrozenWithin(context.Background(), *c.Agent, true, FreezeWait); err != nil {
+		t.Fatal(err)
+	}
+	for name, leaf := range map[string]Cgroup{"deputy leaf": *c.Deputy, "scope": c} {
+		if frozen, err := Frozen(leaf); err != nil || frozen {
+			t.Errorf("the %s reads frozen=%v (%v) while only the agent leaf is frozen", name, frozen, err)
+		}
+	}
+	if st := taskState(t, helper.Process.Pid); st == "" || st == "t" || st == "T" {
+		t.Errorf("the helper in the deputy leaf is in state %q while the agent leaf is frozen", st)
+	}
+	if err := Freeze(*c.Agent, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := WaitFrozenWithin(context.Background(), *c.Agent, false, FreezeWait); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.Kill(c); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WaitEmpty(ctxWith(t, 20*time.Second), c); err != nil {
+		t.Fatal(err)
+	}
+	_ = agent.Wait()
+	_ = helper.Wait()
+	if err := fs.Remove(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{c.Agent.Path, c.Deputy.Path, c.Path} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s survived the removal: %v", p, err)
+		}
+	}
+}
+
+func procsOfDir(t *testing.T, dir string) int {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, fileProcs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(strings.Fields(string(b)))
+}
+
+// taskState is the state letter of /proc/<pid>/stat, "" when it cannot be read.
+func taskState(t *testing.T, pid int) string {
+	t.Helper()
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return ""
+	}
+	i := strings.LastIndexByte(string(b), ')')
+	if i < 0 || len(b) < i+3 {
+		return ""
+	}
+	return string(b[i+2 : i+3])
 }

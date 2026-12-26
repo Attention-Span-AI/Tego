@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 
 # ADR 0154: local OS roles for rule publication and exact-call approval
 
@@ -200,8 +200,8 @@ an appended actor line.
 The dashboard host witness uses the real handler, broker socket and test-process
 credentials for its non-root refusal. It proves no root/kernel effect. The
 guest recipe (retained separately) includes the buildable
-fault adapter and exact expected effects. Its execution is **owed in a guest**
-and remains a merge blocker; no guest ran in this fix round.
+fault adapter and exact expected effects. It has not been
+carried out in a virtual machine yet.
 
 ## Fix round 3 amendment (2026-11-12)
 

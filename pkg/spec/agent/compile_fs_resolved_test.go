@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -54,6 +54,7 @@ func TestUnenforcedDiagnosticNamesTheDeclaredWriteEntry(t *testing.T) {
 // no component is a symlink", and every containment check reads it — an entry carrying "" compares
 // against the empty string instead of against a path.
 func TestEveryFSRuleCarriesResolved(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	for _, src := range []string{
 		"version: 0\nname: a\ncommand: [python]\nfs: {}\n",

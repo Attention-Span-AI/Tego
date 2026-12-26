@@ -1,17 +1,17 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
 import (
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -64,6 +64,7 @@ var builtInDenyRead = []string{
 	".npmrc", ".git-credentials", ".config/gh", ".docker/config.json", ".kube/config", ".config/gcloud",
 	".claude/.credentials.json", ".claude.json", ".claude/backups", ".codex/auth.json",
 	".gemini/oauth_creds.json", ".gemini/.env", ".gemini/mcp-oauth-tokens.json",
+	".pi/agent/auth.json", ".pi/agent/mcp-auth.json",
 	".copilot/config.json", ".copilot/mcp-oauth-config", ".copilot/mcp-secrets",
 	".azure", ".config/op", ".password-store", ".pypirc", ".cargo/credentials", ".cargo/credentials.toml",
 	".terraform.d/credentials.tfrc.json", ".vault-token", ".pgpass",
@@ -75,10 +76,17 @@ var builtInDenyRead = []string{
 	".gem/credentials", ".local/share/gem/credentials", ".config/composer/auth.json", ".composer/auth.json",
 	".m2/settings-security.xml", ".config/doctl/config.yaml", ".config/hub", ".config/glab-cli/config.yml",
 	".fly/config.yml", ".supabase/access-token", ".oci",
+	// sops's default age key folder (its own documentation names it). The places outside the home that NixOS's secret
+	// managers write to are builtInDenySystem's.
+	".config/sops/age", ".config/sops-nix/secrets",
 	// Tego's own copy of the sign-ins `tego start` saves (internal/cli agentEnvRel): one line per variable, so the
 	// file is the credential. ADR 0067: the vendors' stores above are denied, and this
 	// copy of the same tokens is denied too.
 	".config/tego/agent.env",
+	// The folders `tego setup` keeps an agent's own login in, with that agent's settings and sessions beside it
+	// (internal/agentknow KeptLogins). The rules of the agent the login is for name the folder in fs.write, and the row then
+	// leaves their list (keptLoginOpened): every other agent of the account is refused it.
+	".local/share/tego/codex-chatgpt", ".local/share/tego/codex-api-key",
 	".mozilla/firefox", ".config/google-chrome", ".config/chromium",
 	".config/BraveSoftware", ".config/microsoft-edge", ".config/vivaldi", ".config/opera",
 	// Other channels and packagings of the same browsers: Chrome beta and unstable, Edge beta and dev,
@@ -93,11 +101,15 @@ var builtInDenyRead = []string{
 const (
 	envScanMaxDepth   = 6
 	envScanMaxEntries = 50000
-	// envScanMaxTime bounds the scan and the resolution of the files it finds together (I6): the project root
-	// is usually where the agent writes, so it chooses how many .env files there are and where each links, and
-	// one kernel walk through a planted chain of links costs 5 to 11 ms, up to six of them a resolution
-	// (resolvePath).
-	envScanMaxTime = 2 * time.Second
+	// envScanMaxLinks is how many .env files that are symlinks the scan resolves; a tree with more refuses the compile
+	// (builtIn). The kernel's walk of a link follows up to 40 more links of up to 4095 bytes each, so the agent that
+	// planted it sets what one resolution costs; a regular .env file sits in folders the scan listed, whose names it
+	// read, and costs a walk of them alone. 256 links each into a chain of 39 links of 3.9 KiB compile in 1 to 2 s
+	// here, warm, in a name-prediction compile, which walks each twice: under a tenth of the scans' guard
+	// (scanGuardTime), so the guard does not decide for a tree within the budget on a machine ten times slower. An
+	// honest tree has a few such links at most: none in this repository, none in any checkout on the development
+	// machine.
+	envScanMaxLinks = 256
 )
 
 // fs compiles the fs: section (R6, R7, R9, R10, E8, E9, E10) plus the
@@ -135,6 +147,7 @@ func (k *compiler) fs() {
 		// Attaching the list to the presence of fs: made the protection vanish silently
 		// on the most common contract shape, and made "unrestricted writes plus the
 		// credential denies" inexpressible.
+		b.findAgentsLinks(nil)
 		b.builtIn(nil) // no write entry exists, so nothing can be Unenforced
 		b.tegoOwn(ledger, nil)
 		b.nameEntries()
@@ -149,8 +162,9 @@ func (k *compiler) fs() {
 	}
 	b.userDW = b.resolveDenyWrite(c.FS.DenyWrite)
 	writes := b.writes(c.FS.Write, ledger)
-	b.compileDenyWrite(writes)
-	b.searchDenyWriteLinked(writes)
+	placed := newWriteIndex(writes, k.o.placeWork)
+	b.compileDenyWrite(placed)
+	b.searchDenyWriteLinked(placed)
 	b.declared(c.FS.Watch, "fs.watch", FSWatch, writes)
 	// SEMANTICS §1's tri-state, all three arms: absent -> the built-in list; `deny_read: []` ->
 	// disabled, and that is the route that warns (deny-read-disabled); populated -> the declared
@@ -234,7 +248,12 @@ func (b *fsBuilder) tegoOwn(ledger string, writes []writePath) {
 		if rp == "" || rp == "/" {
 			continue
 		}
-		if fi, err := os.Stat(rp); err != nil || !(fi.IsDir() || fi.Mode().IsRegular() && slices.Contains(files, p)) {
+		mode, err := statMode(rp, true)
+		if f := k.acc.failure("stat", rp, err); f != nil {
+			k.probeFailed(f) // "not there" would leave tego's own records out of the table
+			continue
+		}
+		if err != nil || !(mode == unix.S_IFDIR || mode == unix.S_IFREG && slices.Contains(files, p)) {
 			continue
 		}
 		if slices.ContainsFunc(added, func(a string) bool { return isAncestorOrSelf(a, rp) }) {
@@ -264,16 +283,20 @@ type fsBuilder struct {
 	k     *compiler
 	mt    *mountTable
 	rules []FSRule
+	// writeRows finds a write entry of rules by its path (writeEntry).
+	writeRows writeRows
 	// globs is what is left of the bounds of the compile's glob expansions, made at the first glob.
 	globs       *globBudget
 	writeGrants *fsplan.Grants
 	// declNames and builtInNames are the name entry candidates (ADR 0043) of the declared deny_read globs and of the
-	// built-in .env list; envEnd is when the .env scan's time limit ends, which compactionFacts keeps to.
+	// built-in .env list.
 	declNames, builtInNames []NameDenyRule
-	envEnd                  time.Time
 	// userDW is the contract's fs.deny_write entries (ADR 0071), resolved before the write entries are compiled: a
 	// write entry beneath one reopens it, which is no redundant entry (E10).
 	userDW []userDenyWrite
+	// heldSet is the built-in deny_write set's targetSet, which finds and charges the names of the fs.deny_write entries
+	// that are not there (holdDeclared).
+	heldSet *targetSet
 	// nameGlobWarns is the glob warning of each declared deny_read glob that became a name entry candidate, which
 	// laterCoveredWarnings rewrites once the caps kept its entry.
 	nameGlobWarns []nameGlobWarn
@@ -321,6 +344,7 @@ func (b *fsBuilder) writes(entries []string, ledger string) []writePath {
 	k := b.k
 	paths := make([]string, 0, len(entries))       // as declared: what E10's redundancy walk is about
 	resolved := make([]writePath, 0, len(entries)) // symlink-resolved: what every containment check is about
+	grants := make([]FSRule, 0, len(entries))
 	set := make(map[string]int, len(entries))
 	// Both sides of the R10 comparison are resolved, not just the entry: an admin who symlinks
 	// ledger_root onto a bigger disk inside the project would otherwise put the ledger inside a
@@ -330,15 +354,14 @@ func (b *fsBuilder) writes(entries []string, ledger string) []writePath {
 	// rewrite it can make a truncated ledger verify. It sat beside the ledger root until the anchor
 	// moved to ~/.tego, and an entry covering it then covered the ledger root too;
 	// with any other ledger_root, `fs.write: ["~"]` would otherwise hand the agent chain.log.
-	const moveOut = "move the contract and ledger_root outside every write entry, or narrow the entry"
 	// The contract is the file the next run reads (ADR 0059): an entry at or over it as declared or where its path
 	// leads, or over a directory holding a link its path's walk follows (below), would let the agent rewrite or
 	// repoint the contract its next run loads. Its directory and the directory its path led to were the targets, and
 	// only the links on the way to those were walked: fs.write [./agent.yaml] compiled, and so did an entry over the
 	// directory of a link in the middle of agent.yaml -> l1/x.yaml -> l2/real.yaml.
 	targets := []writeTarget{
-		k.r10Target("the run directory", ledger, moveOut),
-		k.r10Target("the contract file", k.contractWalked, moveOut),
+		k.r10Target("the run directory", ledger, "move ledger_root outside every write entry, or narrow the entry"),
+		k.r10Target("the contract file", k.contractWalked, k.contractFix()),
 		k.r10Target("the chain anchor", k.o.chainAnchor, "narrow the entry: the chain anchor must stay out of the agent's reach"),
 	}
 	// tego's runtime parent, $XDG_RUNTIME_DIR/tego, holds every run's private directory: a write entry over it
@@ -395,6 +418,7 @@ func (b *fsBuilder) writes(entries []string, ledger string) []writePath {
 	ownBinaries, pathShadows, own := k.ownBinaries(b.mt)
 	targets = append(targets, ownBinaries...)
 	k.backingFiles(b.mt, &own, targets)
+	k.rootOnlyOutcome(&own, entries)
 	// An overlay's layer beneath one of them shows its content: an entry at, over or inside the layer rewrites it.
 	for _, l := range own.layers {
 		t := k.r10Target(l.name, l.path, "name the folders the agent needs instead: an agent that can write here can replace tego, and the next run would run its code")
@@ -424,8 +448,15 @@ func (b *fsBuilder) writes(entries []string, ledger string) []writePath {
 				"the write entries", maxMountRows)
 	} else if len(entries) > 0 && own.unseen != "" {
 		// Fail closed: where compile cannot see every name of tego's binaries, no comparison shows an entry stays off them.
+		// A layer under /nix/ is the store of a NixOS test machine or a live image, an overlay whose lower layer the initrd
+		// mounted where only root can look (the NixOS row, round five); the cause and the line that works are said here.
+		hint := ""
+		if strings.Contains(own.unseen, "/nix/") {
+			hint = "; if this is a NixOS test machine or a live image, its /nix/store is an overlay: in a NixOS test set " +
+				"virtualisation.writableStore = false; in the machine's configuration (an installed system's store is not an overlay)"
+		}
 		k.ds.errorf(k.pos("fs.write.0"), CodeContradiction, "fs.write: %s, so no write entry can be shown to stay off tego's binaries (R10)", own.unseen).
-			fix("make the named binary candidate inspectable (fix inaccessible folders or broken links), install tego on a plain filesystem this compile can see, or remove the write or ask grants")
+			fix("make the named binary candidate inspectable (fix inaccessible folders or broken links), install tego on a plain filesystem this compile can see, or remove the write or ask grants%s", hint)
 	}
 	if len(entries) > 0 {
 		for _, t := range targets {
@@ -484,6 +515,15 @@ func (b *fsBuilder) writes(entries []string, ledger string) []writePath {
 		pos := k.pos(key)
 		p := k.abs(raw)
 		r := FSRule{Path: p, Kind: FSWrite, Access: AccessWriteSet, Raw: raw, Pos: pos, Resolved: k.resolve(p)}
+		if k.isProjectTemp(p) {
+			r.ProjectTemp = k.resolve(k.o.cwd)
+			if !k.projectTempFolders(pos, raw, p) {
+				continue
+			}
+		}
+		if !k.tegoFolder(pos, raw, p, r.Resolved) {
+			continue
+		}
 		_, err := os.Stat(p)
 		switch {
 		case err == nil:
@@ -496,7 +536,7 @@ func (b *fsBuilder) writes(entries []string, ledger string) []writePath {
 					fix("name the directory instead: fs.write: [%s] covers everything beneath it", globFreeDir(p))
 				continue
 			}
-			if missing := firstMissing(p); missing != p && !slices.Contains(k.o.plannedDirectories, p) {
+			if missing := firstMissing(p); missing != p && !slices.Contains(k.o.plannedDirectories, p) && r.ProjectTemp == "" {
 				k.pathMissing(pos, "fs.write %q: parent %s does not exist (run creates only the entry itself)", raw, missing).
 					fix("mkdir -p %s", filepath.Dir(p))
 				continue
@@ -541,7 +581,7 @@ func (b *fsBuilder) writes(entries []string, ledger string) []writePath {
 		if why := refusedFS(own.linked, r.Resolved); why != "" { // R10 by file identity: names no table lists
 			d := k.ds.errorf(pos, CodeContradiction, "fs.write %q%s: %s; a write through one of its other names would replace what the next run runs",
 				raw, resolvedNote(p, r.Resolved), why)
-			d.fix("install a fresh copy of tego with one name, outside every write entry (a copy is a new file; the installer, or cp, makes one), and run that one, leaving the other names, a backup's or a store's, as they are; or keep the write entries off that filesystem. A file only root may write is not refused while the agent is not root")
+			d.fix("install a fresh copy of tego with one name, outside every write entry (a copy is a new file; the installer, or cp, makes one), and run that one, leaving the other names, a backup's or a store's, as they are; or keep the write entries off that filesystem. A file only root may write is refused only where the agent may gain root's ids")
 			d.overlap = true
 		}
 		for _, target := range targets {
@@ -618,10 +658,19 @@ func (b *fsBuilder) writes(entries []string, ledger string) []writePath {
 		paths = append(paths, p)
 		resolved = append(resolved, writePath{declared: p, resolved: r.Resolved})
 		b.rules = append(b.rules, r)
+		grants = append(grants, r)
+	}
+	if !k.askScope { // a question names the place a write would reach, whatever led there
+		left := b.writeLinks(grants)
+		paths = slices.DeleteFunc(paths, func(p string) bool { return left[p] })
+		resolved = slices.DeleteFunc(resolved, func(w writePath) bool { return left[w.declared] })
+		b.rules = slices.DeleteFunc(b.rules, func(r FSRule) bool { return r.Kind == FSWrite && left[r.Path] })
+		maps.DeleteFunc(set, func(p string, _ int) bool { return left[p] })
 	}
 	regrants := b.denyWrite(resolved)
+	denied := b.denied()
 	for _, w := range resolved {
-		if b.reopens(w.resolved) {
+		if denied.strictlyAbove(w.resolved) {
 			regrants[w.declared] = true // nearest wins: it grants beneath an fs.deny_write entry (ADR 0071)
 		}
 	}
@@ -811,14 +860,26 @@ func resolvedNote(declared, resolved string) string {
 	return " (resolves to " + resolved + ")"
 }
 
+// madeForProgram reports whether p is a folder that rules name although another entry may cover it, because a run makes
+// a missing folder its fs.write names: one in the project's own .tego, where variables of the same rules point (TMPDIR,
+// the caches, an agent's own folder), or one a package manager fills (cargo stops at a target it has to make itself).
+func (k *compiler) madeForProgram(p string) bool {
+	switch filepath.Base(p) {
+	case "node_modules", "target", ".venv":
+		return true
+	}
+	return strings.HasPrefix(p, filepath.Join(filepath.Clean(k.o.cwd), ".tego")+"/")
+}
+
 // redundant warns on a write entry beneath another write entry (E10):
 // O(n·depth) by walking each path's ancestors against the set. An entry in
 // regrants is not redundant: it lies at or inside a built-in deny_write
 // target (R20), where it is the author's way of letting the agent write there,
-// and "remove the narrower entry" would take that back.
+// and "remove the narrower entry" would take that back; nor is one the run
+// makes for a program (madeForProgram).
 func (b *fsBuilder) redundant(paths []string, set map[string]int, regrants map[string]bool) {
 	for _, p := range paths {
-		if regrants[p] {
+		if regrants[p] || b.k.madeForProgram(p) {
 			continue
 		}
 		for anc := filepath.Dir(p); ; anc = filepath.Dir(anc) {
@@ -849,11 +910,11 @@ func (b *fsBuilder) declared(entries []string, key string, kind FSKind, writes [
 			}
 			// Baseline values retain their kernel walk. Cleaning before a symlink
 			// followed by '..' would silently hold a different object.
-			p, _ = WalkedPath(e.Expanded)
+			p, _ = k.walked(e.Expanded)
 		}
 		// A file whose own name holds a glob character ("lit[1].txt") is that file, not a pattern: an entry
 		// naming it read as a glob that matched nothing, and the file stayed readable.
-		_, literalErr := os.Lstat(p)
+		_, literalErr := k.look(p, false)
 		if kind == FSDenyRead {
 			k.namePredictionUnavailable(p, literalErr)
 		}
@@ -866,7 +927,8 @@ func (b *fsBuilder) declared(entries []string, key string, kind FSKind, writes [
 				continue
 			}
 			if b.globs == nil {
-				b.globs = newGlobBudget()
+				b.globs = newGlobBudget(k.scanGuard(scanGlob))
+				b.globs.probeFailed, b.globs.acc = k.probeFailed, k.acc
 			}
 			// A watch grants and withholds nothing; only a deny_read expansion decides a root tier's answers.
 			b.globs.cut = nil
@@ -880,7 +942,7 @@ func (b *fsBuilder) declared(entries []string, key string, kind FSKind, writes [
 			}
 			if stop != globWhole {
 				b.globCut(pos, key, raw, kind, stop, len(matches))
-				if kind == FSDenyRead {
+				if kind == FSDenyRead || stop == globTime || stop == globRefused {
 					continue
 				}
 			}
@@ -908,36 +970,75 @@ func (b *fsBuilder) declared(entries []string, key string, kind FSKind, writes [
 			continue
 		}
 		if _, err := os.Stat(p); err != nil {
-			k.pathMissing(pos, "%s %q: %s does not exist", key, raw, p).
-				fix("create it or remove the entry; run refuses to start for a missing %s entry", kind)
+			if missing(err) {
+				k.pathMissing(pos, "%s %q: %s does not exist", key, raw, p).
+					fix("create it or remove the entry; run refuses to start for a missing %s entry", kind)
+			} else {
+				k.pathMissing(pos, "%s %q: %s could not be looked at (%s)", key, raw, p, errnoText(err)).
+					fix("name a place this user may look at, or remove the entry")
+			}
 			continue
 		}
 		b.addDeclared(p, raw, pos, kind, writes)
 	}
 }
 
-// globCut says a glob's expansion stopped short of its bounds (compile_glob.go). A deny_read glob cut short is an
-// error: the files it did not reach would stay readable under an entry that names them, so the contract does not
-// compile, fail-closed. A watch glob cut short warns, since a watch grants and withholds nothing (SEMANTICS §7).
+// globCut says a glob's expansion stopped short of its bounds (compile_glob.go). A deny_read glob a count cuts short
+// is an error: the files it did not reach would stay readable under an entry that names them, so the contract does
+// not compile, fail-closed. A watch glob a count cuts short warns, since a watch grants and withholds nothing
+// (SEMANTICS §7). An expansion still running when the scans' guard ends refuses the compile for either kind: the
+// clock never decides which files a glob covers. A folder it could not list is named, with why: one of another
+// account's this user may not list is the error of this user's own run, and, in a table that answers root-tier
+// predictions alone (RootTiersOnly), the prediction's unknown, since root lists it (ADR 0043); a listing the machine
+// failed says to compile again.
 func (b *fsBuilder) globCut(pos Pos, key, raw string, kind FSKind, stop globStop, found int) {
-	why := ""
+	why, fix := "", "name the directory that holds the files instead (a directory entry covers everything beneath it)"
 	switch stop {
+	case globRefused:
+		return // the probe's refusal says why (probeRefusal)
 	case globEntries:
 		why = "read the " + strconv.Itoa(globScanMaxEntries) + " directory entries all of this compile's globs may read, and left more unread"
 	case globTime:
-		why = "ran out of the " + globScanMaxTime.String() + " all of this compile's globs may take"
+		b.k.scanOutOfTime(pos, key+" "+strconv.Quote(raw)+": the glob's expansion (all of this compile's globs share the limit)", fix)
+		return
 	case globMatches:
 		why = "matched more than the " + strconv.Itoa(globMaxMatches) + " files all of this compile's globs may cover"
 	case globUnread, globWhole:
-		why = "could not list a directory it reached whole"
+		u := b.globs.unread
+		if u.denied && b.k.o.rootTiersOnly {
+			return // the expansion told the prediction of the folder (namePredictionUnavailable)
+		}
+		why = "could not list " + u.dir + " (" + errnoText(u.err) + ")"
+		if !u.denied {
+			fix = "compile again; if it is refused again, find what keeps the kernel from listing " + u.dir +
+				": a FUSE mount whose daemon has ended answers ENOTCONN (unmount it), and memory, open files, a disk's or a network file system's errors the rest"
+		}
 	}
 	if kind == FSDenyRead {
 		b.k.ds.errorf(pos, CodeUnenforced, "%s %q: the glob's expansion %s, so a file it matches would not be denied", key, raw, why).
-			fix("name the directory that holds the files instead (a directory entry covers everything beneath it)")
+			fix("%s", fix)
 		return
 	}
 	b.k.ds.warnf(pos, CodeGlobNoMatch, "%s %q: the glob's expansion %s, so it covers only the %d file(s) found before it stopped", key, raw, why, found).
-		fix("name the directory that holds the files instead (a directory entry covers everything beneath it)")
+		fix("%s", fix)
+}
+
+// missing reports whether err, a stat's, says nothing is at the path: ENOENT, or a name on the way that is no folder.
+func missing(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOTDIR)
+}
+
+// errnoText is err's text without the path an *fs.PathError repeats, and a partial listing's as "listed only in part".
+func errnoText(err error) string {
+	var partial *partialListError
+	if errors.As(err, &partial) {
+		return "listed only in part: " + partial.err.Error()
+	}
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err.Error()
+	}
+	return err.Error()
 }
 
 func (b *fsBuilder) addDeclared(p, raw string, pos Pos, kind FSKind, writes []writePath) {
@@ -959,8 +1060,11 @@ func (b *fsBuilder) addDeclared(p, raw string, pos Pos, kind FSKind, writes []wr
 	b.rules = append(b.rules, r)
 }
 
-// builtIn adds the built-in deny_read list: existing entries only, never a
-// diagnostic for a missing one.
+// builtIn adds the built-in deny_read list: a row for each entry that is there, an absent row for one that is not
+// (absentBuiltIn), never a diagnostic for a missing one. A walk the path's own answer ends otherwise (a loop, a name
+// past the kernel's limits, a folder of another owner's or one a security module refuses) is held as one that is
+// there, where its walk leads, so no answer of the path's leaves an entry without a row; a stat the machine failed,
+// or a folder of the agent's own that may not be searched, refuses the compile (access.failure).
 func (b *fsBuilder) builtIn(writes []writePath) {
 	have := b.denyReadPaths()
 	for _, rel := range builtInDenyRead {
@@ -968,15 +1072,32 @@ func (b *fsBuilder) builtIn(writes []writePath) {
 			break
 		}
 		p := filepath.Join(b.k.o.home, rel)
-		if _, err := os.Stat(p); err != nil {
-			b.k.namePredictionUnavailable(p, err)
-			b.absentBuiltIn(p, writes)
+		if b.keptLoginOpened(p) {
 			continue
+		}
+		if _, err := statMode(p, true); err != nil {
+			if f := b.k.acc.failure("stat", p, err); f != nil {
+				b.k.probeFailed(f)
+				continue
+			}
+			b.k.namePredictionUnavailable(p, err)
+			if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
+				b.absentBuiltIn(p, writes, have)
+				continue
+			}
 		}
 		b.addBuiltIn(p, writes, have)
 	}
-	end := time.Now().Add(envScanMaxTime)
-	b.envEnd = end
+	for _, p := range b.k.existingSystemRows() {
+		b.addBuiltIn(p, writes, have)
+		b.k.rt.BuiltInRows = append(b.k.rt.BuiltInRows, p)
+	}
+	// The project root is usually where the agent writes, so it chooses how many .env files there are and where each
+	// links, and the kernel's walk through a link costs what the chain of links behind it makes it (a few ms through 39
+	// links of 4 KiB). So the tree decides what the scan does: more than envScanMaxLinks links refuse the compile
+	// before any is resolved, on every machine alike. The scan's guard covers the listing and the resolution together
+	// (I6), as the backstop for what no count bounds (a slow disk).
+	guard := b.k.scanGuard(scanEnv)
 	roots := envScanRoots(b.k.rt.ContractPath, b.k.o.cwd)
 	b.envNames(b.envNameScopes(roots))
 	// A write entry of the top-level contract file at a .env file the scan finds drops it from the list (ADR 0043
@@ -987,15 +1108,27 @@ func (b *fsBuilder) builtIn(writes []writePath) {
 			topWrites[r.Resolved] = true
 		}
 	}
-	envs, cut, late, unread := envFiles(roots, end, b.k.namePredictionUnavailable)
-	unresolved := 0
-	for i, p := range envs {
-		if time.Now().After(end) {
-			late, unresolved = true, len(envs)-i
+	// Each root is listed where its walk lands: a listing follows no final link, and a working folder can be spelled
+	// through one (a shell's keeps the link it was entered by).
+	listed := make([]string, 0, len(roots))
+	for _, r := range roots {
+		listed = append(listed, b.k.place(r))
+	}
+	found := envFiles(b.k.acc, listed, guard, b.k.namePredictionUnavailable)
+	for _, f := range found.failed {
+		b.k.probeFailed(f)
+	}
+	cut, late, unread := found.cut, found.late, found.unread
+	b.k.envTemplates = found.templates
+	if len(b.builtInNames) > 0 {
+		b.builtInNames = BuiltInEnvEntries(b.builtInNames[0].Scopes, found.templates...)
+	}
+	overLinks := found.links > envScanMaxLinks
+	for _, p := range found.files {
+		if late = late || guard.over(); late || overLinks {
 			break
 		}
 		res := b.k.resolve(p)
-		b.k.walkCut(p)
 		if topWrites[res] && b.envWriteDrop(p, res) {
 			continue
 		}
@@ -1018,14 +1151,26 @@ func (b *fsBuilder) builtIn(writes []writePath) {
 			strings.Join(roots, " and "), unread[0], more).
 			fix("name the .env files in fs.deny_read, or make the directory readable")
 	}
-	if late {
-		left := ""
-		if unresolved > 0 {
-			left = ", with " + strconv.Itoa(unresolved) + " of the " + strconv.Itoa(len(envs)) + " .env files it found not yet resolved"
-		}
-		b.k.ds.warnf(b.k.cpos, CodeUnenforced, "the built-in deny_read scan for .env files under %s ran out of its time limit, %s%s, so a .env file it did not reach is not in the list and nothing refuses reading it",
-			strings.Join(roots, " and "), envScanMaxTime, left).
-			fix("name the .env files in fs.deny_read, and look for what slows the scan: many .env names, or .env links through long chains of links")
+	// The clock never decides which .env files are in the list: a scan still listing or resolving when its guard ends
+	// refuses the compile. (Until 2026-12-18 it went on with the files reached in 2 s and a warning.) What ends either
+	// refusal is less to list and resolve under the roots, nothing else: the scan reads every .env file there whatever
+	// fs.deny_read names, so the advice says that, and that an agent that writes there can have planted them. Links
+	// past the budget are a count of the tree, which a listing the guard cut short only lowers, so they are the reason
+	// given when both hold.
+	where := strings.Join(roots, " and ")
+	if overLinks {
+		b.k.scanOverBudget(b.k.cpos, "the built-in deny_read scan for .env files under "+where,
+			strconv.Itoa(found.links)+" .env files that are symlinks, more than the "+strconv.Itoa(envScanMaxLinks)+" it resolves",
+			"remove the .env links under "+where+" that were planted there (an agent that may write there can make thousands, each "+
+				"through a long chain of links), or, if the links are yours, replace them with the files. The refusal comes back at "+
+				"every compile until they are gone, a run of this contract cannot remove them because it is refused before it "+
+				"starts, and naming the files in fs.deny_read does not end it: the scan counts them all the same")
+	} else if late {
+		b.k.scanOutOfTime(b.k.cpos, "the built-in deny_read scan for .env files under "+where,
+			"remove what slows the scan under "+where+": .env files or links to them that were planted there (an agent that may write there can "+
+				"make thousands, each through a long chain of links), or folders with very many entries. The refusal comes back at every compile "+
+				"until they are gone, a run of this contract cannot remove them because it is refused before it starts, and naming the files in "+
+				"fs.deny_read does not end it: the scan lists and resolves them all the same")
 	}
 }
 
@@ -1034,7 +1179,7 @@ func (b *fsBuilder) builtIn(writes []writePath) {
 // gets one rule, not two: the duplicate would decide identically but be printed twice and carried into the
 // ledger's rule field twice. A set, not a scan of the table per entry: the .env scan finds up to
 // envScanMaxEntries files where the agent writes, and a scan each made that quadratic, 49000 planted
-// .env.<n> files spending the scan's whole time limit on it.
+// .env.<n> files costing the compile seconds for it.
 func (b *fsBuilder) denyReadPaths() map[string]bool {
 	have := map[string]bool{}
 	for i := range b.rules {
@@ -1089,23 +1234,35 @@ func (b *fsBuilder) grants(writes []writePath) *fsplan.Grants {
 // the file the link reaches, so that is the name to leave ungranted, and a login writing through the link makes its
 // file there. A row whose name a write entry covers is left out: the write
 // grant reaches it whatever the ruleset enumerates, and compile already warns for one that exists there; one an
-// exec.allow directory covers is left out after exec() (denyReadUnderExecDirs).
-func (b *fsBuilder) absentBuiltIn(p string, writes []writePath) {
+// exec.allow directory covers is left out after exec() (denyReadUnderExecDirs). A row whose name is there but whose
+// walk no placement ends (a link no walk places) is held as one that is there (addBuiltIn); one beneath a file has no
+// name anything can be made at.
+func (b *fsBuilder) absentBuiltIn(p string, writes []writePath, have map[string]bool) {
 	if !filepath.IsAbs(p) {
 		return
 	}
-	res, ok := danglingPlace(p)
+	res, ok := b.k.danglingPlace(p)
 	if !ok {
-		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+		_, err := statMode(p, false)
+		if f := b.k.acc.failure("lstat", p, err); f != nil {
+			b.k.probeFailed(f)
 			return
 		}
-		res = b.k.resolve(p)
+		switch {
+		case errors.Is(err, unix.ENOENT):
+			res = b.k.resolve(p)
+		case errors.Is(err, unix.ENOTDIR):
+			return
+		default:
+			b.addBuiltIn(p, writes, have)
+			return
+		}
 	}
 	if res == "" || !filepath.IsAbs(res) {
 		return
 	}
 	b.k.walkCut(res) // the place's walk: absentAt stops at a directory it may not search
-	at, ok := absentAt(res)
+	at, ok := absentAt(res, b.k.look)
 	if !ok {
 		return
 	}
@@ -1131,6 +1288,9 @@ func (b *fsBuilder) unenforced(r *FSRule, writes []writePath) {
 			d := b.k.ds.errorf(r.Pos, CodeContradiction, "deny_read %s%s is also a write entry (%s)",
 				r.Path, resolvedNote(r.Path, r.Resolved), w.declared)
 			d.fix("deny a path beneath the write entry, or drop one of the two")
+			if r.BuiltIn && b.keptLogin(r.Path) {
+				d.fix("name %s in fs.write of the rules file itself, not in one it extends: this is the folder of one agent's login", w.declared)
+			}
 			d.overlap = true
 			return
 		}
@@ -1169,8 +1329,11 @@ func (b *fsBuilder) metaDeclared(r *FSRule, pos Pos) {
 // (SEMANTICS §2 "Identity").
 func (b *fsBuilder) meta(r *FSRule, fi os.FileInfo, path string, pos Pos) {
 	r.Device = deviceOf(fi)
-	// ADR 0043 D6 (d): what a covered file's row may be compacted on, from the Lstat already made.
-	r.Regular, r.Nlink = fi.Mode().IsRegular(), nlinkOf(fi)
+	// ADR 0043 D6 (d): what a covered file's row may be compacted on, from the Lstat already made. A folder's link
+	// count is its number of subfolders: it moves whenever a run makes one, so the table holds none.
+	if r.Regular = fi.Mode().IsRegular(); r.Regular {
+		r.Nlink = nlinkOf(fi)
+	}
 	m, isPoint, ok := b.mt.lookup(path)
 	if !ok {
 		return
@@ -1185,11 +1348,11 @@ func (b *fsBuilder) meta(r *FSRule, fi os.FileInfo, path string, pos Pos) {
 	note := resolvedNote(r.Path, path)
 	switch {
 	case r.IsMountPoint:
-		b.k.ds.warnf(pos, CodeMountWarning, "%s%s is a mount point (%s): the rule applies to the mounted filesystem's root", r.Path, note, m.fstype).info()
+		b.k.ds.warnf(pos, CodeMountWarning, "%s%s is a mount point (%s): the rule applies to the mounted filesystem's root", r.Path, note, m.fstype).plainNote()
 	case r.Overlay:
-		b.k.ds.warnf(pos, CodeMountWarning, "%s%s is on an overlay filesystem: rules on its upper or lower layers never apply to the merged tree", r.Path, note)
+		b.k.ds.warnf(pos, CodeMountWarning, "%s%s is on an overlay filesystem: rules on its upper or lower layers never apply to the merged tree", r.Path, note).ofLevel() // true of every path of a container
 	case r.Btrfs:
-		b.k.ds.warnf(pos, CodeMountWarning, "%s%s is on btrfs: subvolumes carry their own device numbers", r.Path, note)
+		b.k.ds.warnf(pos, CodeMountWarning, "%s%s is on btrfs: subvolumes carry their own device numbers", r.Path, note).ofLevel()
 	}
 }
 
@@ -1228,6 +1391,19 @@ type heldName struct {
 	link      bool
 }
 
+// contractFix is what to do where a write entry holds the contract file. Saved rules lie where an agent in its project
+// cannot write them, so what is wrong there is the folder the run starts in, the home folder most often.
+func (k *compiler) contractFix() string {
+	contract := k.resolve(k.rt.ContractPath)
+	switch {
+	case k.m == nil || k.m.Registry.Value == "" || !isAncestorOrSelf(k.resolve(k.registryDir(k.m.Registry.Value, "agents")), contract):
+		return "save the rules where the agent cannot write them, then start them by name: tego rules import <file>, tego run <name>; or narrow the entry"
+	case k.o.cwd != "" && isAncestorOrSelf(k.resolve(k.o.cwd), contract):
+		return "go to the agent's project first (cd <its folder>): ./ is the folder you are in, " + k.o.cwd + " now, and it holds the saved rules; or narrow the entry"
+	}
+	return "narrow the entry: the saved rules must stay out of the agent's reach"
+}
+
 // r10Target is the target declared, placed by its walk (walkTarget): where the kernel's walk of it lands, its
 // directories made or not yet and a final symlink leading nowhere yet followed to where it leads, since
 // the target's loader follows it, whether or not /proc is mounted; and every name the walk
@@ -1238,7 +1414,7 @@ func (k *compiler) r10Target(name, declared, fix string) writeTarget {
 	if declared != "" {
 		declared = k.asWalked(declared)
 	}
-	w := walkTarget(declared)
+	w := k.walkTarget(declared)
 	t := writeTarget{name: name, declared: declared, path: w.place, fix: fix, placed: w.placed}
 	for _, l := range w.links {
 		t.held = append(t.held, heldName{name: l, dir: filepath.Dir(l), link: true})
@@ -1305,23 +1481,27 @@ func envScanRoots(contractPath, cwd string) []string {
 // envFiles lists .env and .env.* files under roots, skipping example files and dependency directories,
 // breadth first from every root at once, envScanMaxDepth levels below each, and reading at most
 // envScanMaxEntries directory entries in all; cut says entries were left unread, late that the scan stopped
-// at end. A directory reached twice, a working directory inside the contract's for one, is read once. The
+// at the guard's end. A directory reached twice, a working directory inside the contract's for one, is read once. The
 // roots are usually where the agent writes, so each directory is read through listDir with what is
 // left of that budget (I6): filepath.WalkDir read every entry of a directory before any bound was checked,
-// so a directory of millions of cheap hard links was listed in full. The files come sorted, symlinks last:
-// resolving a symlink is where a planted chain of links costs time, so the regular .env files found are
-// resolved before any link, and a plant of links, however slow each is, cannot spend the caller's time
-// limit before them.
+// so a directory of millions of cheap hard links was listed in full. The files come sorted, symlinks last and
+// counted: resolving a symlink is where a planted chain of links costs time, so the caller holds their number to
+// envScanMaxLinks before it resolves any.
 //
-// unread names each directory the scan listed only in part, or, of the operator's own, could not open, with
-// the error: a .env file in it is missed as surely as one past the budget. As the deny-write search's
-// unlisted, a directory that is gone or no longer a directory is not one, and neither is another user's
-// directory the operator cannot open, since the agent, running as the operator, cannot list it either.
+// unread names each directory the scan listed only in part, or, of the agent's own, could not open, with the error: a
+// .env file in it is missed as surely as one past the budget (envDirUnread). A directory of the agent's own whose mode
+// takes its owner's read or search away refuses the compile instead (failed, access.refused).
 //
 // failed, when not nil, is told every directory that could not be listed, with the error: an offline root-tier
 // prediction passes compiler.namePredictionUnavailable, since root lists another user's directory too and finds the
 // .env files and links in it (ADR 0043).
-func envFiles(roots []string, end time.Time, failed func(path string, err error)) (out []string, cut, late bool, unread []string) {
+func envFiles(a *access, roots []string, guard scanGuard, failed func(path string, err error)) envListing {
+	var (
+		out, unread []string
+		cut, late   bool
+		failedLooks []error
+		templates   []string
+	)
 	type dir struct {
 		path  string
 		depth int
@@ -1344,16 +1524,22 @@ func envFiles(roots []string, end time.Time, failed func(path string, err error)
 			cut = true
 			break
 		}
-		if time.Now().After(end) {
+		if guard.over() {
 			late = true
 			break
 		}
-		es, more, err := listDir(d.path, left)
+		es, more, err := listStored(d.path, left)
 		if err != nil && failed != nil {
 			failed(d.path, err)
 		}
-		if err != nil && envDirUnread(d.path, err) {
-			unread = append(unread, d.path+" ("+listErrText(err)+")")
+		if err != nil {
+			note, lookErr := envDirUnread(a, d.path, err)
+			if note != "" {
+				unread = append(unread, note)
+			}
+			if lookErr != nil && len(failedLooks) < maxProbeRefusals {
+				failedLooks = append(failedLooks, lookErr)
+			}
 		}
 		left -= len(es)
 		cut = cut || more
@@ -1371,25 +1557,69 @@ func envFiles(roots []string, end time.Time, failed func(path string, err error)
 				} else {
 					out = append(out, p)
 				}
+			} else if e.Type().IsRegular() && isEnvTemplate(e.Name()) {
+				templates = append(templates, e.Name())
 			}
 		}
 	}
 	sort.Strings(out)
 	sort.Strings(links)
-	return append(out, links...), cut, late, unread
+	sort.Strings(templates)
+	templates = slices.Compact(templates)
+	return envListing{files: append(out, links...), links: len(links), cut: cut, late: late, unread: unread, failed: failedLooks,
+		templates: templates[:min(len(templates), envTemplatesMax)]}
 }
 
-// envDirUnread reports whether listDir's err on dir left a .env file there unfound that the agent may read.
-func envDirUnread(dir string, err error) bool {
+// envListing is what envFiles found: files, sorted, the symlinks among them last (links of them); cut says entries
+// were left unread, late that the scan's guard ended the listing, unread the directories listed only in part, failed
+// the first unread directories that refuse the compile, as many as its refusal names (envDirUnread); templates the
+// names of the template files among the regular ones (isEnvTemplate), at most envTemplatesMax.
+type envListing struct {
+	files     []string
+	links     int
+	cut, late bool
+	unread    []string
+	failed    []error
+	templates []string
+}
+
+// envDirUnread is the note for a directory listDir's err left unlisted when a .env file there could be unfound and
+// readable to the agent, "" for none: one that is gone or no directory is not one, and neither is another account's
+// that this user may not search either, since nothing in it opens by its name. failed refuses the compile: a directory
+// of the agent's own whose mode takes its owner's read or search away (access.refused), one a second look finds there
+// after all (access.answerHolds), or a look at the directory's owner the machine failed, which would lose the note.
+func envDirUnread(a *access, dir string, err error) (note string, failed error) {
 	var partial *partialListError
-	if errors.As(err, &partial) {
-		return true
-	}
-	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
-		return false
+	switch {
+	case errors.As(err, &partial):
+		return dir + " (" + listErrText(err) + ")", nil
+	case errors.Is(err, unix.ENOENT):
+		return "", nil
+	case errors.Is(err, unix.ENOTDIR), errors.Is(err, unix.ELOOP):
+		// No folder there, or a link in its place: the folder's own answer where a second look gives it too
+		// (access.answerHolds), else the tree changed under the scan, which refuses the compile.
+		return "", a.failureOf("open", dir, err, needList)
+	case permission(err):
+		d := a.refused("open", dir, err, needList)
+		switch {
+		case d.refusal != nil:
+			return "", d.refusal
+		case d.other && !d.searchable:
+			return "", nil
+		case d.other:
+			return dir + " (" + listErrText(err) + "; another account's folder that this user may search, so a .env file in it " +
+				"is still reachable by its name)", nil
+		}
+		return dir + " (" + listErrText(err) + ")", nil
 	}
 	var st unix.Stat_t
-	return unix.Lstat(dir, &st) == nil && int(st.Uid) == os.Geteuid()
+	if err := retrying(func() error { return sysLstat(dir, &st) }); err != nil {
+		return "", a.failure("lstat", dir, err)
+	}
+	if !a.owns(st.Uid) {
+		return "", nil
+	}
+	return dir + " (" + listErrText(err) + ")", nil
 }
 
 // listErrText is listDir's error without the path an *fs.PathError repeats.
@@ -1405,14 +1635,14 @@ func listErrText(err error) string {
 	return "could not open: " + err.Error()
 }
 
-// isEnvFile is the built-in .env scan's predicate, case-exact: `.env`, and `.env.<x>` but the example files. It
-// is made of the built-in name entries' own literals and exceptions (ADR 0043), so the two cannot drift
-// (FuzzEnvNameRuleMatchesScan).
+// isEnvFile is the built-in .env scan's predicate, case-exact: `.env`, and `.env.<x>` but the example files and the
+// templates. It is made of the built-in name entries' own literals and exceptions (ADR 0043), so the two cannot
+// drift (FuzzEnvNameRuleMatchesScan).
 func isEnvFile(name string) bool {
 	if name == builtInEnvExact {
 		return true
 	}
-	return strings.HasPrefix(name, builtInEnvPrefix) && !slices.Contains(builtInEnvExcept, name)
+	return strings.HasPrefix(name, builtInEnvPrefix) && !slices.Contains(builtInEnvExcept, name) && !isEnvTemplate(name)
 }
 
 // denyReadUnderExecDirs extends R4 to exec.allow directory grants. An exec grant carries READ_FILE as well
@@ -1460,7 +1690,8 @@ func (k *compiler) denyReadUnderExecDirs() {
 				dnote := resolvedNote(d, dir.resolved)
 				k.ds.warnf(r.Pos, CodeUnenforced, "deny_read %s%s is unenforced in the landlock tier: exec.allow grants %s%s, which carries read access to its whole subtree",
 					r.Path, resolvedNote(r.Path, r.Resolved), d, dnote).
-					fix("pin a root tier, name the binaries instead of the directory, or move the secret outside %s%s", d, dnote).only(backend.TierLandlock)
+					fixByLevels("pin a root tier, name the binaries instead of the directory, or move the secret outside %s%s",
+						"name the binaries instead of the directory, or move the secret outside %s%s", d, dnote).only(backend.TierLandlock)
 			}
 		}
 	}
@@ -1507,7 +1738,7 @@ func (k *compiler) execInsideDenyRead() {
 			}
 			k.ds.warnf(r.Pos, CodeUnenforced, "deny_read %s%s does not cover exec grant %s%s in the landlock tier: an exec grant carries read access, so %s readable",
 				r.Path, resolvedNote(r.Path, r.Resolved), rawOr(x.Raw, x.Path), resolvedNote(x.Path, x.Resolved), what).
-				fix("pin a root tier, or install the binary outside %s", r.Path).only(backend.TierLandlock)
+				fixByLevels("pin a root tier, or install the binary outside %s", "install the binary outside %s", r.Path).only(backend.TierLandlock)
 		}
 	}
 }

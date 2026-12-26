@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -23,6 +23,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/runtime/dnsbroker"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 	"golang.org/x/net/dns/dnsmessage"
@@ -305,6 +306,7 @@ reportWait:
 				scope = filepath.Join("/sys/fs/cgroup", path)
 			}
 		}
+		scope = testutil.RunScopeDir(scope) // the descendant sits in the run's agent leaf; cgroup.kill and the name are the scope's
 		if filepath.Base(scope) != identity.RunScope(identity.RunID(filepath.Base(dir))) {
 			t.Fatalf("descendant scope%s does not name run%s", scope, dir)
 		}

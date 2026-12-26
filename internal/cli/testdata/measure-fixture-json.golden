@@ -1,0 +1,6 @@
+exit=0
+stdout:
+{"run":"r-3f9c2a1b-0dllq06ts7400-k7m2pq","agent":"retriever","steps":20,"refused":1,"tokens_in":58000,"tokens_out":2420,"cache_read":97280,"cache_write":10240,"est_cost_usd":0,"est_cost":"$0.00 est. (20 unpriced)","unpriced_responses":20,"responses":20,"wall":"25.642s","wall_ns":25642250000,"idle_max":"1.7s","idle_max_ns":1700250000,"repeats":1,"alternates":0,"events":98,"ended":true,"end_reason":"limit","live":false}
+
+stderr:
+tego measure: no price table at <prices>; cost is not estimated [not-found]

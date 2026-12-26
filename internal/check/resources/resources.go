@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package resources renders run_end.resources, what the run's cgroup said the run used, for the two views
 // that show it: `tego measure` as rows of its table and `tego status` as one line under its table.

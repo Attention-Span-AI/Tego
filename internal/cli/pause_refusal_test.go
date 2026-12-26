@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -14,6 +14,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/liveblock"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -93,8 +94,10 @@ func TestPauseCommandsReportDamageAndConfirmation(t *testing.T) {
 					t.Fatal(err)
 				}
 				ready := make(chan error, 1)
+				// The request arrives when the command has written it; the wait ends then, or at the test's deadline.
+				waitCtx := testutil.Context(t)
 				go func() {
-					for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+					for ; waitCtx.Err() == nil; time.Sleep(time.Millisecond) {
 						o, err := liveblock.Read(dir, id)
 						if err != nil || o.Serial < serial {
 							continue

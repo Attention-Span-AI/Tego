@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -25,6 +25,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/control/runact"
 	"github.com/attention-span-ai/tego/internal/liveblock"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
+	"github.com/attention-span-ai/tego/pkg/spec/subpath"
 )
 
 // The event details page (/runs/<run>/lines/<seq>): one ledger line in plain words, the exact line as written, the
@@ -133,6 +134,10 @@ func lineVerdict(e ledgerview.Event) (class, icon, word string) {
 		return "neutral", "i-eye", "Not counted" // a repeated ask or an answer with no ask is no question and no answer
 	case e.Refused():
 		return "refused", "i-ban", "Refused"
+	case e.Verdict == "allow" && e.Kind == "exec":
+		// Tego decides whether a program may start; whether it then worked is its own result, which the record does
+		// not hold (the Glossary's Allowed to start).
+		return "allowed", "i-check", "Allowed to start"
 	case e.Verdict == "allow":
 		return "allowed", "i-check", "Allowed"
 	case e.Verdict == "ask", e.Kind == "ask" && e.Verdict == "":
@@ -174,7 +179,7 @@ func ctxRowOf(e ledgerview.Event, class, icon, word string) ctxRow {
 		var p rowPayload
 		if json.Unmarshal([]byte(e.Raw), &p) == nil {
 			// What was answered, never the line's own summary ("q-… by uid:1000 pid:…, not approved").
-			r.Title = mask(p.Target)
+			r.Title = mask(record.AskTargetWords(p.AskRule, p.Target))
 		}
 	}
 	r.Text = cutMiddle(r.Title, 90)
@@ -298,7 +303,7 @@ type heldView struct {
 func (v *actView) Liftable() []liveOut {
 	var out []liveOut
 	for _, o := range v.Live {
-		if o.OK && o.State != ledgerview.LiveEnded {
+		if o.OK && !o.Pending && o.State != ledgerview.LiveEnded { // one never answered cannot be shown to be the change's own
 			out = append(out, o)
 		}
 	}
@@ -317,6 +322,8 @@ type liveOut struct {
 	// State is livestatus's word ("" before settleLive); Before and After frame the run's name in the line ("Live now
 	// on " this run ", in force since line #412"); Title is livestatus's sentence.
 	State, Before, After, Title string
+	// Unknown is a placement whose answer never came, on a run whose live blocks cannot be read now (settleBegun).
+	Unknown bool
 }
 
 // Chip is the badge class the outcome's state wears on the Saved panel: in force (or partly, refusing changes) is the
@@ -468,7 +475,7 @@ func (s *Server) eventDetail(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	d := eventData{Numbers: snapshotNumbers(snap), Run: rr, Ev: at, Before: before, After: after, CSRF: s.csrf, Reads: readContextOf(rr, s.signals(snap.Runs).ownOf(rr))}
+	d := eventData{Numbers: snapshotNumbers(snap), Run: rr, Ev: at, Before: before, After: after, CSRF: s.csrf, Reads: s.signals(snap.Runs).readContext(rr)}
 	if len(before) > 0 {
 		d.Prev = &before[len(before)-1]
 	}
@@ -491,7 +498,8 @@ func (s *Server) eventDetail(w http.ResponseWriter, r *http.Request) {
 	d.setGuard(&at)
 	s.fillLineAct(r.Context(), &d, q)
 	c := s.chromeOf(snap, "Line #"+strconv.FormatUint(seq, 10)+" · "+shortRun(run), "runs")
-	c.Host, c.Ledger, c.CSRF, c.Preview = s.host, s.cfg.Ledger, s.csrf, s.cfg.Preview
+	s.shell(&c)
+	s.askFirst(&c, snap, rr.ID)
 	if fw, ok := w.(*flashWriter); ok {
 		c.Flash = fw.flash
 	}
@@ -650,6 +658,7 @@ func (s *Server) settleLive(v *actView, rr *ledgerview.Run) {
 	s.heldLive(v, rr)
 	for i := range v.Live {
 		o := &v.Live[i]
+		o.Unknown = s.settleBegun(&o.LiveResult)
 		if !o.OK {
 			continue
 		}
@@ -678,6 +687,25 @@ func (s *Server) settleLive(v *actView, rr *ledgerview.Run) {
 	}
 }
 
+// settleBegun looks up what became of a placement whose answer never came (rules.LiveResult.Pending): a block the run's
+// overlay holds now is said as placed, with its state, and one it does not hold as not there now. It reports whether it
+// could not be told. The page asks again each time it is shown, so a write that lands late is said once it is there.
+func (s *Server) settleBegun(l *rules.LiveResult) (unknown bool) {
+	if l.OK || !l.Pending || l.Lift {
+		return false
+	}
+	lb, err := runact.Live(s.cfg.Ledger, l.Run)
+	if err != nil {
+		return true
+	}
+	if serial, held := lb.Serials[l.Block]; held {
+		l.OK, l.Serial, l.Err = true, serial, ""
+		return false
+	}
+	l.Err = "no answer came in time, and the run does not hold it now"
+	return false
+}
+
 // heldLive finds the live block of the line's run that already covers the line: a path, read or write block
 // on the file or a folder above it (a read is not covered by a write block, nor a write by a read block), a block of
 // the program by path or name, or of the destination or its host. When one is there, the panel shows it with its state
@@ -692,21 +720,7 @@ func (s *Server) heldLive(v *actView, rr *ledgerview.Run) {
 	if err != nil || len(lb.Blocks) == 0 {
 		return
 	}
-	covers := func(kind, value string) bool {
-		switch p.Kind {
-		case "read", "write":
-			if kind != "path" && kind != p.Kind {
-				return false
-			}
-			dir := strings.TrimSuffix(value, "/")
-			return dir != "" && (p.What == dir || strings.HasPrefix(p.What, dir+"/"))
-		case "exec":
-			return kind == "exec" && (value == p.Program || value == path.Base(p.Program))
-		case "net":
-			return kind == "net" && (value == p.Dest || p.Host != "" && value == p.Host)
-		}
-		return false
-	}
+	covers := func(kind, value string) bool { return liveBlockCovers(p, kind, value) }
 	now := s.cfg.Now()
 	facts := ledgerview.LiveFactsOf(rr)
 	for _, b := range lb.Blocks {
@@ -728,6 +742,23 @@ func (s *Server) heldLive(v *actView, rr *ledgerview.Run) {
 		v.LiveKind, v.LiveValue, v.LiveShown, v.LiveNote = "", "", "", ""
 		return
 	}
+}
+
+// liveBlockCovers reports whether a live block of this kind and value covers the line the plan is made from. A block on
+// a folder covers the paths beneath it, and a block on / covers every path.
+func liveBlockCovers(p *rules.ActPlan, kind, value string) bool {
+	switch p.Kind {
+	case "read", "write":
+		if kind != "path" && kind != p.Kind {
+			return false
+		}
+		return subpath.Within(p.What, value)
+	case "exec":
+		return kind == "exec" && (value == p.Program || value == path.Base(p.Program))
+	case "net":
+		return kind == "net" && (value == p.Dest || p.Host != "" && value == p.Host)
+	}
+	return false
 }
 
 // liveOutWords is an outcome's line around its run's name, by its state now.
@@ -777,7 +808,10 @@ func (s *Server) eventPost(w http.ResponseWriter, r *http.Request, rr *ledgervie
 	}
 	f := r.PostForm
 	if f.Get("undo") != "" {
-		fl := undo(r.Context(), as, f)
+		fl, err := undo(r.Context(), as, f)
+		if s.lostAnswer(w, r, err, lostSave{undo: true}) {
+			return
+		}
 		if fl.OK {
 			fl.Here = page + "#act"
 		}
@@ -795,16 +829,19 @@ func (s *Server) eventPost(w http.ResponseWriter, r *http.Request, rr *ledgervie
 	// of view, so the person would not see why nothing was saved (TestNeverAllowInChrome measures it).
 	// On a wide screen the sticky panel still shows the preview beside it. live.js posts inline and shows the same
 	// line as a toast, so it never follows this address.
-	preview := page + "?a=" + action + "&" + scopeKey(sc) + "=" + scopeVal(sc) + "#flash"
+	preview := page + "?a=" + action + "&" + scopeKey(sc) + "=" + scopeVal(sc)
 	p, err := as.ActOn(r.Context(), rules.ActReq{Run: rr.ID, Seq: at.Seq, Action: action, Scope: sc, Write: true,
 		Base: f.Get("base"), AlsoNow: f["now"], Ack: f.Get("ack"), Hint: lineHint(s.cfg.Ledger, rr.ID, at.Seq)}) // a Write re-reads the line itself (ActReq.Hint)
+	if s.lostAnswer(w, r, err, lostSave{asked: f["now"], back: preview + "#act-check"}) {
+		return
+	}
 	switch {
 	case err != nil:
 		s.redirectBack(w, r, page+"#act", flash{Text: "Not saved: " + plainErr(err) + "."})
 	case p.Err != "":
 		s.redirectBack(w, r, page+"#act", flash{Text: "Not saved: no rule can be made from this line: " + actErrWords(p.Err) + "."})
 	case !p.Saved:
-		s.redirectBack(w, r, preview, flash{Text: notSavedLine(p)})
+		s.redirectBack(w, r, preview+"#flash", flash{Text: notSavedLine(p)})
 	default:
 		dest := page + "?saved=" + s.keep(savedAct{run: rr.ID, seq: at.Seq, plan: p}) + "#act"
 		s.redirectBack(w, r, dest, flash{OK: true, Text: savedLine(p, rr.ID, actShortener(p, rr)), Here: dest})
@@ -828,6 +865,7 @@ func savedLine(p *rules.ActPlan, run string, sh shortener) string {
 	var here, other int
 	watched := false
 	for _, l := range p.Live {
+		l.OK = l.OK || l.Pending // the panel says what became of it (settleBegun)
 		switch {
 		case l.OK && l.Run == run:
 			here++
@@ -868,10 +906,10 @@ func notSavedLine(p *rules.ActPlan) string {
 }
 
 // undo is the Undo form of a saved change (undo=<journal id>, base=<the text it wrote>, ack=<its UndoAck> when ticked): the
-// service's Revert, which refuses when the contract holds other text since. Undoing a narrowing widens, so the form
+// service's Revert, which refuses when the contract holds other text since. An undo that is not a narrowing needs it, so the form
 // says what comes back on its button and in a required checkbox; without the tick nothing is undone. It returns the
-// line the page shows.
-func undo(ctx context.Context, as ActService, q url.Values) flash {
+// line the page shows, and the service's error: a lost answer (lostAnswer) has a page of its own in place of the line.
+func undo(ctx context.Context, as ActService, q url.Values) (flash, error) {
 	rv, err := as.Revert(ctx, rules.RevertReq{ID: q.Get("undo"), Base: q.Get("base"), Ack: q.Get("ack"), Lift: q.Get("lift") != ""})
 	switch {
 	case rv != nil:
@@ -879,15 +917,15 @@ func undo(ctx context.Context, as ActService, q url.Values) flash {
 		if err != nil { // written, not journaled (rulefile.ErrJournal): the old text is back; the line says the journal missed it
 			f.Text += " " + capFirst(plainErr(err)) + "."
 		}
-		return f
+		return f, err
 	case errors.Is(err, rules.ErrStale):
-		return flash{Text: "Not undone · the contract changed since · edit it on the Contracts page"}
+		return flash{Text: "Not undone · the contract changed since · edit it on the Contracts page"}, err
 	case errors.Is(err, rules.ErrAckMismatch):
-		return flash{Text: "Not undone · this Undo is out of date · use History under Edit contract"}
+		return flash{Text: "Not undone · this Undo is out of date · use History under Edit contract"}, err
 	case errors.Is(err, rules.ErrNeedsAck):
-		return flash{Text: "Not undone · tick \"Next run may do more\" to confirm"}
+		return flash{Text: "Not undone · tick \"Next run may do more\" to confirm"}, err
 	}
-	return flash{Text: "Nothing was undone: " + plainErr(err) + "."}
+	return flash{Text: "Nothing was undone: " + plainErr(err) + "."}, err
 }
 
 // undoneLine is an Undo done, in one line: what it undid, and where the undone text is kept.
@@ -910,6 +948,17 @@ func undoneLine(rv *rules.Reverted) string {
 // failing that (a target spelled differently on the two lines), the first whose target is not another ask's of the
 // run. A kind=refused line that mirrors a refused action is never it: the action's line is.
 func decidedBy(rr *ledgerview.Run, a *ledgerview.Event) *ledgerview.Event {
+	if a.AskID != "" && rr.RecordMinor >= record.MinorAskResolverPath {
+		// A ledger of record revision 43 or later names the ask on the line it decided: that line is it, and no guess is
+		// made for a ledger that has the field. Below 43 an ask_id on an action line is not part of the record, and is not read.
+		evs := rr.AllEvents()
+		for i := range evs {
+			if e := &evs[i]; e.ForAsk == a.AskID && e.Refused() && !e.Mirror {
+				return e
+			}
+		}
+		return nil
+	}
 	want := a.AskTarget()
 	conn, isConn := askedConn(a)
 	evs := rr.AllEvents() // a run the cache evicted reads its lines again
@@ -997,7 +1046,7 @@ func actModel(p *rules.ActPlan, sc rules.Scope, rr *ledgerview.Run, e *ledgervie
 	v.Effect, v.Summary, v.PickErr = sh.brief(p.Effect), sh.brief(p.Summary), sh.brief(p.PickErr)
 	v.EffectTitle = sh.title(p.Effect)
 	for _, s := range p.Sentences {
-		v.Sentences = append(v.Sentences, sayView{Sentence: rules.Sentence{Before: sh.brief(s.Before), After: sh.brief(s.After), Direction: s.Direction},
+		v.Sentences = append(v.Sentences, sayView{Sentence: rules.Sentence{Before: sh.brief(s.Before), After: sh.brief(s.After), Direction: s.Direction, Note: sh.brief(s.Note)},
 			BeforeTitle: sh.title(s.Before), AfterTitle: sh.title(s.After)})
 	}
 	offered := v.addNow(p, sh, rr)

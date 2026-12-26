@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package answertest is the one table of run-membership answers (internal/runscope.Answer) that every caller's test
 // walks: the zero value, every way of being inside, every cause of unknown, and outside. A caller permits on the

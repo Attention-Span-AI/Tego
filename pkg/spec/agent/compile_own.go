@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -9,13 +9,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
-
-	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
 
 // The names tego goes by on a machine: the launcher and the dashboard's binary beside it.
@@ -33,14 +32,29 @@ type pathShadow struct {
 
 // defaultInstallDirs are the places a tego is installed to beside the one running and the one PATH finds: the
 // installer's default prefix under the compile's home (scripts/install.sh, TEGO_PREFIX), the usual system prefixes a
-// package or a person puts it in, and /opt/tego/bin. A systemd unit's ExecStart, or a second shell's PATH, names one of
-// these far more often than any other place (docs/user/run-as-a-service.md).
-func defaultInstallDirs(home string) []string {
-	dirs := []string{"/usr/local/bin", "/usr/bin", "/opt/tego/bin"}
+// package or a person puts it in, /opt/tego/bin, and the folders a Nix install links from: the system configuration's
+// (/run/current-system/sw/bin and the account's /etc/profiles/per-user/<user>/bin), the shared default profile, and the
+// account's own profile. A systemd unit's ExecStart, or a second shell's PATH, names one of these far more often than any
+// other place (docs/user/run-as-a-service.md). A folder that needs the home or the user is left out when it is unknown.
+func defaultInstallDirs(home, user string) []string {
+	dirs := []string{"/usr/local/bin", "/usr/bin", "/opt/tego/bin", "/run/current-system/sw/bin", "/nix/var/nix/profiles/default/bin"}
+	if user != "" {
+		dirs = append(dirs, filepath.Join("/etc/profiles/per-user", user, "bin"))
+	}
 	if home != "" {
 		dirs = append([]string{filepath.Join(home, ".local", "bin")}, dirs...)
+		dirs = append(dirs, filepath.Join(home, ".nix-profile", "bin"), filepath.Join(home, ".local", "state", "nix", "profiles", "profile", "bin"))
 	}
 	return dirs
+}
+
+// installUser is the account whose home is home, "" when the process's own account is another or unknown: the name a
+// per-user system profile folder is spelled with.
+func installUser(home string) string {
+	if u, err := currentUser(); err == nil && u.HomeDir == home {
+		return u.Username
+	}
+	return ""
 }
 
 // ownFile is a file of tego's that ownBinaries found, as the kernel names it: where its walk lands, what it is
@@ -49,6 +63,9 @@ type ownFile struct {
 	name, path string
 	dev        uint64
 	nlink      uint64
+	// rootIDs is, for a file only root may write, how the agent may hold root's ids (rootIDsWhy), which alone makes the
+	// file count; "" for every other file.
+	rootIDs string
 	// points are the mount points of every mount of the file's device, where the mount table could be read: an entry
 	// at or above one of them reaches the filesystem the file's other hard links are on.
 	points []string
@@ -71,6 +88,12 @@ type ownNames struct {
 	unplaced       []backingLimit // no backing path is guessed
 	overlayDevices []string
 	files          []writeTarget // regular R10 files on absent or unplaced backing
+	// rootOnly are guessed layer places under a folder only root can search, taken as absent (ADR 0174 D16) while no
+	// write or ask entry reaches that folder (the caller's check, condition G).
+	rootOnly []rootOnlyGuess
+	// kernelSkipped are the kernel interface mounts no guess was made through ("<point> (<type>)", sorted), for the
+	// note (ADR 0174 D16's extension (1e)).
+	kernelSkipped []string
 }
 
 // ownBinaries is what WithOwnBinaries adds to R10: the targets for the running tego and for the tego and tego-control
@@ -147,7 +170,7 @@ func (k *compiler) ownBinaries(mt *mountTable) ([]writeTarget, []pathShadow, own
 	}
 	installDirs := k.o.installDirs
 	if !k.o.installDirsSet {
-		installDirs = defaultInstallDirs(k.o.home)
+		installDirs = defaultInstallDirs(k.o.home, installUser(k.o.home))
 	}
 	for _, d := range installDirs {
 		for _, binary := range []string{binaryTego, binaryControl} {
@@ -221,11 +244,15 @@ func (k *compiler) otherNames(mt *mountTable, targets []writeTarget) ownNames {
 			continue
 		}
 		seen[[2]uint64{st.Dev, st.Ino}] = true
-		// A file only root may write has no name the agent can write through, whatever its grant, while the agent is
-		// not root and cannot become root (no setuid: true): a grant does not override the file's mode. A package's or a
-		// Nix store's hard links are such files.
-		if st.Nlink > 1 && (st.Uid != 0 || st.Mode&0o022 != 0 || k.agentMayBeRoot()) {
+		// A file only root may write has no name the agent can write through, whatever its grant, while the agent cannot
+		// hold root's ids: a grant does not override the file's mode. A package's or a Nix store's hard links are such
+		// files. An adopted program can gain root's ids through a setuid program, as one with setuid: true can.
+		rootOnly := st.Uid == 0 && st.Mode&0o022 == 0
+		if st.Nlink > 1 && (!rootOnly || k.agentMayBeRoot()) {
 			f := ownFile{name: strings.TrimSuffix(t.name, ","), path: t.path, dev: st.Dev, nlink: uint64(st.Nlink)}
+			if rootOnly {
+				f.rootIDs = k.rootIDsWhy()
+			}
 			if mt.probed && mt.err == nil {
 				f.points = mt.pointsOf(t.path)
 			}
@@ -235,7 +262,8 @@ func (k *compiler) otherNames(mt *mountTable, targets []writeTarget) ownNames {
 	if len(layers) > 0 {
 		var why string
 		var unplaced []backingLimit
-		names.layers, names.absent, why, unplaced = layerClosure(mt, layers, k.namePredictionUnavailable)
+		names.layers, names.absent, why, unplaced, names.rootOnly = layerClosure(mt, layers, k.namePredictionUnavailable, k.rootOnlyGuessAt(mt))
+		names.kernelSkipped = mt.kernelSkippedList()
 		for _, reason := range unplaced {
 			if !slices.Contains(names.unplaced, reason) {
 				names.unplaced = append(names.unplaced, reason)
@@ -292,7 +320,9 @@ func (k *compiler) backingFiles(mt *mountTable, own *ownNames, targets []writeTa
 		}
 	}
 	if len(sources) > 0 {
-		layers, absent, unseen, unplaced := layerClosure(mt, sources, k.namePredictionUnavailable)
+		layers, absent, unseen, unplaced, rootOnly := layerClosure(mt, sources, k.namePredictionUnavailable, k.rootOnlyGuessAt(mt))
+		own.rootOnly = append(own.rootOnly, rootOnly...)
+		own.kernelSkipped = mt.kernelSkippedList()
 		for _, l := range layers {
 			l.name = "a protected backing folder or another place showing it,"
 			if !slices.ContainsFunc(own.layers, func(p struct{ name, path string }) bool { return p.path == l.path }) {
@@ -369,14 +399,23 @@ const (
 // Any other place that cannot be examined, a place the table
 // shows no mount holding, malformed layer options, or a closure past
 // its bounds is why compile cannot see every name, and refuses every write grant.
-func layerClosure(mt *mountTable, layers []string, cut func(string, error)) (places []struct{ name, path string }, absent []string, unseen string, unplaced []backingLimit) {
+//
+// ADR 0174 D16: a place layerGuesses guessed (condition A: never a layer the
+// options name, a backing source, or a place fm.Aliases or fm.Beneath gave) that cannot be examined because a folder
+// only root can search lies on its way is absent, not unseen, when rootOnly finds every other condition holds; rootOnly
+// nil keeps every such place unseen.
+func layerClosure(mt *mountTable, layers []string, cut func(string, error), rootOnly func(p string, m mount) (rootOnlyGuess, string)) (
+	places []struct{ name, path string }, absent []string, unseen string, unplaced []backingLimit, guessed []rootOnlyGuess) {
 	type item struct {
 		path, of string
 		depth    int
+		// guess is the mount row whose root the place was mapped through (layerGuesses), nil for a place the table or
+		// the options name.
+		guess *mount
 	}
 	var queue []item
 	for _, l := range layers {
-		queue = append(queue, item{filepath.Clean(l), filepath.Clean(l), 0})
+		queue = append(queue, item{filepath.Clean(l), filepath.Clean(l), 0, nil})
 	}
 	visited := map[string]bool{}
 	for len(queue) > 0 {
@@ -387,21 +426,33 @@ func layerClosure(mt *mountTable, layers []string, cut func(string, error)) (pla
 		}
 		visited[it.path] = true
 		if len(places) >= maxLayerPlaces || it.depth > maxLayerDepth {
-			return places, absent, fmt.Sprintf("the layers beneath the filesystem holding tego's binaries reach past %d places or %d filesystems deep", maxLayerPlaces, maxLayerDepth), unplaced
+			return places, absent, fmt.Sprintf("the layers beneath the filesystem holding tego's binaries reach past %d places or %d filesystems deep", maxLayerPlaces, maxLayerDepth), unplaced, guessed
 		}
 		var st unix.Stat_t
-		if err := unix.Stat(it.path, &st); err != nil {
+		if err := layerStat(it.path, &st); err != nil {
 			if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
 				absent = append(absent, it.path)
 				// The absent host spelling has no device here. A visible mount whose root
 				// matches it can still expose all or part of the layer; protect that place
 				// conservatively without pretending the merged root supplies its identity.
-				for _, a := range mt.layerCandidates(it.path) {
-					queue = append(queue, item{a, it.of, it.depth})
+				for _, a := range mt.layerGuesses(it.path) {
+					queue = append(queue, item{a.path, it.of, it.depth, &a.m})
 				}
 				continue
 			}
-			return places, absent, fmt.Sprintf("%s, a layer beneath the filesystem holding tego's binaries, cannot be examined (%v)", it.path, err), unplaced
+			cause := ""
+			if errors.Is(err, unix.EACCES) && it.guess != nil && rootOnly != nil {
+				g, why := rootOnly(it.path, *it.guess)
+				if why == "" {
+					guessed = append(guessed, g)
+					continue
+				}
+				cause = " (" + why + ")" // why ADR 0174 D16's exception does not take it as out of reach
+			}
+			if errors.Is(err, unix.EACCES) {
+				cause += anotherUsersRuntimeWords(it.path)
+			}
+			return places, absent, fmt.Sprintf("%s, a layer beneath the filesystem holding tego's binaries, cannot be examined (%v)%s", it.path, err, cause), unplaced, guessed
 		}
 		name := "a layer of the overlay holding tego's binaries"
 		if it.path != it.of {
@@ -414,27 +465,68 @@ func layerClosure(mt *mountTable, layers []string, cut func(string, error)) (pla
 		fm := mt.fileMount(it.path)
 		switch {
 		case !fm.Held:
-			return places, absent, fmt.Sprintf("the mount table shows no mount holding %s, a layer beneath the filesystem holding tego's binaries", it.path), unplaced
+			return places, absent, fmt.Sprintf("the mount table shows no mount holding %s, a layer beneath the filesystem holding tego's binaries", it.path), unplaced, guessed
 		case unplacedBacking(fm.Unmapped) != "":
 			reason := backingLimit{unplacedBacking(fm.Unmapped), fm.Device}
 			if !slices.Contains(unplaced, reason) {
 				unplaced = append(unplaced, reason)
 			}
 		case fm.Unmapped != "":
-			return places, absent, fmt.Sprintf("%s, a layer beneath the filesystem holding tego's binaries, lies on %s, whose layers the mount table does not name", it.path, fm.Unmapped), unplaced
+			return places, absent, fmt.Sprintf("%s, a layer beneath the filesystem holding tego's binaries, lies on %s, whose layers the mount table does not name", it.path, fm.Unmapped), unplaced, guessed
 		}
 		for _, a := range slices.Concat(fm.Aliases, fm.Beneath) {
-			queue = append(queue, item{a, it.of, it.depth})
+			queue = append(queue, item{a, it.of, it.depth, nil})
 		}
 		for _, l := range fm.Layers {
-			queue = append(queue, item{filepath.Clean(l), filepath.Clean(l), it.depth + 1})
+			queue = append(queue, item{filepath.Clean(l), filepath.Clean(l), it.depth + 1, nil})
 		}
 		if source := backingSource(fm, cut); source != "" {
-			queue = append(queue, item{source, source, it.depth + 1})
+			queue = append(queue, item{source, source, it.depth + 1, nil})
 		}
 	}
-	return places, absent, "", unplaced
+	return places, absent, "", unplaced, guessed
 }
+
+// userRuntimePath is a place inside /run/user/<uid>, the runtime folder (a tmpfs, 0700) of one logged-in or lingering user.
+var userRuntimePath = regexp.MustCompile(`(^|/)run/user/([0-9]+)(/|$)`)
+
+// anotherUsersFolder names a folder of another user's that Tego cannot look into: a user's runtime folder when dir is
+// /run/user/<uid>, else a memory file system of that user's.
+func anotherUsersFolder(dir string) string {
+	if userRuntimePath.MatchString(dir) {
+		return "another user's runtime folder"
+	}
+	return "another user's memory file system"
+}
+
+// narrowWords is what to do when a write or ask entry reaches a guessed place's folder that another user owns (ADR 0174
+// D16's amendment): the entry is the cause, and the machine is not. "" for a folder root owns.
+func narrowWords(g rootOnlyGuess) string {
+	if g.owner < 0 {
+		return ""
+	}
+	return fmt.Sprintf("; %s (%s) cannot be looked into by this user, so no write or ask entry may reach it: narrow the entry so it does not", anotherUsersFolder(g.dir), g.dir)
+}
+
+// anotherUsersRuntimeWords says what the refusal means when the place that cannot be examined lies in a user's runtime
+// folder: in a NixOS test machine whose store is writable, the overlay's lower layer is named as the first stage saw it,
+// and the guess for it falls into the folder of another user who is logged in or lingers. Tego takes such a folder as out
+// of reach only when it is that user's whole memory file system (mode 0700, no ACL, nothing mounted beneath it) and no
+// write or ask entry of the run reaches it; the clause before these words says which of that fails. "" for any other place.
+func anotherUsersRuntimeWords(p string) string {
+	m := userRuntimePath.FindStringSubmatch(p)
+	if m == nil {
+		return ""
+	}
+	return "; it lies in another user's runtime folder (/run/user/" + m[2] + "), which Tego cannot look into, " +
+		"and does not take as out of reach unless it is that user's whole memory file system, mode 0700, with nothing mounted beneath it, no ACL, and no write or ask entry of the run reaching it. " +
+		"This happens in a NixOS test machine whose store is writable while another user is logged in or lingering. " +
+		"Set virtualisation.writableStore = false; in the test machine, or log that user out and turn off its linger before the run"
+}
+
+// layerStat is the stat layerClosure examines each place with; tests stand in a permission refusal, which a test
+// running as any user cannot make of a folder it owns.
+var layerStat = unix.Stat
 
 // aliasTargets adds to targets every other place the mount table shows each of them: a bind mount of the target, or
 // of a directory above it, on the same device (MountOf's Aliases), each walked as R10 walks a target. Every R10
@@ -508,6 +600,11 @@ func refusedFS(linked []ownFile, resolved string) string {
 		for _, p := range f.points {
 			reaches = reaches || isAncestorOrSelf(resolved, p)
 		}
+		if reaches && f.rootIDs != "" {
+			return fmt.Sprintf("%s %s has %d hard links, whose other names compile cannot list, and the entry reaches the filesystem "+
+				"holding it; only root may write the file, but %s, and this file system lets root's changes through", f.name, f.path,
+				f.nlink, f.rootIDs)
+		}
 		if reaches {
 			return fmt.Sprintf("%s %s has %d hard links, whose other names compile cannot list, and the entry reaches the filesystem holding it", f.name, f.path, f.nlink)
 		}
@@ -566,21 +663,41 @@ func warnPathShadow(k *compiler, pos Pos, raw, p, resolved string, shadows []pat
 	}
 }
 
-// agentMayBeRoot reports whether the run's agent may hold root's ids: the uid it is dropped to is root's (a root
-// launcher with no sudo user), or the contract lets a setuid binary inside the run gain its ids (setuid: true).
+// agentMayBeRoot reports whether the run's agent may hold root's ids: the uid it runs as (access.agent) is root's (a
+// root launcher with no sudo user), the table is an adoption's (an adopted process has no no_new_privs, so a setuid
+// program it starts gains its ids), or the contract lets a setuid binary inside the run gain its ids (setuid: true).
+// RuleTable.AgentMayBeRoot answers the same of the table.
 func (k *compiler) agentMayBeRoot() bool {
-	uid, _ := config.InvokingUID()
-	return uid == 0 || k.c.Setuid
+	return k.acc.agent == 0 || k.o.adopted || k.c.Setuid
 }
 
-// layerCandidates maps an absent host layer spelling through visible mount roots.
-// A matching root is a candidate, not proof of a shared device: the absent path
-// supplies no device. Different filesystem-relative spellings remain a limit.
-func (t *mountTable) layerCandidates(layer string) []string {
+// rootIDsWhy says how the agent may hold root's ids, for an error that refuses what only root may write: "" where
+// agentMayBeRoot is false.
+func (k *compiler) rootIDsWhy() string {
+	switch {
+	case k.o.adopted:
+		return "an adopted program can gain root's ids through a setuid program, since tego cannot set no_new_privs on a process it did not start"
+	case k.c.Setuid:
+		return "setuid: true lets the agent gain root's ids through a setuid program"
+	case k.acc.agent == 0:
+		return "the agent runs as root (a root launcher with no sudo user)"
+	}
+	return ""
+}
+
+// layerGuesses maps an absent host layer spelling through visible mount roots, each place with the row whose root it
+// was mapped through (ADR 0174 D16 asks of that row). A matching root is a candidate, not proof of a shared device: the
+// absent path supplies no device. Different filesystem-relative spellings remain a limit.
+type layerGuess struct {
+	path string
+	m    mount
+}
+
+func (t *mountTable) layerGuesses(layer string) []layerGuess {
 	if !t.probed || t.err != nil {
 		return nil
 	}
-	var paths []string
+	var paths []layerGuess
 	for _, m := range t.mounts {
 		if m.unlinkedRoot() || !filepath.IsAbs(m.root) || !filepath.IsAbs(m.point) {
 			continue
@@ -598,10 +715,23 @@ func (t *mountTable) layerCandidates(layer string) []string {
 		if !t.visible(m) && t.uncertaintyAt(m.point) == "" {
 			continue
 		}
+		// ADR 0174 D16's extension (1): a guess is a path inside m's own file system, and a kernel interface file system
+		// (tracefs, debugfs, bpf, pstore, proc, sysfs, cgroup2, ...: KernelFilesystems) holds no regular files of a
+		// layer, for any user or for root, so no guess is made through it. Never a memory type (tmpfs, ramfs, hugetlbfs,
+		// devtmpfs hold real pages), an overlay, FUSE, network or disk type. Only guesses: a layer the options name on
+		// such a type is examined as before.
+		if kernelInterfaceType(m.fstype) {
+			if t.kernelSkipped == nil {
+				t.kernelSkipped = map[string]string{}
+			}
+			t.kernelSkipped[m.point] = m.fstype
+			continue
+		}
 
 		// Missing candidates place nothing. Other errors must reach the closure's
 		// refusal, just as unreadable metadata at a directly named layer does.
-		if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
+		var pst unix.Stat_t
+		if err := layerStat(p, &pst); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		// A submount may cover the mapped candidate even when this row remains
@@ -611,8 +741,8 @@ func (t *mountTable) layerCandidates(layer string) []string {
 		if holding, _, ok := t.lookup(p); ok && (holding.dev != m.dev || filepath.Join(holding.root, strings.TrimPrefix(p, holding.point)) != expected) {
 			continue
 		}
-		if !slices.Contains(paths, p) {
-			paths = append(paths, p)
+		if !slices.ContainsFunc(paths, func(g layerGuess) bool { return g.path == p }) {
+			paths = append(paths, layerGuess{p, m})
 			// One past the closure's bound suffices to make it refuse.
 			if len(paths) > maxLayerPlaces {
 				return paths

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # smoke.sh: the image's own check, run inside the container as the tego user (the CI container job runs it through
 # compose.yaml's agent service, so with that file's settings):

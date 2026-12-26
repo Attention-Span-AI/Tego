@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Codex with a REAL OpenAI API key, its model calls going through tego's forwarder. NOT RUN. It has the shape of the
 # offline contract (codex-interactive-offline.yaml), with `models` naming api.openai.com instead of the local stand-in and
@@ -54,7 +54,8 @@ exec:
   allow: ["bash", "git", "cat", "ls", "mkdir"]
 net:
   # Nothing is reached directly: no entry. The forwarder's listener is admitted by the run itself.
-  allow: ["unix:/var/run/nscd/socket"]
+  # The name-service socket is not allowed: beside net.dns.mode: off the daemon would resolve names for the run, which the two contradict (ADR 0174 D13).
+  allow: []
   dns:
     mode: "off"
 env:

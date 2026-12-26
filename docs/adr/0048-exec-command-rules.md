@@ -252,6 +252,8 @@ empty:
 
 - So `exec: {deny: [git push]}` means "anything but `git push`", not "nothing but the agent command". Commenting out
   the last entry of a list keeps the mode. Only removing the `allow:` key itself changes it.
+- *Amended 2026-12-24:* over `extends`, a section with no key at all keeps its meaning whatever another file adds
+  ([ADR 0203](0203-an-empty-exec-section-stays-closed-across-files.md)).
 - *Amended 2026-10-06:* a key left with no value (its last block entry commented out) is a
   `schema` error with the `[]` fix, for `allow` as for `deny` and `ask`. YAML reads it as absent, so a null `allow`
   beside a `deny` key made a deny-list in which every image may run. *Amended 2026-10-06:*
@@ -327,7 +329,23 @@ interpretation that names it. A caller-chosen argv[0] can add an interpretation;
    row's helper images (below). If a resolved file has exactly one link and its row is not a multicall dispatcher,
    an exec of that `(dev, ino)` is also that tool. This catches `/usr/bin/gnurm` for `rm`, a symlink or bind mount
    under another name, a distribution's versioned binary, and `/usr/lib/git-core/git`. A multicall binary (more than
-   one link, or a dispatcher row) gets no identity reading: it dispatches on argv[0], which (1) reads.
+   one link, or a dispatcher row) gets no identity reading: it dispatches on argv[0], which (1) reads. *Amended
+   2026-12-09 (ADR 0174, "Multi-call files with symlink names"):* nor does a file of one link whose own name is a
+   dispatcher's (`coreutils`, `busybox`, `toybox`) when it and its folder are root's with no group or other write bit
+   (NixOS's core tools, a busybox system), unless an allow entry constrains the tool with words. *Amended again
+   2026-12-09 evening (ADR 0174):* GNU's coreutils and BusyBox, recognised by content, get no identity reading at any
+   link count; in the Nix store the link count is not consulted (a second link there is the optimiser's), so every
+   other file there keeps the identity reading. Outside the store a file of more than one link gets none, as this rule
+   said before (Ubuntu's Rust core tools: `exec.deny: [cat]` leaves `ls` running), and each deny or ask entry naming
+   it gets a warning that a start through a link whose text names the tool can pass (ADR 0174 D17, open).
+   *Amended 2026-12-10 (ADR 0174 D17):* a start of the Rust core tools under a walked name that is no tool of the
+   build (Ubuntu 25.10's `relpath`) is read also as the tool its first argument names, guarded so the decision reads
+   it (pinned at Plus with the plane and at Max; a copy at Basic and at Plus without the plane, as R5 says of every
+   argument), and a one-link walked name ending `coreutils` is a multi-call image, so a prefixed name (`uutils-rm`) is
+   read as its tool. A deny or ask whose name leads to another file keeps the identity of a Rust core tools file
+   without Ubuntu's name check installed beside it. Ubuntu's build, recognised by its name check, gets a note instead
+   of that warning. Deciding every start of that file by the names it could run under is designed and reviewed, not
+   built.
 3. **Dashed forms.** Where a row allows them, a name `<tool>-<sub>` is `(tool, [sub] + argv[1:])`: `git-push`,
    `kubectl-foo` (a plugin), `docker-compose`, `cargo-clippy`, `gh-foo`. A cargo or docker plugin receives its
    subcommand again as argv[1], which is then skipped.
@@ -2678,11 +2696,12 @@ and attaches the mode's pin program in the probe's own collection over those map
 scratch cgroup, arms it as the slot's run, writes each try's pin (`ProbeRows.PutPin`) and lets the gate exec. The
 gate and the probe are two static x86-64 images doctor writes into memfds: the gate says ready, waits for one byte,
 then `execveat(4, "", argv[1:], envp, AT_EMPTY_PATH)` and exits with the errno; the probe's first instruction writes
-one byte to a pipe doctor reads. Eleven tries answer (7): (1) a pinned exec runs; (2) no pin, `EACCES`; (3) a covered
+one byte to a pipe doctor reads. Twelve tries answer (7): (1) a pinned exec runs; (2) no pin, `EACCES`; (3) a covered
 vector that differs is killed by SIGKILL with the pipe empty; (4) another image identity, `EACCES`; (5) a `#!` script
 whose interpreter is the probe (`/proc/self/fd/5`) runs under its chain and is refused `EACCES` under another
-interpreter identity; (6) a guarded exec doctor traces with `PTRACE_SEIZE` is refused `EACCES`, for a k = 1 dashed
-vector (`git-status`) and a 100 KiB one; (7) a writer child in the run (`__doctor-plane-probe pin-writer`) writes one
+interpreter identity; (6) a guarded exec that a process of the run traces with `PTRACE_SEIZE` is refused `EACCES`, for
+a k = 1 dashed vector (`git-status`) and a 100 KiB one, and the same exec traced by doctor, outside every run, runs
+(amended 2026-12-23, below); (7) a writer child in the run (`__doctor-plane-probe pin-writer`) writes one
 byte at the running probe's `arg_start` with `process_vm_writev`: refused into the guarded long vector and into
 argv[0] of a guarded k = 1 probe, passed into an unguarded probe (the control); (8) `BootOffsetZero` (Prepare's own
 check, now exported) holds and answer 1 found its pin by the start time doctor read from `/proc`. The mode's
@@ -2702,6 +2721,13 @@ not built. Where it departs from (7), and why:
   time is the one doctor reads. K0's guest test already measured a supervisor inside a time namespace with an offset.
 - **x86-64 only.** The images are hand-assembled; another architecture's cell fails "the cell's gate and probe are
   x86-64 code" (pins off, disclosed), until it has images of its own.
+- **Who traces in answer 6 (amended 2026-12-23).** Doctor's own thread traced both tries at first. Since
+  2026-12-20 the plane refuses a guarded exec whose tracer is a process of a run, and leaves a tracer outside every run
+  alone (a person's `strace -f tego run ...`), so doctor's trace was let through and the cell failed in every mode: no
+  level claimed that the kernel holds an exec, and `exec.assurance: kernel` was refused wherever a contract had a
+  command rule. The writer, which is in the run, now traces the two tries that want the refusal and waits for them to
+  end, and a third try wants doctor's own trace to pass (`TestPlanePinTracedTries`, `TestPlanePinPeerTraces`; in KVM
+  `TestIntegrationPlaneExecPinCell`, which is owed with this change).
 - **A cell that cannot run is not kept.** A stage that fails (a fork, a pipe, a timeout) is "the cell could not run"
   for that probe (pins off) and nothing is kept, so the next probe runs the cell again; an answer that differs is the
   kernel's and is kept with its detail for the boot.
@@ -3409,16 +3435,13 @@ compile in the released matcher had no behavior. Parser-only certificates remain
 source-semantics controls; they cannot authorize a policy exception.
 
 That statement is about the inputs the comparison generates and the pinned regressions, not about every
-contract. The generators build one entry at a time against a default index. They do not generate:
-entries that contain a terminator, extra name dashes or an option word with an empty name (beyond the
-shipped catalog and the pinned npm, systemctl and git inputs); entries with two or more options, option
-values, globs or a trailing `*` (one glob is pinned); helper-closure admissions on rows other than the
-built-in ones (one supplied row is pinned); contracts with several entries, a bare entry lifting a
-constrained one, or implicit grants; multicall links, `#!` stages, identities and node's fallback row
-beyond the corpora and the observed package tests; and open prefixes on routes other than the direct one.
-The two defects found after the first combined comparison (an npm entry with extra name dashes, a helper
-closure on a supplied row) were in such classes; both are fixed at their cause and pinned, and their
-classes are still not generated ([GAPS C72](../GAPS.md)).
+contract. `classes_test.go` generates entries that contain a terminator, extra name dashes or an option word with an
+empty name; entries with two or more options, option values, globs or a trailing `*`; helper-closure admissions on
+supplied rows under every root terminator reading (the two defects found after the first combined comparison were in
+such classes); contracts with several entries, a bare entry lifting a constrained one, a bare path and implicit
+grants; and open prefixes on every route. A sample runs with the package tests and `make execmatch-classes-long`
+runs all of it. They still do not generate multicall links, `#!` stages, identities and node's fallback row beyond
+the corpora and the observed package tests ([GAPS C72](../GAPS.md)).
 
 Three differences from the released matcher are known and stay in this release:
 
@@ -3767,3 +3790,39 @@ A sibling field carries one shape.
   fixtures of both fields (record, with the schema); the judge's cases over the windows (`TestJudgePinRace`). The guest row
   (`row-lost-narrow.sh`) asserts it on a real overrun: starts far from any loss carry no mark and every start inside a loss's
   window does; with no loss on the guest ring it prints NOTPROVEN and does not claim the narrowing.
+
+### One decision, one vector
+
+(3) says the pin covers the argv elements the decision read. The supervisor reads one exec's vector more than once:
+argv[0] alone first, then in stages, a directly-run loader's program in its own stages, again for a live command-word
+block when the run's own read was a prefix, again for an MCP check, the exec gate or the line, and the whole vector for a
+script's pin. These are the rules that make the reads one.
+
+- **The rule.** Every fact a decision takes from the vector (the name the command rules read from argv[0] included)
+  comes from the read the pin holds, and every read of one exec's vector is compared with the earlier ones on the
+  elements both read whole and, once a read reached the vector's NULL with every element whole, on its length
+  (`reader.sawArgv`). A pointer array a read could not read at all is a fault, not a change: it fixes no length, and
+  such an exec ends as an unreadable vector always did.
+- **The pin holds every decision's read.** The pin covers the longest read any decision of the exec relied on: the
+  run's command rules, a live command-word block's matcher, the MCP relay gate's judgement, the exec gate, complete
+  where that read reached the vector's end (`heldRead`). An exec whose decided facts no pin can carry is refused
+  `exec.pin`, as before.
+- **What is refused.** An exec whose vector differed between two of the supervisor's reads is refused before any pin
+  is written, at every level: rule `args-raced`, reason `exec-not-allowed`, `EACCES`, and no `command_rule`,
+  `command_list`, `command_match` or `command_via` (a sentinel, like `args-unreadable`). This holds whatever the reads
+  decided, an allow or a command rule's refusal, so no line names a rule that one read decided beside the argv of
+  another. We know of no honest program that rewrites the vector it passes to `execve` while the call waits; a
+  program that re-execs itself with its own `argv` while another of its threads sets the process title in that memory
+  comes closest, and it races the kernel's own copy too. Such a start fails with `EACCES`, and its line names
+  `args-raced`.
+- **What it does not change.** A rewrite after the supervisor's last read is the plane's to catch where pins hold (a
+  kill, `exec.pin`). Where they do not (Basic, Plus without the plane, a kernel whose exec pin cell does not pass), the
+  kernel's own copy can still differ from the last read: `exec.rules/argv` stays in `best_effort` there. The check
+  narrows that window to the time after the last read; it does not close it.
+- **Proof.** `TestExecDecidesOnOneVector`, `TestExecDecidesOnOneVectorEveryReader`,
+  `TestExecDecidesOnOneVectorOfOneLength` and `TestExecMCPReadsAreOneVector` (supervisor, a fake task whose memory
+  changes between two reads: the command rules' name, a loader's program, a live command-word block, a vector that
+  grows under an exec gate, the MCP stage grant's and relay gate's reads); `TestExecPinHoldsWhatEveryDecisionRead`
+  (a live block's and the relay gate's read held by the pin); `TestExecArgvFaultIsNoRace` (a read fault through the
+  staged read, the line's read and the gate's read ends as before); the NixOS guest row at Plus with the plane and at Max on a kernel whose pin cell
+  passes, with and without `exec.assurance: kernel`.

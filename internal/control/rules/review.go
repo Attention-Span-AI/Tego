@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -26,6 +26,8 @@ type reviewedWrite struct {
 	Edits                                                     []Edit
 	Text, Kind, Path, Base, Dependencies, Setup, Draft, Input string
 	Directory                                                 registry.DirectoryIdentity
+	// Project is a new contract's project folder at the review (NewPlan.project); zero for an edit.
+	Project registry.DirectoryIdentity
 }
 
 func (s *Service) reviewAck(r reviewedWrite) string {
@@ -89,7 +91,7 @@ func (p *NewPlan) reviewed() reviewedWrite {
 	if p.Registry {
 		kind = "registry"
 	}
-	return reviewedWrite{ReviewID: p.ReviewID, Text: rulefile.Sum(p.Text), Kind: kind, Path: p.File, Dependencies: p.dependencies, Setup: p.setup, Draft: p.Draft, Directory: p.directory}
+	return reviewedWrite{ReviewID: p.ReviewID, Text: rulefile.Sum(p.Text), Kind: kind, Path: p.File, Dependencies: p.dependencies, Setup: p.setup, Draft: p.Draft, Directory: p.directory, Project: p.project}
 }
 
 func (s *Service) newSnapshot(ctx context.Context, p *NewPlan) (string, error) {
@@ -108,7 +110,7 @@ func (s *Service) newSnapshot(ctx context.Context, p *NewPlan) (string, error) {
 }
 
 func (s *Service) compareSnapshots(ctx context.Context, cc CheckContext, before, after []byte, p *ChangePlan) ([]string, error) {
-	result, err := draftcompile.Check(ctx, draftcompile.Request{Machine: s.Machine, Context: s.nextrunContext(cc), Text: after, Before: before, Compare: true})
+	result, err := draftcompile.Check(ctx, draftcompile.Request{Machine: s.Machine, Context: s.nextrunContext(cc), Text: after, Before: before, BeforeRecorded: p.beforeRecorded, Compare: true, Probe: p.probe, Entries: p.ask.entries, Places: p.ask.places, FactsWithin: s.factsWithin})
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +119,13 @@ func (s *Service) compareSnapshots(ctx context.Context, cc CheckContext, before,
 
 func comparisonResult(result draftcompile.Result, before []byte, p *ChangePlan) []string {
 	p.rows, p.compared, p.repair = result.Rows, !result.Repair, result.Repair
+	p.probed, p.probeHeld, p.probeBy = result.Probed, result.ProbeHeld, result.ProbeBy
+	p.facts, p.placeFacts, p.factsUnread, p.afterTier = result.Facts, result.PlaceFacts, result.FactsUnread, result.AfterTier
+	if p.factsUnread == "" {
+		p.factsUnread = p.ask.unread
+	}
 	p.dependencies = result.Digest
+	p.Notes = result.Notes
 	p.sources = result.Sources
 	p.old = append([]byte{}, before...)
 	p.Compiled = result.Digest

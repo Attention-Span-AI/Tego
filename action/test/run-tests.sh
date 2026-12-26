@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # run-tests.sh: the action's offline tests. No tego, no network, no GitHub. Scratch goes under $WORK.
 #   1. shellcheck every script; actionlint the example workflow with this action as a local action

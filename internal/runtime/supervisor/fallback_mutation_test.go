@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -188,6 +188,37 @@ func TestFallbackMutationConverges(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestFallbackMutationRefusesOutsideEveryEntry holds the refusal the coverage table names beside Landlock's at tier
+// cgroup's listener column (spec/backend/coverage.yaml): a notified mutation at a path no entry covers is refused by
+// the supervisor too, best effort on the copied name.
+func TestFallbackMutationRefusesOutsideEveryEntry(t *testing.T) {
+	for _, tc := range fallbackMutationCases(nativeAuditArch()) {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake()
+			compiled := contracttest.Build(t, fmt.Sprintf(fallbackContract, "cgroup"), fallbackTree())
+			l, sink := fallbackLoop(t, f, compiled)
+			f.put(mutatedAddr, cstr(compiled.Path("elsewhere/x")))
+			switch {
+			case tc.other != "":
+				f.put(otherAddr, cstr(compiled.Path("work/"+tc.other)))
+			case tc.target != "":
+				f.put(otherAddr, cstr(tc.target))
+			}
+			l.handle(notifFor(nrFor(t, tc.syscall), 42, tc.args...))
+			response, ok := f.lastResp()
+			if !ok {
+				t.Fatal("no response")
+			}
+			if response.Flags&unix.SECCOMP_USER_NOTIF_FLAG_CONTINUE != 0 || response.Error != -int32(refusalErrno) {
+				t.Fatalf("response %+v, want refused with errno %d", response, refusalErrno)
+			}
+			if ev := sink.one(t); ev.Verdict != record.VerdictRefused || ev.Rule != agent.UnmatchedRule {
+				t.Fatalf("line %s/%s, want refused/%s", ev.Verdict, ev.Rule, agent.UnmatchedRule)
+			}
+		})
 	}
 }
 

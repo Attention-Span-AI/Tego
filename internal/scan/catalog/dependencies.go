@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package catalog
 
@@ -12,6 +12,7 @@ func Dependencies() []Dependency {
 		{"dep-codex", "codex", "npm", "@openai/codex"},
 		{"dep-opencode", "opencode", "npm", "opencode-ai"},
 		{"dep-gemini", "gemini", "npm", "@google/gemini-cli"},
+		{"dep-pi", "pi", "npm", "@earendil-works/pi-coding-agent"},
 		{"dep-langgraph-js", "langgraph", "npm", "@langchain/langgraph"},
 		{"dep-langgraph", "langgraph", "python", "langgraph"},
 		{"dep-crewai", "crewai", "python", "crewai"},

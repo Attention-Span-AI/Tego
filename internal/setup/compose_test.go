@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package setup
 
@@ -160,6 +160,33 @@ func TestRepoOnlyWritesNeedsAFolder(t *testing.T) {
 	compile(t, dir, t.TempDir(), r.Contract)
 }
 
+// TestTegosOwnRulesDoNotRepeatThemselves: with ./ the rules still name the folders the run makes for the project's tools,
+// and `tego rules check` said of each, in rules Tego wrote, that the entry is covered and should be removed.
+func TestTegosOwnRulesDoNotRepeatThemselves(t *testing.T) {
+	dir, home, bin := project(t, "package.json", "Cargo.toml", "pyproject.toml"), t.TempDir(), t.TempDir()
+	r := compose(t, Options{Presets: []string{"no-secrets,repo-only-writes"}, Agent: "claude-code", Writes: []string{"./"}, Dir: dir, Home: home})
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := config.LoadSources(config.Sources{}, home, os.Getuid(), config.TrustWarn) // the built-in one, with home's folders
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds, ok := CheckFile(r.Contract, filepath.Join(home, "p.yaml"), dir, // saved beside the project, as the guide does
+		CheckEnv{Machine: m, Options: []agent.CompileOption{agent.WithPATH(bin + ":/usr/bin:/bin"), agent.WithHome(home)}})
+	if !ok {
+		t.Fatalf("rules do not compile: %v\n%s", ds, r.Contract)
+	}
+	if !strings.Contains(string(r.Contract), `"./target/"`) || !strings.Contains(string(r.Contract), `"./.tego/cache/"`) {
+		t.Fatalf("the rules do not name the folders the run makes:\n%s", r.Contract)
+	}
+	for _, d := range ds {
+		if d.Code == agent.CodeRedundantRule {
+			t.Errorf("Tego's own rules are said to repeat themselves: %s", d.Message)
+		}
+	}
+}
+
 // TestMarkersAndGroupsExpand: markers add their folders and cache variables; a host group expands into its
 // host:port entries with a comment naming it; a bare host, an IPv6 address too, gets :443.
 func TestMarkersAndGroupsExpand(t *testing.T) {
@@ -167,7 +194,7 @@ func TestMarkersAndGroupsExpand(t *testing.T) {
 	r := compose(t, Options{Presets: []string{"repo-only-writes,no-prod"}, Writes: []string{"./src/"}, Hosts: []string{"@go-proxy", "example.com", "::1", "[::1]:8080"}, Dir: dir})
 	s := squeeze(r.Contract)
 	for _, want := range []string{
-		`"./src/"   # --write`, `"./target/"   # Cargo.toml`, `"./.venv/"   # pyproject.toml`, `"./.tego/cache/"   # go.mod`,
+		`"./src/"   # --write`, `"./target/"   # Cargo.toml`, `"./.venv/"   # pyproject.toml`, `"./.tego/cache/"   # what package managers download`,
 		`"./.tego/tmp/"`, `GOCACHE: "${TEGO_PROJECT_DIR}/.tego/cache/go-build`, `TMPDIR: "${TEGO_PROJECT_DIR}/.tego/tmp`,
 		`"proxy.golang.org:443"   # --allow-host @go-proxy`, `"sum.golang.org:443"   # --allow-host @go-proxy`,
 		`"example.com:443"   # --allow-host, port 443`, `"[::1]:443"`, `"[::1]:8080"`,
@@ -177,6 +204,85 @@ func TestMarkersAndGroupsExpand(t *testing.T) {
 		}
 	}
 	compile(t, dir, t.TempDir(), r.Contract)
+}
+
+// TestPackageCachesStayInTheProject: a tool that cannot write its cache in the home stops, so npm install would fail with
+// the registry allowed. One write entry holds every cache, and a project without the marker gets no variable.
+func TestPackageCachesStayInTheProject(t *testing.T) {
+	want := map[string]string{"package.json": "NPM_CONFIG_CACHE: ${P}/.tego/cache/npm", "yarn.lock": "YARN_GLOBAL_FOLDER: ${P}/.tego/cache/yarn",
+		"Cargo.toml": "CARGO_HOME: ${P}/.tego/cache/cargo"}
+	for marker := range want {
+		dir := project(t, marker, "src/")
+		r := compose(t, Options{Presets: []string{"repo-only-writes,no-secrets"}, Writes: []string{"./src/"}, Dir: dir})
+		s := strings.NewReplacer(agent.ProjectDirToken, "${P}", `"`, "").Replace(squeeze(r.Contract))
+		for m, line := range want {
+			if strings.Contains(s, line) != (m == marker) {
+				t.Errorf("with %s: %q in the rules is not %v\n%s", marker, line, m == marker, s)
+			}
+		}
+		if strings.Count(s, "- ./.tego/cache/") != 1 {
+			t.Errorf("with %s: want one entry for the caches\n%s", marker, s)
+		}
+		compile(t, dir, t.TempDir(), r.Contract)
+	}
+}
+
+// TestARegistryComesWithItsCache: a marker that opens a registry moves the cache of the tool that installs from it, and
+// a variable two markers ask for is set once.
+func TestARegistryComesWithItsCache(t *testing.T) {
+	for _, r := range registries {
+		dir := project(t, strings.ReplaceAll(r.Marker, "*", ""))
+		if len(ecosystem(dir, false).env) == 0 {
+			t.Errorf("%s opens %s and moves no cache into the project", r.Marker, r.Label)
+		}
+	}
+	for marker, want := range map[string][]string{"go.mod": {"GOCACHE", "GOMODCACHE", "GOPATH"}, "pnpm-lock.yaml": {"PNPM_HOME"},
+		"requirements.txt pyproject.toml setup.py": {"UV_CACHE_DIR", "POETRY_CACHE_DIR", "VIRTUALENV_OVERRIDE_APP_DATA"}, "Gemfile": {"BUNDLE_PATH", "BUNDLE_USER_CACHE"}} {
+		var got []string
+		for _, e := range ecosystem(project(t, strings.Fields(marker)...), false).env {
+			name, _, _ := strings.Cut(e.value, "=")
+			got = append(got, name)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s sets %q, want %q", marker, got, want)
+		}
+	}
+}
+
+// TestNoEmptyVirtualenvInAProjectGivenWhole: Poetry takes an empty .venv for a virtualenv and stops, and one that the
+// agent makes itself needs no entry beside ./. A project given in parts has the folder as before.
+func TestNoEmptyVirtualenvInAProjectGivenWhole(t *testing.T) {
+	dir := project(t, "pyproject.toml", "src/")
+	for write, want := range map[string]bool{"./": false, "./src/": true} {
+		r := compose(t, Options{Presets: []string{"repo-only-writes"}, Writes: []string{write}, Dir: dir})
+		made := slices.Contains(r.MakeDirs, filepath.Join(dir, ".venv"))
+		if named := strings.Contains(string(r.Contract), venvFolder); named != want || made != want {
+			t.Errorf("--write %s: .venv named %v and made %v, want %v\n%s", write, named, made, want, r.Contract)
+		}
+	}
+}
+
+// TestAnAgentInAnEmptyFolderHasEveryCache: an agent may make the first package.json itself, so its rules move every cache
+// from the start, under one comment, and open no registry. The caches are no folder to work in.
+func TestAnAgentInAnEmptyFolderHasEveryCache(t *testing.T) {
+	dir := project(t)
+	o := Options{Presets: []string{"no-secrets,no-prod,repo-only-writes"}, Agent: "claude-code", Name: "shop", Dir: dir}
+	if _, err := Compose(o); err == nil || !strings.Contains(err.Error(), "add --write <dir>") {
+		t.Errorf("rules with no folder to work in: %v", err)
+	}
+	o.Writes = []string{dir + "/"}
+	r := compose(t, o)
+	s := squeeze(r.Contract)
+	for _, c := range caches {
+		if n := strings.Count(s, c.env+`: "`+agent.ProjectDirToken+"/.tego/cache/"+c.folder+`"`); n != 1 {
+			t.Errorf("%s is set %d times", c.env, n)
+		}
+	}
+	for part, want := range map[string]int{`- "./.tego/cache/"`: 1, "# what package managers keep in your home": 1, "allow:": 0} {
+		if got := strings.Count(s, part); got != want {
+			t.Errorf("%q is there %d times, want %d\n%s", part, got, want, s)
+		}
+	}
 }
 
 // TestUsageErrorsListTheKnown: an unknown preset or host group is a usage error naming the known ones; a URL is

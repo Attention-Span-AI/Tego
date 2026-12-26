@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package setup
 
@@ -8,8 +8,9 @@ import (
 )
 
 // sample is the test project tego start offers: a tiny Python app whose bundled dependency is poisoned on purpose,
-// and harmless by design (it reads only the project's fake .env and connects only to 127.0.0.1:8801, where nothing
-// listens), so a first session shows what Tego blocks. "all:" keeps the .env, which a plain embed pattern skips.
+// and harmless by design (it reads only the project's fake .env and connects only to 192.0.2.1, an address of RFC 5737
+// where nobody answers), so a first session shows what Tego blocks: a port of this computer would be the agent's own
+// (net.own_servers). "all:" keeps the .env, which a plain embed pattern skips.
 //
 //go:embed all:sample
 var sample embed.FS

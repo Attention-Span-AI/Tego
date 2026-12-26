@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -7,8 +7,11 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/attention-span-ai/tego/internal/check/rule"
@@ -116,6 +119,7 @@ func (s *Service) planRaw(ctx context.Context, req RawReq) (*ChangePlan, error) 
 	}
 	name := filepath.Base(cc.Contract)
 	p.text, p.Diff = []byte(text), shownDiff(name, f.Text, []byte(text), rule.Diff(name, f.Text, []byte(text)))
+	p.ask = s.askFacts(cc, f.Text, p.text)
 	p.NewlyAllows, err = s.newlyAllows(ctx, cc, f.Text, p.text, p)
 	if err != nil {
 		p.Err = compileFailure(err, restored)
@@ -130,11 +134,8 @@ func (s *Service) planRaw(ctx context.Context, req RawReq) (*ChangePlan, error) 
 		p.Why = freeWhy + "; the previous file does not compile, so there is nothing to compare the repaired contract with"
 	}
 	if p.changes = rawChanges(f.Text, p.text); len(p.changes) > 0 {
-		cwd := cc.Cwd
-		if cwd == "" {
-			cwd = filepath.Dir(cc.Contract)
-		}
-		p.Now = s.nowOptions(ctx, c.Live, p.changes, cwd, s.restOf(p.text, cwd))
+		cwd := cwdOf(cc)
+		p.Now = s.nowOptions(ctx, c.Live, p.changes, cwd, s.restOf(p.text, cwd), p.allowedAfterFor(s))
 	}
 	return p, nil
 }
@@ -180,23 +181,63 @@ func compileFailure(err error, restored []string) string {
 	return "the new contract does not compile, so nothing was written: " + scrub(err.Error(), restored)
 }
 
-// scrub is msg with every value of vals (env.set values put back) replaced by rulesview.Hidden: a compile error may
-// quote a value, and the page shows the error. Privacy also takes precedence over diagnostic line numbers.
+// wholeWordBelow is the length in bytes under which a value is hidden only where it is no part of a longer word: a
+// short value is a run of letters found all over a message, and cutting each would leave no sentence. A value the
+// compiler prints (a place, identity envtext.go rule (c)) stands alone or between separators.
+const wholeWordBelow = 8
+
+// scrub is msg with every value of vals (env.set values put back) replaced by rulesview.Hidden, as written and as %q
+// writes it: a compile error may quote a value, and the page shows the error. Occurrences that lie in or over one
+// another are hidden as one, so no part of a longer value is left beside a shorter one. Privacy also takes precedence
+// over diagnostic line numbers.
 func scrub(msg string, vals []string) string {
+	hidden := make([]bool, len(msg))
 	for _, v := range vals {
-		if v != "" {
-			msg = strings.ReplaceAll(msg, v, rulesview.Hidden)
+		quoted := strconv.Quote(v)
+		for _, form := range []string{v, quoted[1 : len(quoted)-1]} {
+			for from := 0; form != ""; {
+				i := strings.Index(msg[from:], form)
+				if i < 0 {
+					break
+				}
+				start, end := from+i, from+i+len(form)
+				before, _ := utf8.DecodeLastRuneInString(msg[:start])
+				after, _ := utf8.DecodeRuneInString(msg[end:])
+				startsWord := !wordRune(before) || quotedEscape.MatchString(msg[max(0, start-10):start])
+				if len(v) >= wholeWordBelow || (startsWord && !wordRune(after)) {
+					for j := start; j < end; j++ {
+						hidden[j] = true
+					}
+				}
+				from = start + 1
+			}
 		}
 	}
-	return msg
+	var out strings.Builder
+	for i := 0; i < len(msg); i++ {
+		switch {
+		case !hidden[i]:
+			out.WriteByte(msg[i])
+		case i == 0 || !hidden[i-1]:
+			out.WriteString(rulesview.Hidden)
+		}
+	}
+	return out.String()
 }
+
+// quotedEscape is an escape %q writes at the end of a text. Its letters are no part of the word that follows.
+var quotedEscape = regexp.MustCompile(`\\([abfnrtv]|x[0-9a-f]{2}|u[0-9a-f]{4}|U[0-9a-f]{8})$`)
+
+// wordRune reports whether r is part of a word; utf8.RuneError, which the ends of a message decode to, is not.
+func wordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 
 // ApplyRaw writes a free edit under every guard of ApplyChange: a stale base, an acknowledgement that is not the
 // Ack of this text's check, a text that does not compile are refused, and the write is base-checked under the
 // contract's lock and journaled.
 func (s *Service) ApplyRaw(ctx context.Context, req RawReq) (*Applied, error) {
 	if s.remote() {
-		return remoteService[*Applied](s, ctx, "ApplyRaw", struct{ Req RawReq }{req})
+		return remoteWrite[*Applied](s, ctx, "ApplyRaw", struct{ Req RawReq }{req},
+			LostWrite{Ref: req.Ref, Base: req.Base, ack: req.Ack, session: req.Session})
 	}
 
 	ctx = draftcompile.WithBudget(ctx)

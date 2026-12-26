@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -18,6 +18,7 @@ import (
 // TestReceiptTabPrintsItsOwnLimits: the block "What this receipt can vouch for" prints the limits the receipt states
 // in its own binding.limits, word for word: the test reads them from the JSON's receipt, not from a copy (issue 163).
 func TestReceiptTabPrintsItsOwnLimits(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	t0 := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
 	for i, tier := range []string{"cgroup", "observe"} {

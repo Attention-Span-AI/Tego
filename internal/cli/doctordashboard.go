@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/platform/nixos"
 	"github.com/attention-span-ai/tego/internal/platform/peer"
 )
 
@@ -58,7 +59,7 @@ func classifyTCPDiag(err error) dashboardCheck {
 	case err == nil:
 		return dashboardCheck{OK: true, Detail: dashboardOK}
 	case errors.Is(err, peer.ErrNoTCPDiag):
-		return dashboardCheck{Missing: true, Detail: dashboardMissing, Fix: dashboardFix}
+		return dashboardCheck{Missing: true, Detail: dashboardMissing, Fix: nixos.Or(dashboardFix, nixos.TCPDiagFix)}
 	case errors.Is(err, errDashboardUnchecked):
 		return dashboardCheck{Detail: "not checked: " + err.Error()}
 	}
@@ -136,6 +137,9 @@ type dashboardUnitCheck struct {
 const (
 	dashboardUnitFailed = "tego-dashboard was killed or crashed, so the dashboard is not running"
 	dashboardUnitFix    = "tego dashboard (it clears the failed unit and starts the dashboard again)"
+	// A dashboard that found its port held by another account's did not crash: tego dashboard starts it on a free port.
+	dashboardPortClash    = "tego-dashboard could not start: its port, 8484, is in use, most likely by another account's dashboard"
+	dashboardPortClashFix = "tego dashboard (it starts yours on a free port of its own)"
 )
 
 // probeDashboardUnit asks the user's service manager whether the dashboard's unit failed; a variable so a test says.
@@ -151,12 +155,32 @@ func realDashboardUnitFailed() bool {
 	return err == nil && strings.TrimSpace(out) == "failed"
 }
 
-// checkDashboardUnit is nil unless the dashboard's unit is failed.
-func checkDashboardUnit() *dashboardUnitCheck {
+// checkDashboardUnit is nil unless the dashboard's unit is failed, or is declared by the configuration and stopped
+// (Failed is then false). home is the account's, whose dashboard log says whether the unit failed for want of its port.
+func checkDashboardUnit(home string) *dashboardUnitCheck {
 	if !probeDashboardUnit() {
-		return nil
+		return checkDeclaredDashboardStopped()
+	}
+	if dashboardPortTaken(home) {
+		return &dashboardUnitCheck{Failed: true, Detail: dashboardPortClash, Fix: dashboardPortClashFix}
 	}
 	return &dashboardUnitCheck{Failed: true, Detail: dashboardUnitFailed, Fix: dashboardUnitFix}
+}
+
+// checkDeclaredDashboardStopped is the check for a dashboard unit that a configuration declares and that is not
+// running, which nothing else in doctor notices: a person who stopped it, or whose uninstall did, has no other hint
+// that `tego dashboard` is the way back.
+func checkDeclaredDashboardStopped() *dashboardUnitCheck {
+	if os.Geteuid() == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	detail := declaredDashboardStopped(ctx)
+	if detail == "" {
+		return nil
+	}
+	return &dashboardUnitCheck{Detail: detail, Fix: declaredDashboardFix}
 }
 
 // writeDashboardUnitCheck writes the check in the shape of the dashboard line: a warning, never doctor's exit.

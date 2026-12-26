@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -113,6 +113,74 @@ func TestAskConnectFrozenDestinationApprovalDenialAndRootCredit(t *testing.T) {
 			}
 			if tc.grant && !tc.grantFail && revoked != 1 {
 				t.Fatalf("revokes%d", revoked)
+			}
+		})
+	}
+}
+
+// TestAHostToAskAboutOnTheModelsPortIsAsked: under capture: forwarder the port of a model declared by name is kept for the
+// model, and an address no entry names is refused there. A net.ask entry names its destination as a net.allow entry does,
+// so the person is asked. The model's own address is refused without a question, and so is one that came to be the
+// model's while the person thought it over, whatever the answer was.
+func TestAHostToAskAboutOnTheModelsPortIsAsked(t *testing.T) {
+	const addr = 0x40000
+	const askRule, modelRule = "net[tcp://docs.example:443]", "models[api.anthropic.com:443]"
+	model := agent.ModelEndpoint{Provider: "anthropic", Host: "api.anthropic.com", Port: 443}
+	modelAddr, docsAddr := netip.MustParseAddr("160.79.104.10"), netip.MustParseAddr("203.0.113.9")
+	for _, tc := range []struct {
+		name       string
+		to         string
+		docs       netip.Addr // what docs.example, the host to ask about, resolves to
+		unresolved bool       // the model's name has no answer yet
+		moves      bool       // the model's name answers with to while the person decides
+		asked      int
+		verdict    record.Verdict
+		rule       string
+	}{
+		{name: "the host to ask about", to: "203.0.113.9", docs: docsAddr, asked: 1, verdict: record.VerdictAllow, rule: askRule},
+		{name: "a host nothing names", to: "203.0.113.10", docs: docsAddr, verdict: record.VerdictRefused, rule: "models.port[api.anthropic.com:443]"},
+		{name: "the model's address under the entry's name", to: "160.79.104.10", docs: modelAddr, verdict: record.VerdictRefused, rule: modelRule},
+		{name: "the model's name has no answer yet", to: "203.0.113.9", docs: docsAddr, unresolved: true, verdict: record.VerdictRefused, rule: ruleUnresolved},
+		{name: "it becomes the model's during the question", to: "203.0.113.9", docs: docsAddr, moves: true, asked: 1, verdict: record.VerdictRefused, rule: modelRule},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake()
+			f.put(addr, sockaddrIn4(tc.to, 443))
+			f.sockType, f.sockProto = unix.SOCK_STREAM, unix.IPPROTO_TCP
+			scope := netRule("tcp://docs.example:443", "docs.example", 443, tc.docs.String())
+			scope.Proto, scope.Verdict = agent.ProtoTCP, agent.VerdictAsk
+			pol := guardPolicy(backend.TierLandlock, nil, model)
+			pol.Rules.Contract.Net = &agent.NetSection{}
+			pol.Rules.NetAsk = []agent.NetRule{scope}
+			pol.Rules.AskConfig = &agent.AskConfig{Hold: agent.AskHoldConnect, Timeout: agent.Duration(time.Second), MaxPending: 4}
+			lookup := &stubLookup{addrs: []netip.Addr{modelAddr}}
+			if tc.unresolved {
+				lookup.err = errors.New("no answer")
+			}
+			l, sink := guardLoop(t, f, pol, lookup)
+			l.askResolver = staticResolver{set: dns.NewSet(pol.Rules.NetAsk, nil, dns.Options{})}
+			now := time.Now()
+			guard := newModelGuard([]agent.ModelEndpoint{model}, dns.Options{Lookup: lookup, Now: func() time.Time { return now }})
+			l.table.Load().guard = guard
+			asked := 0
+			l.ask = func(context.Context, ask.Request) (ask.Decision, error) {
+				asked++
+				if tc.moves {
+					lookup.mu.Lock()
+					lookup.addrs = []netip.Addr{netip.MustParseAddr(tc.to)}
+					lookup.mu.Unlock()
+					now = now.Add(dns.DefaultMinTTL + time.Second)
+					guard.refresh(t.Context())
+				}
+				return ask.Decision{Approved: true}, nil
+			}
+			l.handle(notifFor(connectNR(), 42, 5, addr, 16))
+			ev := sink.one(t)
+			if asked != tc.asked || ev.Verdict != tc.verdict || ev.Rule != tc.rule {
+				t.Errorf("asked %d, %s/%s, want asked %d, %s/%s", asked, ev.Verdict, ev.Rule, tc.asked, tc.verdict, tc.rule)
+			}
+			if want := tc.verdict == record.VerdictAllow; (len(f.connects) == 1) != want {
+				t.Errorf("%d connects were made, want one only when it is allowed", len(f.connects))
 			}
 		})
 	}

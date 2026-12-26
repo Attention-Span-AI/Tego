@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -46,7 +46,8 @@ type verdictOf struct {
 	gate         *gate.Decision
 	unsupported  bool
 	// errno is a refusal's errno when it is not R10's: the one the kernel's own syscall would have met for a
-	// destination that names nothing (ruleUnixAbsent). Zero for every other decision.
+	// destination that names nothing (ruleUnixAbsent) or, for a bind under net.own_servers, for an address the machine
+	// does not have (handleBind). Zero for every other decision.
 	errno unix.Errno
 	// landed says a unix datagram's decision was made on what its name reaches in the task's view (decideLanded),
 	// not on the name alone: a refusal there is this loop's own, which no kernel program of the run makes, since
@@ -58,6 +59,13 @@ type verdictOf struct {
 	// against the task's cwd when relative, or the name the relay's walk resolved (relayUnixAs). Empty for an abstract
 	// name and for one never resolved. A refused line names what the socket gives from it (hostSocketWhat).
 	sockPath string
+	// look is what the lookups for a missed IP destination came to (lookAgain).
+	look lookState
+	// met is what a refused connect to this computer met there under net.own_servers: record.WhatOutsidePort,
+	// record.WhatCut, or nothing that is known (relayOwnServer).
+	met string
+	// bound is the address an own server's socket got where that is not the one it asked for (rememberOwn).
+	bound string
 }
 
 // refuse is a refused decision with a rule marker naming why nothing admitted the destination.
@@ -165,6 +173,9 @@ func handleConnect(l *Loop, n *notif) {
 	// The close is deferred through a closure because relay takes ownership of the duplicate when it
 	// starts: t.dup is -1 from that point and this becomes a no-op.
 	defer func() { l.closeDup(t.dup) }()
+	if !l.lookAgain(n, c, r, &t, d, true) || !l.lookAhead(n, c, r, &t, d, true) {
+		return
+	}
 	if t.dec.allowed || t.dec.continued {
 		var gd *gate.Decision
 		t.dec, gd = l.gateNet(c, r, d, t.proto, t.dec, gate.Allow)
@@ -197,6 +208,12 @@ func handleConnect(l *Loop, n *notif) {
 	}
 	if !t.dec.allowed {
 		if !isBuiltinRule(t.dec.rule) && l.askConnect(n, c, &t, d, raw) {
+			return
+		}
+		if l.relayLookupProbe(n, c, &t, d, raw) {
+			return
+		}
+		if l.relayOwnServer(n, c, r, &t, d, shortAddrErr(addrlenErr(socklen(n.args[2])), raw, socklen(n.args[2])), nil) {
 			return
 		}
 		l.refuseNet(n, d, t.proto, t.dec)
@@ -423,6 +440,7 @@ func (l *Loop) relay(n *notif, t *target, fn func(dup int) resp) (resp, relayOut
 			return got.r, relayDone
 		case <-n.done:
 			n.detached = true
+			l.settle(n) // the run is ending: nothing more is answered
 			l.log.Debug("supervisor: relay abandoned on shutdown", "nr", n.nr, "id", n.id)
 			return resp{}, relayCancelled
 		case <-watch.C:
@@ -436,6 +454,7 @@ func (l *Loop) relay(n *notif, t *target, fn func(dup int) resp) (resp, relayOut
 			}
 			if !live {
 				n.gone = true
+				l.settle(n)
 				// The notification is marked gone, so respond and finish are both no-ops for it
 				// (R19). The relay goroutine still owns the duplicate and closes it when the syscall
 				// returns; what this loop cannot do is take the side effect back.
@@ -673,6 +692,8 @@ func (l *Loop) refuseNet(n *notif, d dest, proto string, dec verdictOf) {
 type netMarks struct {
 	bestEffort    bool
 	resultUnknown bool
+	// errno is the error an allowed connect to a server of the run ended with (relayOwnServer).
+	errno unix.Errno
 }
 
 // answeredMarks is the payload marking a relay that returned its real result deserves: nothing, unless
@@ -726,8 +747,21 @@ func (l *Loop) emitNet(n *notif, c *compiled, d dest, proto string, dec verdictO
 		ResultUnknown: m.resultUnknown,
 		GateFields:    gatePayload(dec.gate, dec.unsupported),
 	}
-	if v == record.VerdictRefused && dec.rule == ruleHostSockets {
+	// Both paths that refuse a unix socket name it: rule host-sockets (a contract with no net: section) and unmatched
+	// (a net: section whose entries do not name it). The refusal is the same either way, and the receipt counts the
+	// name-service socket as a routine lookup on both, so the line must say what the socket is on both (NixOS row,
+	// round twelve, A7). hostSocketWhat is empty for every destination that is not a listed unix socket.
+	if v == record.VerdictRefused && (dec.rule == ruleHostSockets || dec.rule == ruleUnmatched) {
 		payload.What = l.hostSocketWhat(dec, d)
+	}
+	if reason == record.ReasonNetNotAllowed && (dec.rule == ruleUnmatched || isModelPortRule(dec.rule)) && dec.kernelReason == "" && d.isInet() {
+		payload.What = c.aboutRefused(d.ap, proto, l.askResolver, dec.look)
+		if dec.met != "" {
+			payload.What = dec.met
+		}
+	}
+	if m.errno != 0 {
+		payload.SyscallRet, payload.SyscallErrno = -int64(m.errno), int(m.errno)
 	}
 	if m.resultUnknown {
 		// emitFor's gate is "answered first", because a decision this loop never reached is not a
@@ -925,7 +959,7 @@ func (l *Loop) decideInet(c *compiled, ap netip.AddrPort, proto string) verdictO
 
 // decideGuarded applies the forwarder boundary before the ordinary network policy. Synthetic capture
 // grants remain reachable; known model addresses and local aliases stay refused. Unknown destinations on
-// named model ports require an explicit, safely resolved net.allow entry. Other ports follow net: normally.
+// named model ports require an explicit, safely resolved net.allow or net.ask entry. Other ports follow net: normally.
 // Every admitted IP operation is relayed, holding the address against a sibling-thread rewrite (R7).
 // With no net: section (netOpen) the contract itself admits every destination, so the port reservation
 // does not apply there and only the model's own addresses and local aliases are refused (SEMANTICS §1),
@@ -941,7 +975,14 @@ func (l *Loop) decideGuarded(c *compiled, d dest, proto string, connectOp bool) 
 		if dec.allowed && agent.IsRuntimeRule(dec.rule) {
 			return dec
 		}
-		if guarded, ok := c.guard.matchAllowed(d.ap, dec.allowed || c.netOpen); ok {
+		explicit := dec.allowed || c.netOpen
+		guarded, ok := c.guard.matchAllowed(d.ap, explicit)
+		// The port is kept for the model against what the contract does not name. A destination it names, be it for the other
+		// protocol or to have a person asked, is refused below as on any other port, and asked about (askConnect).
+		if ok && !explicit && (l.namedFor(c, d.ap, protoTCP) || l.namedFor(c, d.ap, protoUDP)) {
+			guarded, ok = c.guard.matchAllowed(d.ap, true)
+		}
+		if ok {
 			return guarded
 		}
 		if m != nil || !c.netOpen {
@@ -1235,6 +1276,13 @@ func (l *Loop) closeDup(fd int) {
 	if err := l.k.CloseFD(fd); err != nil {
 		l.log.Warn("supervisor: closing a duplicate", "fd", fd, "err", err)
 	}
+}
+
+// dropDup closes t's duplicate before the program is answered, and leaves nothing to a deferred closeDup. A port stays taken
+// for as long as a copy of its socket is open, and a program may close its server and start it again at once.
+func (l *Loop) dropDup(t *target) {
+	l.closeDup(t.dup)
+	t.dup = -1
 }
 
 // protoOf names the protocol of the socket the duplicate is: a unix destination is always unix and a raw

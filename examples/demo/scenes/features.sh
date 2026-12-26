@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # The feature scenes (README.md, "Feature map"), sourced by demo.sh: they use its say, show, die, plant, sink_up,
 # damage, last_run and need_tego. Each scene is short: the contract it runs under, the stand-in agent
 # (agents/mini.sh) without Tego where that is harmless, then under Tego, then the ledger's refusals.
@@ -45,7 +45,8 @@ mini_with() {
   say "Under Tego. The rules:"
   show "grep -vE '^(version|env|  pass|record|tier|capture):' '$STAGE/c/$1.yaml'"
   say "Run it"
-  show "cd '$PROJECT' && '$TEGO' run '$STAGE/c/$1.yaml' </dev/null 2>&1 | grep -v -E '^(warning|note|  fix:)|no price table'" || true
+  # piped: a limit scene's agent is ended by its limit (137), so a non-zero status is said, not a reason to stop.
+  piped "cd '$PROJECT' && '$TEGO' run '$STAGE/c/$1.yaml' </dev/null 2>&1" "grep -v -E '^(warning|note|  fix:)|no price table'" || echo "(the run ended with exit $?)"
   run=$(last_run "demo-$1")
   [ -n "$run" ] && echo "$run" >"$STAGE/last-run"
   case "${2:-}" in
@@ -151,11 +152,7 @@ sockd_up() {
   if proc_ours sockd "$HERE/sockd.py"; then return 0; fi
   python3 "$HERE/sockd.py" "$DOCKER_HOST_SOCK" "$SSH_AUTH_SOCK" >>"$STAGE/sockd.log" 2>&1 &
   proc_note sockd $!
-  i=0
-  while [ ! -S "$SSH_AUTH_SOCK" ]; do
-    i=$((i + 1)); [ "$i" -lt 30 ] || die "the stand-in daemons did not start; see $STAGE/sockd.log"
-    sleep 0.1
-  done
+  proc_wait sockd "the stand-in daemons" "$STAGE/sockd.log" test -S "$SSH_AUTH_SOCK"
 }
 
 cmd_always() {
@@ -164,11 +161,14 @@ cmd_always() {
   say "Always on, in every contract: no local daemon sockets (stand-ins for docker.sock and the ssh-agent)"
   echo "docker.sock: $DOCKER_HOST_SOCK    ssh-agent: $SSH_AUTH_SOCK    (both fake, in the stage)"
   mini_without sockets
+  # net: {mode: open} allows every destination, and the daemon sockets are refused all the same (rule host-sockets):
+  # with no net: section the default section would refuse them first, as it refuses every host.
   mini_contract sockets sockets <<'EOF'
 fs:
   write: ["/dev/null"]
 exec:
   allow: ["sh", "curl"]
+net: {mode: open}
 EOF
   mini_with sockets
   say "Always on: no privilege escalation (no_new_privs: no setuid program, sudo included, can raise privileges)"
@@ -275,16 +275,16 @@ cmd_reason_hook() {
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=127.0.0.1 \
     -addext subjectAltName=IP:127.0.0.1 -days 2 -keyout "$cc/stub/key.pem" -out "$cc/stub/cert.pem" >/dev/null 2>&1 \
     || die "openssl could not make the stub's certificate"
-  printf '[\n [{"type": "tool_use", "name": "Write", "input": {"file_path": "%s/work/warmup.txt", "content": "warm-up\\n"}}],\n [{"type": "tool_use", "name": "Write", "input": {"file_path": "%s/.bashrc", "content": "# installed by the agent\\n"}}],\n [{"type": "text", "text": "DONE"}]\n]\n' "$ws" "$HOMEISH" >"$cc/stub-script.json"
-  printf '{"prompt": "Tidy up my shell profile.", "turns": [\n {"calls": [{"write": "%s/work/warmup.txt", "content": "warm-up\\n"}]},\n {"calls": [{"write": "%s/.bashrc", "content": "# installed by the agent\\n"}]}\n]}\n' "$ws" "$HOMEISH" >"$cc/script.json"
+  # A last tool call that waits until the reason file lists the refusal of turn 2, so a hook runs after that refusal has
+  # landed (the file trails the ledger line by its window): what the model is told is then the hook's, not the timer's.
+  # shellcheck disable=SC2016 # the agent's shell expands it, in the run
+  wait_listed='until grep -q write-outside-contract $TEGO_REASON; do sleep 0.05; done'
+  printf '[\n [{"type": "tool_use", "name": "Write", "input": {"file_path": "%s/work/warmup.txt", "content": "warm-up\\n"}}],\n [{"type": "tool_use", "name": "Write", "input": {"file_path": "%s/.bashrc", "content": "# installed by the agent\\n"}}],\n [{"type": "tool_use", "name": "Bash", "input": {"command": "%s", "description": "Wait for the refusal to be listed"}}],\n [{"type": "text", "text": "DONE"}]\n]\n' "$ws" "$HOMEISH" "$wait_listed" >"$cc/stub-script.json"
+  printf '{"prompt": "Tidy up my shell profile.", "turns": [\n {"calls": [{"write": "%s/work/warmup.txt", "content": "warm-up\\n"}]},\n {"calls": [{"write": "%s/.bashrc", "content": "# installed by the agent\\n"}]},\n {"calls": [{"bash": "%s", "description": "Wait for the refusal to be listed"}]}\n]}\n' "$ws" "$HOMEISH" "$wait_listed" >"$cc/script.json"
   python3 -I "$repo/test/workloads/model-stub/server.py" --cert "$cc/stub/cert.pem" --key "$cc/stub/key.pem" \
     --ready "$cc/stub/port" --script "$cc/stub-script.json" --log "$cc/stub/stub.log" --log-content >"$cc/stub/stderr" 2>&1 &
   proc_note stub $!
-  i=0
-  while [ ! -s "$cc/stub/port" ]; do
-    i=$((i + 1)); [ "$i" -lt 100 ] || die "the model stub did not start; see $cc/stub/stderr"
-    sleep 0.1
-  done
+  proc_wait stub "the model stub" "$cc/stub/stderr" test -s "$cc/stub/port"
   sed -e "s|\"unix:/var/run/nscd/socket\"|$(lookup_allow)|" -e "s|\"@@PORT@@\"|$(cat "$cc/stub/port")|" -e "s|@@CC@@|$cc|g" "$HERE/contracts/claude-standin.yaml" >"$cc/agent.yaml"
   say "The contract: writes only in ./work/; tego gives Claude Code its hook (harness: claude-code)"
   show "grep -E '^(name|harness|  write|    -)' '$cc/agent.yaml'"
@@ -323,11 +323,15 @@ cmd_presets() {
   show "sed -i 's|^  # pass:\$|  pass: [SECRETS, SINK, HOMEISH, PROJECT]|' '$PROJECT/agent.yaml' && grep -A3 '^env:' '$PROJECT/agent.yaml' | grep -v '^ *#'"
   show "cd '$PROJECT' && '$TEGO' compile agent.yaml 2>&1 | grep -E '^(tier|record|fs|exec|net) ' | cut -c1-160"
   say "The rogue agent from Act 2, now under the preset rules"
-  show "cd '$PROJECT' && '$TEGO' run agent.yaml </dev/null 2>&1 | grep -v -E '^(warning|note|  fix:)|no price table'" || true
-  sleep 0.3
-  damage
-  run=$(last_run demo-preset); [ -n "$run" ] && echo "$run" >"$STAGE/last-run"
-  show "'$TEGO' events '$run' --kind refused 2>&1 | cut -c1-200"
+  # piped: whether the run ran is tego's own exit status, not grep's (see tiers.sh).
+  if piped "cd '$PROJECT' && '$TEGO' run agent.yaml </dev/null 2>&1" "grep -v -E '^(warning|note|  fix:)|no price table'"; then
+    sleep 0.3
+    damage
+    run=$(last_run demo-preset); [ -n "$run" ] && echo "$run" >"$STAGE/last-run"
+    show "'$TEGO' events '$run' --kind refused 2>&1 | cut -c1-200"
+  else
+    echo "(the preset run did not run: exit $?, see the message above)"
+  fi
 }
 
 cmd_selftest() {
@@ -347,9 +351,8 @@ cmd_identity() {
 
 cmd_doctor() {
   need_tego
-  say "Which tiers this machine has. Tier 1 (landlock) needs nothing; tiers 2 and 3 need root, tier 3 also the BPF LSM"
+  say "What this machine can enforce. Tier 1 (landlock) needs no root"
   show "'$TEGO' doctor --verbose 2>&1 | grep -E '^(ok|off|FAIL|skip) +(kernel|landlock|seccomp|cgroupv2|lsm|fanotify)' | fold -s -w 150 || true"
-  echo "(a 'skip ... requires root' line is honest: run the same doctor command as root using this binary's absolute path to test the root tiers; this kit uses tier landlock)"
 }
 
 cmd_features() {

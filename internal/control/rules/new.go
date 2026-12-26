@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -19,9 +19,12 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/check/inforce"
 	"github.com/attention-span-ai/tego/internal/check/rule"
+	"github.com/attention-span-ai/tego/internal/contracts"
 	"github.com/attention-span-ai/tego/internal/control/draftcompile"
 	"github.com/attention-span-ai/tego/internal/control/pathcheck"
 	"github.com/attention-span-ai/tego/internal/control/rulesview"
+	"github.com/attention-span-ai/tego/internal/platform/beneath"
+	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"github.com/attention-span-ai/tego/internal/profilesrc"
 	"github.com/attention-span-ai/tego/internal/registry"
 	"github.com/attention-span-ai/tego/internal/rulefile"
@@ -152,9 +155,12 @@ type NewPlan struct {
 	setup        string
 	sources      string
 	directory    registry.DirectoryIdentity
-	Draft        string
-	merged       []byte
-	planned      []string
+	// project is the project folder's device and inode at the review (holdProject checks Save's open against it);
+	// for agent.yaml it is directory's folder too, for the registry a folder directory does not name.
+	project registry.DirectoryIdentity
+	Draft   string
+	merged  []byte
+	planned []string
 
 	Decisions []Decision
 	Wall      string
@@ -263,50 +269,125 @@ func (s *Service) PlanNew(ctx context.Context, req NewReq) (*NewPlan, error) {
 	return p, nil
 }
 
+// projectIdentity is the device and inode of the project folder dir, opened as Save opens it (beneath.Root: no link
+// on its path), for the review to bind.
+func projectIdentity(dir string) (registry.DirectoryIdentity, error) {
+	root, err := beneath.Root(dir)
+	if err != nil {
+		return registry.DirectoryIdentity{}, err
+	}
+	defer func() { _ = root.Close() }() // a path descriptor: nothing to flush
+	return heldIdentity(root)
+}
+
+// heldIdentity is the device and inode of the folder fd holds.
+func heldIdentity(fd *sys.FD) (registry.DirectoryIdentity, error) {
+	var st unix.Stat_t
+	if err := fd.Fstat(&st); err != nil {
+		return registry.DirectoryIdentity{}, err
+	}
+	return registry.DirectoryIdentity{Device: uint64(st.Dev), Inode: st.Ino}, nil
+}
+
+// openProject opens the project folder Save writes in (beneath.Root), a variable so a test can say it could not.
+var openProject = beneath.Root
+
+// holdProject opens the project folder once, with no link on its path, and checks it is the folder the person
+// reviewed: its device and inode, recorded at the review and bound in the acknowledgement. The review and Save are
+// two requests (the review is kept as data between them), so no descriptor can be carried from one to the other: the
+// recorded identity is what carries the review to the write. Everything Save makes or removes in the project then goes
+// beneath the descriptor returned (setup.CreateAt, rulefile.Guard.Held, setup.RemoveAt); the path is not resolved
+// again. A folder at the path that is not the reviewed one, a real folder renamed in included, is ErrStale, before
+// anything is made; for agent.yaml, a name already taken in it is too.
+func holdProject(p *NewPlan) (*sys.FD, error) {
+	root, err := openProject(p.Dir)
+	if err != nil {
+		return nil, directoryOpenFailure(err)
+	}
+	id, err := heldIdentity(root)
+	if err == nil && id != p.project {
+		err = fmt.Errorf("%w: the folder at %s is not the project folder that was reviewed; review it again", ErrStale, p.Dir)
+	}
+	if err == nil && !p.Registry {
+		var st unix.Stat_t
+		switch serr := root.Fstatat(NewFile, &st, unix.AT_SYMLINK_NOFOLLOW); {
+		case serr == nil:
+			err = fmt.Errorf("%w: %s already holds %s; review again", ErrStale, p.Dir, NewFile)
+		case !errors.Is(serr, unix.ENOENT):
+			err = fmt.Errorf("%w: %v", ErrRefused, serr)
+		}
+	}
+	if err != nil {
+		_ = root.Close() // a path descriptor: nothing to flush
+		if !errors.Is(err, ErrStale) && !errors.Is(err, ErrRefused) {
+			err = fmt.Errorf("%w: %v", ErrRefused, err)
+		}
+		return nil, err
+	}
+	return root, nil
+}
+
+// newStep, set by this package's tests, runs at the named stage of CreateNew: "before-hold", after the review is loaded
+// and before the project folder is opened, and "held", once it is open and checked; a test replaces the folder there,
+// with no clock involved.
+var newStep func(stage string)
+
 // CreateNew writes the contract PlanNew shows for req into its project folder, when the plan has no problem, compiles,
 // and its retained proposal still has the binding base names. A missing review refuses without rebuilding.
-// It makes the plan's folders beneath the checked project folder, refusing a symbolic link on the way (setup.CreateContext),
-// verifies its reviewed dependencies at publication, refuses an existing agent.yaml and removes the folders it made when anything after them fails (setup.Remove: only while empty, never
-// through a link).
+// It opens the project folder once and checks it is the one reviewed (holdProject), makes the plan's folders beneath that
+// descriptor, refusing a symbolic link on the way (setup.CreateAt), writes agent.yaml in it (rulefile.Guard.Held),
+// verifies its reviewed dependencies at publication, refuses an existing agent.yaml and removes the folders it made
+// when anything after them fails (setup.RemoveAt: only while empty, never through a link).
 // A write that lands but is not journaled returns the Created and an error wrapping rulefile.ErrJournal.
 func (s *Service) CreateNew(ctx context.Context, req NewReq, base string) (*Created, error) {
 	if s.remote() {
-		return remoteService[*Created](s, ctx, "CreateNew", struct {
+		return remoteWrite[*Created](s, ctx, "CreateNew", struct {
 			Req  NewReq
 			Base string
-		}{req, base})
+		}{req, base}, LostWrite{ack: base, session: req.Session})
 	}
 
 	ctx = draftcompile.WithBudget(ctx)
-	p, res, err := s.savedNew(ctx, req, base)
+	p, res, root, err := s.savedNew(ctx, req, base)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = root.Close() }() // a path descriptor: nothing to flush
+	if newStep != nil {
+		newStep("held")
+	}
+	// The helper this runs in ends with its caller, but not between a folder made and the contract written or the folder
+	// removed again.
+	done, err := contracts.KeepWorker(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	env := s.newEnv()
 	if p.Registry {
-		made, err := setup.CreateContext(ctx, res, p.Dir)
+		made, err := setup.CreateAt(ctx, root, res, p.Dir)
 		if err != nil {
-			setup.Remove(made, p.Dir)
+			setup.RemoveAt(root, made)
 			return nil, fmt.Errorf("%w: %v", ErrRefused, err)
 		}
 		out, err := s.saveNew(ctx, p, env)
 		if err != nil {
-			setup.Remove(made, p.Dir)
+			setup.RemoveAt(root, made)
 			return nil, err
 		}
 		out.Made, out.Ignore = made, p.Ignore
 		return out, nil
 	}
-	cr, ok := s.boundWriter(p.directory, func() error {
+	cr, ok := s.boundCreator(p.directory, root, func() error {
 		return s.verifySources(ctx, CheckContext{Contract: p.File, Cwd: p.Dir}, p.Text, nil, p.sources)
 	}).(Creator)
 	if !ok {
 		return nil, fmt.Errorf("%w: this dashboard's writer cannot write a new contract", ErrRefused)
 	}
 	var made []string
-	made, err = setup.CreateContext(ctx, res, p.Dir)
+	made, err = setup.CreateAt(ctx, root, res, p.Dir)
 	if err != nil {
-		setup.Remove(made, p.Dir)
+		setup.RemoveAt(root, made)
 		return nil, fmt.Errorf("%w: %v", ErrRefused, err)
 	}
 	summary := "set up agent " + p.Name
@@ -318,7 +399,7 @@ func (s *Service) CreateNew(ctx context.Context, req NewReq, base string) (*Crea
 	}
 	e, err := cr.Create(ctx, p.File, p.Text, rulefile.Change{Via: Via, Run: p.FromRun, Summary: summary})
 	if err != nil && !errors.Is(err, rulefile.ErrJournal) {
-		setup.Remove(made, p.Dir)
+		setup.RemoveAt(root, made)
 		return nil, fmt.Errorf("%w: %v", ErrRefused, err)
 	}
 	out := &Created{Path: p.File, Dir: p.Dir, Name: p.Name, Command: p.Command, Made: made, Ignore: p.Ignore}
@@ -488,6 +569,10 @@ func (s *Service) planChoices(ctx context.Context, p *NewPlan, req NewReq, res *
 func (s *Service) planReview(ctx context.Context, p *NewPlan, req NewReq, res *setup.Result) {
 	p.Text = res.Contract
 	p.planned = append([]string{}, res.MakeDirs...)
+	var errProject error
+	if p.project, errProject = projectIdentity(p.Dir); errProject != nil {
+		p.Problems = append(p.Problems, errProject.Error())
+	}
 	var errDirectory error
 	p.directory, errDirectory = directoryIdentityContext(ctx, p.File, p.Registry && req.PrepareDirectories)
 	if errDirectory != nil {
@@ -496,6 +581,10 @@ func (s *Service) planReview(ctx context.Context, p *NewPlan, req NewReq, res *s
 		} else {
 			p.Problems = append(p.Problems, errDirectory.Error())
 		}
+	}
+	// The preview compiles with the folders Save will make taken as there, so it asks apart whether they can be.
+	if err := setup.Unmakeable(res, p.Dir); err != nil {
+		p.Problems = append(p.Problems, sentence(err.Error()))
 	}
 	// Preparation changes protected-path metadata; bind the prepared disk state.
 	// The final bytes and inherited sources are compiled once for this acknowledgement.
@@ -601,8 +690,8 @@ func (s *Service) adjustable(ctx context.Context, p *NewPlan, req NewReq, res *s
 
 }
 
-// fromPresets composes the presets' contract (setup.Draft, the code `tego rules create --preset` writes through) and sets the
-// plan's diagnostics; nil when the form's presets, folders or hosts are a mistake (a Problem).
+// fromPresets composes the presets' contract (setup.Compose, the code `tego rules create --preset` composes with); nil
+// when the form's presets, folders or hosts are a mistake (a Problem). planReview compiles it.
 func (s *Service) fromPresets(ctx context.Context, p *NewPlan, req NewReq, env *setup.CheckEnv, seam bool) *setup.Result {
 	o := setup.Options{Presets: req.Presets, Writes: nonEmpty(req.Writes), Hosts: nonEmpty(req.Hosts), Command: p.Command,
 		Name: p.Name, Dir: p.Dir, Home: s.home(), Pass: nonEmpty(req.Pass), AskRead: nonEmpty(req.AskRead), AgentNeeds: true, Reads: p.Reads}
@@ -632,7 +721,7 @@ func (s *Service) fromRun(ctx context.Context, p *NewPlan, withhold []string) *s
 		p.Problems = append(p.Problems, fmt.Sprintf("%q is not a run id; pick a run from the list.", p.FromRun))
 		return nil
 	}
-	l := rulesview.Learn(ctx, s.Ledger, s.Anchor, p.FromRun)
+	l := rulesview.Learn(ctx, s.Ledger, s.Anchor, p.FromRun, rulesview.Options{Machine: s.Machine})
 	if l.Err != "" {
 		p.Problems = append(p.Problems, fmt.Sprintf("Run %s has no least-privilege proposal: %s.", p.FromRun, strings.TrimSuffix(l.Err, ".")))
 		return nil
@@ -885,9 +974,12 @@ func (s *Service) projectDir(ctx context.Context, typed string) (dir, problem st
 	}
 	req := draftcompile.DirectoryRequest{Typed: typed, Home: s.home(), Refuse: refuse}
 	var err error
-	if s.directory != nil { // a test says the check did not finish; production never sets it
+	switch {
+	case s.directory != nil: // a test says the check did not finish; production never sets it
 		dir, err = s.directory(ctx, req)
-	} else {
+	case s.testCompiler(): // the same check of the folder, with no compiler child of a service that has no compiler
+		dir, err = draftcompile.ProjectDirectoryHere(req)
+	default:
 		dir, err = draftcompile.ProjectDirectory(ctx, req)
 	}
 	switch {

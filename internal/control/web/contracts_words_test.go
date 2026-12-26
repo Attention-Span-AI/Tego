@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -18,6 +18,7 @@ import (
 // /contracts/new and /contracts/change answer 303 to the same page under /rules with the query kept, so the name can be
 // typed; any other path under /contracts is not a page; /rules itself answers as before.
 func TestContractsAddressesLeadToRules(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	f.withSetup(t)
 	for from, to := range map[string]string{
@@ -76,6 +77,7 @@ var preText = regexp.MustCompile(`(?s)<pre[^>]*>.*?</pre>`)
 // TestPagesSayContractAndRefused (docs/DASHBOARD.md, Contract and refused): the nav, the page titles and the pages a newcomer reads say contract
 // and refused, the command line's words, never policy, and never Blocked as a verdict.
 func TestPagesSayContractAndRefused(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	f.withSetup(t)
 	for _, p := range []string{"/", "/runs", "/detections", "/logs", "/approvals", "/glossary", "/rules", "/rules?run=" + rulesRunA,
@@ -108,6 +110,7 @@ func TestPagesSayContractAndRefused(t *testing.T) {
 // refused) and in the guard panel of a line a rule already refuses; Logs names a built-in rule's line "Host IPC
 // refused"; and no text or label a screen reader says on these pages says Blocked.
 func TestLinePagesSayRefused(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	proj := filepath.Join(t.TempDir(), "proj")
 	if err := os.MkdirAll(filepath.Join(proj, "keys"), 0o700); err != nil {

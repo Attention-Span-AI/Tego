@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -12,11 +12,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/doctor"
+	"github.com/attention-span-ai/tego/internal/registry"
 	tegoruntime "github.com/attention-span-ai/tego/internal/runtime"
 	"github.com/attention-span-ai/tego/internal/watch/adopt"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
@@ -64,7 +66,8 @@ func (registryWorld) contract(t *testing.T, path, name string) string {
 	if err := os.Chmod(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("version: 0\nname: "+name+"\ncommand: [\"/bin/sh\"]\n"), 0o644); err != nil {
+	// net: {mode: open} keeps it adoptable: an adoption cannot hold the default net: section (ADR 0179).
+	if err := os.WriteFile(path, []byte("version: 0\nname: "+name+"\ncommand: [\"/bin/sh\"]\nnet: {mode: open}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -175,7 +178,7 @@ func TestARefusedNameSaysTheFix(t *testing.T) {
 		says            []string
 	}{
 		{name: "missing", arg: "retriever", code: "agent-not-found",
-			says: []string{filepath.Join(w.project, ".tego", "agents", "retriever.yaml"), filepath.Join(w.user, "agents", "retriever.yaml"), "alpha", "give the contract's path"}},
+			says: []string{filepath.Join(w.project, ".tego", "agents"), filepath.Join(w.user, "agents"), "alpha", "tego rules import <file>", "tego setup", "give the contract's path"}},
 		{name: "a file of the same name", arg: "alpha", code: "agent-ambiguous", setup: func() {
 			if err := os.WriteFile(filepath.Join(w.project, "alpha"), nil, 0o644); err != nil {
 				t.Fatal(err)
@@ -235,6 +238,94 @@ func TestARefusedNameSaysTheFix(t *testing.T) {
 			}
 			if _, err := os.Stat(marker); err == nil {
 				t.Fatalf("run %s: the agent ran", c.arg)
+			}
+		})
+	}
+}
+
+// TestAProgramsNameIsAnswered: a person types the agent's own name, which is no rules file's: tego setup names the rules
+// after the project's folder. The answer names the rules that start it, or the command that makes some. tego run answers
+// with the start screen where a person sits at a terminal (setup_agent_first_test.go).
+func TestAProgramsNameIsAnswered(t *testing.T) {
+	const none, atTerminal = false, true
+	rules := func(t *testing.T, path, name, program string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(t, path, "version: 0\nname: "+name+"\ncommand: [\""+program+"\", \"--flag\"]\n")
+	}
+	saved := func(w registryWorld, name string) string { return filepath.Join(w.user, "agents", name+".yaml") }
+	for _, c := range []struct {
+		name, line string
+		terminal   bool
+		have       func(t *testing.T, w registryWorld) string // what is there already; its answer replaces DIR in want
+		want       []string                                   // the lines after the refusal's own, which holds the first
+	}{
+		{"nothing set up, at a terminal", "rules check claude", atTerminal, nil, []string{"no rules are named claude (looked in ./agent.yaml, ./.tego/agents and USER/agents)",
+			"To set up Claude Code: tego setup"}},
+		{"nothing set up, in a script", "rules check codex", none, nil, []string{"no rules are named codex (",
+			"To make rules for Codex without questions: tego rules create --agent codex, then tego run agent.yaml"}},
+		{"nothing set up, tego run in a script", "run codex", none, nil, []string{"tego codex: there are no rules for Codex in PROJECT yet; type tego codex in a terminal once, or set TEGO_YES=1 "}},
+		{"the name the rules use for it", "rules edit claude-code", atTerminal, nil, []string{"no rules are named claude-code (", "To set up Claude Code: tego setup"}},
+		{"other rules only", "rules check pi", atTerminal, func(t *testing.T, w registryWorld) string {
+			rules(t, saved(w, "bot"), "bot", "python3")
+			return ""
+		}, []string{"; the names there: bot", "To set up Pi: tego setup"}},
+		{"rules that start it", "run claude", atTerminal, func(t *testing.T, w registryWorld) string {
+			rules(t, filepath.Join(w.project, "agent.yaml"), "my-app", "claude")
+			rules(t, saved(w, "shop"), "shop", "/home/me/.local/bin/claude")
+			rules(t, saved(w, "anywhere"), "anywhere", "claude")
+			rules(t, saved(w, "bot"), "bot", "python3")
+			dir := t.TempDir()
+			if err := registry.WriteProject(w.user, "shop", dir); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		}, []string{"there are no rules for Claude Code in PROJECT yet; ", "These rules start Claude Code:", "  this folder: tego run my-app", "  tego run anywhere", "  DIR: tego run shop"}},
+		{"the same for the check", "rules check codex", none, func(t *testing.T, w registryWorld) string {
+			rules(t, saved(w, "shop"), "shop", "codex")
+			if err := registry.WriteProject(w.user, "shop", w.project); err != nil {
+				t.Fatal(err)
+			}
+			return ""
+		}, []string{"no rules are named codex (", "These rules start Codex:", "  this folder: tego rules check shop"}},
+		{"more than the answer holds", "run pi", none, func(t *testing.T, w registryWorld) string {
+			for _, n := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+				rules(t, saved(w, n), n, "pi")
+			}
+			return ""
+		}, []string{"there are no rules for Pi in PROJECT yet; ", "These rules start Pi:", "  tego run a", "  tego run b", "  tego run c", "  tego run d", "  tego run e",
+			"  and 2 more: tego contracts"}},
+		{"a program Tego does not know", "run my-agent", atTerminal, func(t *testing.T, _ registryWorld) string {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "my-agent"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir)
+			return ""
+		}, []string{"no rules are named my-agent (", "To make rules for my-agent: tego setup, then choose Another program"}},
+		{"no program at all", "run my-agent", atTerminal, nil, []string{"no agent named my-agent in the project registry",
+			"To create an agent contract: tego rules create --agent claude-code (or --agent codex, --agent pi), then tego run agent.yaml"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newRegistryWorld(t)
+			dir := ""
+			if c.have != nil {
+				dir = c.have(t, w)
+			}
+			in, errs := stdinIsTerminal, stderrIsTerminal
+			t.Cleanup(func() { stdinIsTerminal, stderrIsTerminal = in, errs })
+			stdinIsTerminal = func() bool { return c.terminal }
+			stderrIsTerminal = stdinIsTerminal
+			code, _, got := run(t, strings.Fields(c.line)...)
+			lines := strings.Split(strings.TrimSpace(got), "\n")
+			for i := range c.want {
+				c.want[i] = strings.NewReplacer("DIR", dir, "USER", w.user, "PROJECT", w.project).Replace(c.want[i])
+			}
+			if code == identity.ExitOK || !strings.Contains(lines[0], c.want[0]) || !strings.HasSuffix(lines[0], "[agent-not-found]") ||
+				!slices.Equal(lines[1:], c.want[1:]) {
+				t.Errorf("tego %s: exit %d\n%s\nwant\n%s", c.line, code, got, strings.Join(c.want, "\n"))
 			}
 		})
 	}

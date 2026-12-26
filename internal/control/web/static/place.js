@@ -1,12 +1,34 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 (function () {
   'use strict';
   var L = window.tegoLive, body = document.body;
+  // afterAnswer is where the focus goes when an answered request has left: the next waiting request's first answer, else
+  // its Review request link, else the heading of the list of requests, else the page's title.
+  L.afterAnswer = function () {
+    var t = Array.from(document.querySelectorAll('#ask-banner button[name=decision], .approval-queue .ap-row-act button[name=decision], .ap-detail button[name=decision], #ask-banner .ab-review a')).find(function (e) { return e.getClientRects().length > 0; }) ||
+      document.getElementById('ap-queue-h') || document.querySelector('main h1') || document.querySelector('main');
+    if (!t.matches('a,button,input,select,textarea,summary,[tabindex]')) t.setAttribute('tabindex', '-1');
+    return t;
+  };
   if (!L) return; // no live.js on this page: nothing to build on
   function strips() {
     document.querySelectorAll('.tabs').forEach(function (t) {
-      var cur = t.querySelector('[aria-current="page"]'), end = function () { t.classList.toggle('at-end', t.scrollLeft + t.clientWidth >= t.scrollWidth - 4); };
-      if (cur && (cur.offsetLeft + cur.offsetWidth > t.scrollLeft + t.clientWidth || cur.offsetLeft < t.scrollLeft)) t.scrollLeft = cur.offsetLeft - 16;
+      var cur = t.querySelector('[aria-current="page"]'), end = function () {
+        // The fade lies over the tab that the strip's edge cuts, from that tab's left edge on: never over a tab whose
+        // words are whole in view. Where the edge falls in the room after such a tab, a mark in that room says that
+        // more follow.
+        var edge = t.getBoundingClientRect().right, more = t.scrollLeft + t.clientWidth < t.scrollWidth - 4, cut = null, whole = null;
+        Array.prototype.forEach.call(t.children || [], function (a) {
+          var r = a.getBoundingClientRect(), words = r.right - (parseFloat(getComputedStyle(a).paddingRight) || 0);
+          if (words <= edge + 0.5) whole = r; else if (r.left < edge && !cut) cut = r;
+        });
+        t.classList.toggle('at-end', !more);
+        if (t.style && t.style.setProperty) t.style.setProperty('--fade', (more && cut ? Math.max(0, Math.min(32, Math.floor(edge - cut.left))) : 0) + 'px');
+        t.classList.toggle('more-gap', more && !cut && !!whole && edge - whole.right >= 6);
+      };
+      // The current tab whole in view, moved no further than that. The strip's end padding lies under its fading edge (run.css).
+      var box = t.getBoundingClientRect(), c = cur && cur.getBoundingClientRect(), last = box.right - (parseFloat(getComputedStyle(t).paddingInlineEnd) || 0);
+      if (c && c.left < box.left) t.scrollLeft += c.left - box.left; else if (c && c.right > last) t.scrollLeft += c.right - last;
       if (!t.tegoStrip) { t.tegoStrip = true; t.addEventListener('scroll', end, { passive: true }); }
       end();
     });
@@ -14,19 +36,24 @@
   var liveAfter = L.after;
   L.after = function () { liveAfter(); strips(); };
   strips();
+  // The strip is measured again when its tabs may have moved under its edge: the window's width changed, or the
+  // page's font arrived after the first measure.
+  if (window.addEventListener) window.addEventListener('resize', strips);
+  if (document.fonts && document.fonts.ready && document.fonts.ready.then) document.fonts.ready.then(strips);
   var seenAsks = Object.create(null);
   (L.initialAskKeys || '').split(' ').forEach(function (k) { if (k) seenAsks[k] = true; });
   function askSay() {
     var nav = document.querySelector('.nav[data-ask-keys]'), say = document.getElementById('ask-say'), fresh = false;
     if (!nav) return; // a missing navigation strip is not an empty set of pending requests
-    var pending = Object.create(null);
+    var pending = Object.create(null), words = {}, said = [];
+    try { words = JSON.parse(nav.dataset.askWords || '{}'); } catch (x) { /* no words: the generic sentence */ }
     nav.dataset.askKeys.split(' ').forEach(function (k) {
       if (!k) return;
       pending[k] = true;
-      if (!seenAsks[k]) fresh = true;
+      if (!seenAsks[k]) { fresh = true; if (words[k]) said.push(words[k]); }
     });
     seenAsks = pending; // retain only pending keys; a request that leaves and returns is a new arrival
-    if (fresh && say) { say.textContent = ''; setTimeout(function () { say.textContent = 'A new request is waiting for you on Approvals.'; }, 60); }
+    if (fresh && say) { say.textContent = ''; setTimeout(function () { say.textContent = (said.length === 1 ? 'A new request is waiting for you: ' + said[0] + '.' : 'A new request is waiting for you on Approvals.'); }, 60); }
   }
   askSay(); // catch arrivals while this script was loading, without announcing the first-painted requests
   document.addEventListener('tego:merged', askSay);
@@ -69,10 +96,13 @@
   function where(el) {
     var m = document.querySelector('main'), path = [], n = el;
     for (; n && n !== m && n.parentElement; n = n.parentElement) path.unshift(Array.prototype.indexOf.call(n.parentElement.children, n));
-    return { id: el.id || '', path: n === m ? path : null, tag: el.tagName, text: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80) };
+    var entry = el.closest && el.closest('[data-k]'); // the list entry or row it belongs to
+    return { id: el.id || '', k: entry ? entry.getAttribute('data-k') : '', path: n === m ? path : null, tag: el.tagName, text: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80) };
   }
   function twin(w) {
     if (!w) return null;
+    // An entry that left the view has no twin: whatever stands at its place now is another one's control.
+    if (w.k && !document.querySelector('main [data-k="' + CSS.escape(w.k) + '"]')) return null;
     if (w.id) return document.getElementById(w.id);
     var n = document.querySelector('main');
     for (var i = 0; n && w.path && i < w.path.length; i++) n = n.children[w.path[i]];

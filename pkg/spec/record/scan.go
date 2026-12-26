@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package record
 
@@ -44,7 +44,7 @@ func objectFieldsRaw(raw []byte) ([]field, error) {
 		return nil, errors.New("not valid JSON")
 	}
 	i = skipSpace(raw, i+1)
-	var fields []field
+	fields := make([]field, 0, min(usualFields, bytes.Count(raw, []byte{','})+1))
 	for i < len(raw) && raw[i] != '}' {
 		if len(fields) > 0 {
 			if raw[i] != ',' {
@@ -75,15 +75,47 @@ func objectFieldsRaw(raw []byte) ([]field, error) {
 		return nil, errors.New("trailing data after the object")
 	}
 	// Sorted first, so a duplicate is a neighbour: one pass instead of comparing every key with every
-	// earlier one, which was quadratic in the keys of a line a tamperer writes (E16). SortStableFunc keeps
-	// the first of two equal keys first, so the error names the key as before.
-	slices.SortStableFunc(fields, func(a, b field) int { return strings.Compare(a.key, b.key) })
+	// earlier one, which was quadratic in the keys of a line a tamperer writes (E16).
+	sortFields(fields)
 	for j := 1; j < len(fields); j++ {
 		if fields[j].key == fields[j-1].key {
 			return nil, fmt.Errorf("duplicate key %q", fields[j].key)
 		}
 	}
 	return fields, nil
+}
+
+// usualFields is room for the keys of a line as writers make them: up to eighteen common ones and a few of payload. A
+// payload alone, which MarshalLine reads for every line it writes, has three or four: its commas say so.
+const usualFields = 24
+
+// sortFields sorts fields by key and keeps equal keys in their order. An object of the usual size is sorted by index
+// and each field moved once: a field is five words, two of them pointers, and shifting whole fields through an
+// insertion sort was a third of Decode.
+func sortFields(fields []field) {
+	const small = 32
+	if len(fields) > small {
+		slices.SortStableFunc(fields, func(a, b field) int { return strings.Compare(a.key, b.key) })
+		return
+	}
+	var order [small]uint8
+	inOrder := true
+	for i := range fields {
+		j := i
+		for ; j > 0 && fields[order[j-1]].key > fields[i].key; j-- {
+			order[j] = order[j-1]
+		}
+		order[j] = uint8(i)
+		inOrder = inOrder && j == i
+	}
+	if inOrder {
+		return
+	}
+	var sorted [small]field
+	for i := range fields {
+		sorted[i] = fields[order[i]]
+	}
+	copy(fields, sorted[:])
 }
 
 // skipSpace returns the index of the first non-whitespace byte at or after i.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -77,12 +77,18 @@ func TestRequestFormsOrdered(t *testing.T) {
 	if wideRequestBound < phoneRequestBound || wideAgentBound < phoneAgentBound {
 		t.Fatal("a LONG wide form must imply a LONG phone form: the wide bounds are the larger")
 	}
+	if phoneRequestBound < bandRequestBound || phoneAgentBound < bandAgentBound {
+		t.Fatal("a LONG phone form must imply a LONG banner form: the banner's bounds are the smaller")
+	}
 	longestVerb := 0
 	for _, op := range []string{"", "read", "unlink", "mkdir", "rename", "symlink", "link", "write", "open", "connect", "send", "request", "exec", "mcp_tool"} {
 		longestVerb = max(longestVerb, utf8.RuneCountInString(askVerb(op, "", "net")), utf8.RuneCountInString(bandVerb(op, "", "net")))
 	}
 	if phoneAgentBound+utf8.RuneCountInString(" wants to  ")+longestVerb+requestTargetLeast > phoneRequestBound {
 		t.Fatal("a LONG phone sentence with a cut name and the longest verb does not fit its bound")
+	}
+	if bandAgentBound+utf8.RuneCountInString(" wants to  ")+longestVerb+bandTargetLeast > bandRequestBound {
+		t.Fatal("a LONG banner sentence with a cut name and the longest verb does not fit its bound")
 	}
 }
 
@@ -101,7 +107,7 @@ func TestRequestFormCuts(t *testing.T) {
 			name         string
 			f            requestForm
 			bound, agent int
-		}{{"phone", v.Phone, phoneRequestBound, phoneAgentBound}, {"wide", v.Wide, wideRequestBound, wideAgentBound}} {
+		}{{"band", v.Band, bandRequestBound, bandAgentBound}, {"phone", v.Phone, phoneRequestBound, phoneAgentBound}, {"wide", v.Wide, wideRequestBound, wideAgentBound}} {
 			if w.f.Long != (full > w.bound) {
 				t.Errorf("%s/%s: sentence of %d characters, bound %d, LONG %v", tc.Name, w.name, full, w.bound, w.f.Long)
 			}
@@ -125,11 +131,17 @@ func TestRequestFormCuts(t *testing.T) {
 					}
 				}
 			}
-			if w.f.Agent != tc.Agent && (!strings.HasPrefix(w.f.Agent, firstRunes(tc.Agent, 8)) || !strings.HasSuffix(w.f.Agent, lastRunes(tc.Agent, 8))) {
+			keep := min(8, w.agent*2/3, w.agent-w.agent*2/3-1)
+			if w.f.Agent != tc.Agent && (!strings.HasPrefix(w.f.Agent, firstRunes(tc.Agent, keep)) || !strings.HasSuffix(w.f.Agent, lastRunes(tc.Agent, keep))) {
 				t.Errorf("%s/%s: a cut name keeps both ends: %q", tc.Name, w.name, w.f.Agent)
 			}
-			if !strings.HasPrefix(w.f.Target, tc.Head) || !strings.HasSuffix(w.f.Target, tc.Tail) {
-				t.Errorf("%s/%s: LONG target %q lost a kept end (%q … %q)", tc.Name, w.name, w.f.Target, tc.Head, tc.Tail)
+			head, tail := tc.Head, tc.Tail
+			if w.name == "band" {
+				// The banner's least target is short: it keeps the first and last characters of each end.
+				head, tail = firstRunes(head, 10), lastRunes(tail, 8)
+			}
+			if !strings.HasPrefix(w.f.Target, head) || !strings.HasSuffix(w.f.Target, tail) {
+				t.Errorf("%s/%s: LONG target %q lost a kept end (%q … %q)", tc.Name, w.name, w.f.Target, head, tail)
 			}
 			t.Logf("%s/%s: %d → %d characters: %s wants to %s %s", tc.Name, w.name, full, sentenceLen(w.f, a), w.f.Agent, askVerb(a.Op, "", a.Hold), w.f.Target)
 		}
@@ -162,6 +174,9 @@ func TestNoQuickActionsBesideLongRequest(t *testing.T) {
 	var buttons []found
 	callers := map[string][]string{}
 	quick := regexp.MustCompile(`^not \$(\w+)\.Wide\.Long$|^\$(\w+)\.Quick$`)
+	// A row of Approvals' queue shows the phone sentence at every width and offers its answers only where that is FULL,
+	// so the wide one is too and no style sheet decides which sentence stands beside them.
+	rowQuick := regexp.MustCompile(`^not \$(\w+)\.Phone\.Long$`)
 	for _, file := range files {
 		b, err := fs.ReadFile(assets, file)
 		if err != nil {
@@ -243,6 +258,9 @@ func TestNoQuickActionsBesideLongRequest(t *testing.T) {
 					if m := quick.FindStringSubmatch(buttons[i].cond); m != nil {
 						buttons[i].bound = bound["$"+m[1]+m[2]]
 					}
+					if m := rowQuick.FindStringSubmatch(buttons[i].cond); m != nil {
+						buttons[i].bound = bound["$"+m[1]]
+					}
 				}
 			}
 		}
@@ -254,6 +272,11 @@ func TestNoQuickActionsBesideLongRequest(t *testing.T) {
 	for _, b := range buttons {
 		switch {
 		case b.define == "askform":
+		case rowQuick.MatchString(b.cond):
+			if !strings.HasPrefix(b.bound, "request ") || !strings.Contains(b.class, "ap-row-act") {
+				t.Errorf("%s %s: a queue row's answers in {{if %s}} are not a requestView built by request, or not the row's form: %q", b.file, b.define, b.cond, b.class)
+			}
+			guarded++
 		case quick.MatchString(b.cond):
 			m := quick.FindStringSubmatch(b.cond)
 			v := "$" + m[1] + m[2]
@@ -283,7 +306,7 @@ func TestNoQuickActionsBesideLongRequest(t *testing.T) {
 		}
 	}
 	if guarded != 3 {
-		t.Errorf("guarded quick answers in %d places, want the three banners (shared, Overview, Approvals)", guarded)
+		t.Errorf("guarded quick answers in %d places, want the two banners (shared, Overview) and the Approvals queue's rows", guarded)
 	}
 	for _, caller := range callers["askform"] {
 		if caller != "ap-card" && caller != "askcard" {
@@ -296,22 +319,23 @@ func TestNoQuickActionsBesideLongRequest(t *testing.T) {
 		}
 	}
 
-	// Rendering, for the shared banner (/runs), Overview's and the Approvals compact banner.
+	// Rendering, for the shared banner (/runs), Overview's and the Approvals queue's row.
 	short := ledgerview.Ask{Agent: "codex", Op: "connect", Hold: "net", Target: "example.com:443"}
+	bandOnly := sentenceOf("", "codex", "connect", "net", bandRequestBound+10, "longlabel.", "example.com:443", "longlabel.")
 	phoneOnly := sentenceOf("", "codex", "connect", "net", phoneRequestBound+10, "longlabel.", "example.com:443", "longlabel.")
 	both := sentenceOf("", "codex", "connect", "net", wideRequestBound+10, "longlabel.", "example.com:443", "longlabel.")
 	for _, tc := range []struct {
-		name               string
-		target             string
-		phoneLong, wideLog bool
-	}{{"full", short.Target, false, false}, {"phone-long", phoneOnly.Target, true, false}, {"long", both.Target, true, true}} {
+		name                         string
+		target                       string
+		bandLong, phoneLong, wideLog bool
+	}{{"full", short.Target, false, false, false}, {"band-long", bandOnly.Target, true, false, false}, {"phone-long", phoneOnly.Target, true, true, false}, {"long", both.Target, true, true, true}} {
 		root := fixture(t)
 		appendLine(t, root, harmRun, line(harmRun, "demo-harm", 7, time.Now(), "answer", `"ask_id":"ask-7","approved":false`))
 		appendLine(t, root, harmRun, line(harmRun, "codex", 8, time.Now(), "ask", fmt.Sprintf(`"ask_id":"forms","hold":"net","op":"connect","target":%q`, tc.target)))
 		s := newServer(t, root)
 		c := login(t, s)
 		v := requestOf(ledgerview.Ask{Agent: "codex", Op: "connect", Hold: "net", Target: tc.target}, nil)
-		if v.Phone.Long != tc.phoneLong || v.Wide.Long != tc.wideLog {
+		if v.Band.Long != tc.bandLong || v.Phone.Long != tc.phoneLong || v.Wide.Long != tc.wideLog {
 			t.Fatalf("%s: case does not have the forms it names", tc.name)
 		}
 		for _, path := range []string{"/runs", "/", "/approvals"} {
@@ -320,6 +344,18 @@ func TestNoQuickActionsBesideLongRequest(t *testing.T) {
 				t.Fatalf("%s %s: %d", tc.name, path, w.Code)
 			}
 			page := w.Body.String()
+			if path == "/approvals" {
+				// Approvals has no banner: its queue's row carries the answers, hidden on a phone when only the phone form is
+				// LONG and absent when the wide form is.
+				if strings.Contains(page, `id="ask-banner"`) {
+					t.Errorf("%s %s: the page that lists the request also shows a banner for it", tc.name, path)
+				}
+				rows := regexp.MustCompile(`<form class="ab-act ap-row-act"`).FindAllString(page, -1)
+				if want := !tc.phoneLong; (len(rows) == 1) != want || len(rows) > 1 {
+					t.Errorf("%s %s: the row's answers are in the markup %d times, want %v: they stand only beside a whole phone sentence, whatever style sheet loads", tc.name, path, len(rows), want)
+				}
+				continue
+			}
 			start := strings.Index(page, `id="ask-banner"`)
 			if start < 0 {
 				t.Fatalf("%s %s: no banner", tc.name, path)
@@ -336,8 +372,8 @@ func TestNoQuickActionsBesideLongRequest(t *testing.T) {
 			if summary == nil {
 				t.Fatalf("%s %s: no phone sentence", tc.name, path)
 			}
-			if hidden := strings.Contains(summary[1], " hidden"); hidden != tc.phoneLong {
-				t.Errorf("%s %s: the phone sentence's hidden attribute is %v for a LONG form %v", tc.name, path, hidden, tc.phoneLong)
+			if hidden := strings.Contains(summary[1], " hidden"); hidden != tc.bandLong {
+				t.Errorf("%s %s: the phone sentence's hidden attribute is %v for a LONG form %v", tc.name, path, hidden, tc.bandLong)
 			}
 			if approve > 0 && (strings.Contains(banner, `data-number-exclude="layout.request-long"`) || (phoneShort && !strings.Contains(summary[1], " hidden"))) {
 				t.Errorf("%s %s: with no style sheet the answers sit beside a cut sentence", tc.name, path)
@@ -350,7 +386,7 @@ func TestNoQuickActionsBesideLongRequest(t *testing.T) {
 				if approve != 0 || len(forms) != 0 || len(reviews) != 1 || reviews[0][1] != "" {
 					t.Errorf("%s %s: LONG everywhere must render Review request alone: %d answers, forms %v, review %v", tc.name, path, approve, forms, reviews)
 				}
-			case tc.phoneLong:
+			case tc.bandLong:
 				if len(forms) != 1 || forms[0][1] != " desktop-only" || len(reviews) != 1 || reviews[0][1] != " phone-only" || !phoneShort {
 					t.Errorf("%s %s: phone-LONG must hide the answers on a phone and show Review request there: forms %v, review %v", tc.name, path, forms, reviews)
 				}
@@ -475,12 +511,12 @@ func FuzzRequestForms(f *testing.F) {
 			cleanAgent = "An agent"
 		}
 		m := metaOf(run)
-		shown := map[string]string{"phone": visibleText(cleanTarget), "wide": visibleText(requestShown(cleanTarget, m.Home, m.Cwd))}
+		shown := map[string]string{"band": visibleText(cleanTarget), "phone": visibleText(cleanTarget), "wide": visibleText(requestShown(cleanTarget, m.Home, m.Cwd))}
 		for _, w := range []struct {
 			name         string
 			f            requestForm
 			bound, agent int
-		}{{"phone", v.Phone, phoneRequestBound, phoneAgentBound}, {"wide", v.Wide, wideRequestBound, wideAgentBound}} {
+		}{{"band", v.Band, bandRequestBound, bandAgentBound}, {"phone", v.Phone, phoneRequestBound, phoneAgentBound}, {"wide", v.Wide, wideRequestBound, wideAgentBound}} {
 			full := requestForm{Agent: visibleText(cleanAgent), Target: shown[w.name]}
 			if !w.f.Long {
 				if w.f != full {

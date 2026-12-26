@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # hello: the image's example agent (hello-agent.sh), which the CI smoke run and compose.yaml's agent service run. It
 # may write /work/out and nothing else, start only its own script, sh and date, and reach nothing on the network. The

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 /* The Change rules pages (templates/rules-change, rules-preview, rules-saved): tokens only, no colour literal. */
 /* The cards pack into columns, each at its own height (UX-FINISH): a grid row stretched a short card into a tall
    empty box beside a long one, and a dense grid still left the row's gap. A card never splits across columns. */

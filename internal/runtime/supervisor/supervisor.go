@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -70,7 +70,7 @@ const pollTimeoutMS = 200
 
 // Sink receives the events the supervisor records. A response is always already sent by the time Emit is
 // called (R23, I5). Emit may wait for room up to a bound of its own, never longer — the runtime's supervisor
-// lane waits 250 ms, then drops and counts — since the worker calling it takes no new notification meanwhile.
+// lane waits 5 s, then drops and counts — since the worker calling it takes no new notification meanwhile.
 type Sink interface {
 	Emit(ev *record.Event)
 }
@@ -115,6 +115,10 @@ type Policy struct {
 	// below Landlock ABI 6 a signal is continued only to a process in it or beneath it (signal.go). Empty
 	// refuses every signal the filter hands this loop.
 	Cgroup string
+	// DeputyCgroup is the open deputy's leaf of the run's scope (ADR 0161), spelled as Cgroup is, or "" for a run
+	// with none. A process in it is not the agent's to signal or to change the priority of: it is outside the run for
+	// the signal and process-scope decisions, so a stopped or slowed deputy cannot hold a pause open.
+	DeputyCgroup string
 }
 
 // Validate reports whether the policy carries everything a decision needs.
@@ -130,6 +134,11 @@ func (p *Policy) Validate() error {
 		return fmt.Errorf("%w: no run id", ErrPolicy)
 	case !record.IsAgentID(p.Agent):
 		return fmt.Errorf("%w: agent %q is not an agent id", ErrPolicy, p.Agent)
+	}
+	// Tego took another user's folder as out of reach because no grant reaches it (ADR 0174 D21): a table whose entry does is
+	// not the one compile made.
+	if at, dir := p.Rules.AnotherUsersFolderReach(); at != "" {
+		return fmt.Errorf("%w: the write or ask entry %s reaches %s, another user's folder that compile could not look into", ErrPolicy, at, dir)
 	}
 	return nil
 }
@@ -152,6 +161,10 @@ type Options struct {
 	// otherwise. The row is the map's own key, so the granter, which builds it, serializes it (cgroup creditRows).
 	// A revoke reports whether the credit was still in the map, which the run's hook never took (Revoke).
 	GrantConnect func(done <-chan struct{}, fd int, dst netip.AddrPort, proto string) (Revoke, error)
+	// GrantProbe is mandatory in root tiers for a name lookup's address probe (relayLookupProbe), and refuses it where it
+	// is nil: it lets the run's connect4/6 admit one connect of the UDP socket with that SO_COOKIE to the address as
+	// its sockaddr spells it, port 0 too. The socket has been shut for sending by then.
+	GrantProbe func(done <-chan struct{}, cookie uint64, dst netip.AddrPort) (Revoke, error)
 	// GrantUnix is mandatory in root tiers for an approved abstract unix name (askUnix): it lets the run's kernel
 	// programs admit one connect of the socket with that SO_COOKIE (read from the duplicate, which askUnix checks
 	// is AF_UNIX) to exactly that name, and its revoke withdraws it. A pathname needs none: the relay names the
@@ -183,6 +196,10 @@ type Options struct {
 	lookup agent.Resolver
 	// modelRefresh is how often Run refreshes the guard; <= 0 means modelRefreshEvery. Tests shorten it.
 	modelRefresh time.Duration
+	// Names are the live sets behind Policy.Resolver and AskResolver, each with what follows it: a destination no entry
+	// admits, on a port an entry gives to a name, has the port's names looked up again before it is refused (lookAgain),
+	// and a question to the machine's resolver has them all looked up before it goes out (lookAhead). None means neither.
+	Names []dns.Follower
 	// Activity, when set, is told of every notification this loop answers: the agent's activity, which a
 	// record: off run does not carry to the budget watcher in events.
 	// It must not block.
@@ -239,10 +256,11 @@ type Options struct {
 	// invalidated by the notified mutations of the run's own tasks, and a rename or unlink it is no longer told of
 	// would leave a kept directory's symlinks stale for the notifications still coming (walkcache.go).
 	PlaneFS bool
-	// PlaneAttrs reports that a kernel decision plane mode decides this run (ADR 0024 step B): its
-	// attribute hooks refuse a chmod beneath a deny_write target in the kernel, with its own line. This loop then
-	// refuses such a chmod it is notified of (record: full) itself, by R15c's predicate, rather than record it as
-	// allowed ahead of the kernel's refusal: one line per action, and the same verdict.
+	// PlaneAttrs reports that a kernel decision plane mode decides this run (ADR 0024 step B): its hooks refuse a
+	// mutation or an attribute change beneath a deny_write target in the kernel, with its own line. The listener
+	// fallback's mutation refusals are then left to it (fallbackMutation), and a held open the kernel refused is
+	// explained by the row the plane keyed (heldKernelErrno). An attribute change this loop is notified of is refused
+	// here first at every tier (recordAttr), so that action has one line with or without a plane.
 	PlaneAttrs bool
 	// OwnState is tego's own state the launcher knows beyond the compiled table's (RuleTable.OwnState): the
 	// run's runtime directories' parent, $XDG_RUNTIME_DIR/tego, by each of its spellings. No alternate a person
@@ -254,8 +272,14 @@ type Options struct {
 	RuntimeDir string
 	// MCPRelayed is the MCP relay's gate (ADR 0126 §4): asked of an allowed exec that starts a declared MCP server,
 	// it reports whether the caller is the admitted shim's exact child, pinned by the relay before release to exec;
-	// a start it does not vouch for is refused, rule mcp[<name>].relay. Nil turns the gate off: every path unchanged.
-	MCPRelayed func(server string, callerPID int) bool
+	// a start it does not vouch for is refused, rule mcp[<name>].relay. declaredFile says the exec's image is the file
+	// the run found for the server's command at launch, not only a file at its name (mcpDeclaredFile): a relay vouches
+	// for no other. Nil turns the gate off: every path unchanged.
+	MCPRelayed func(server string, callerPID int, declaredFile bool) bool
+	// MCPOwns reports whether a process is one of a relayed server's own, the child the relay's shim started or one
+	// below it, whose start of the server again the gate lets through. known is false when it could not be told. Nil
+	// has no server's processes known, as if there were none.
+	MCPOwns func(server string, pid int) (own, known bool)
 	// MCPStage grants an internal MCP child stage whose command vector would otherwise be unlisted. It receives
 	// the resolved image identity and a complete argv under a held notification; the relay must authenticate and
 	// pin the exact child. Empty refuses the grant. Explicit command denies/asks and other policy floors still hold.
@@ -385,6 +409,7 @@ type Loop struct {
 	ask              func(context.Context, ask.Request) (ask.Decision, error)
 	askResolver      Resolver
 	grantConnect     func(done <-chan struct{}, fd int, dst netip.AddrPort, proto string) (Revoke, error)
+	grantProbe       func(done <-chan struct{}, cookie uint64, dst netip.AddrPort) (Revoke, error)
 	grantUnix        func(done <-chan struct{}, cookie uint64, name []byte) (Revoke, error)
 	grantDatagram    func(done <-chan struct{}, cookie uint64, domain int, dst netip.AddrPort) (Revoke, error)
 	firstWrite       func(context.Context, ask.Request, netip.AddrPort, bool, int, func() string) (netip.AddrPort, func(), error)
@@ -397,6 +422,7 @@ type Loop struct {
 	dispatch         dispatchTable
 	table            atomic.Pointer[compiled]
 	listenerBindings listenerBindings
+	own              ownSockets
 	metrics          metrics
 	running          atomic.Bool
 	// fdWarnAt is when descriptor exhaustion was last logged at Warn (UnixNano), which fdExhausted rate-limits.
@@ -428,13 +454,31 @@ type Loop struct {
 	relays atomic.Int64
 
 	// dgramApproved holds the UDP destinations a person approved, each for the one socket it was approved on
-	// (askDatagram, R13d); dgramMu guards it.
+	// (askDatagram, R13d), with the id of the ask whose answer approved it; dgramMu guards it.
 	dgramMu       sync.Mutex
-	dgramApproved map[dgramApproval]struct{}
+	dgramApproved map[dgramApproval]string
+
+	// replaces holds the creates that answers already given cover (ask_replace.go).
+	replaces replacePermits
 
 	// recvMu serializes poll+recv so that exactly one worker is ever inside NOTIF_RECV: the ioctl blocks
 	// uninterruptibly by a fd close, so the loop only calls it once poll says a notification is pending.
 	recvMu sync.Mutex
+	// gateMu makes the gate and RECV one step (recvCounted): a pause (Quiesce) sets reopen under it, and no RECV
+	// is made while reopen is not nil. reopen is closed by the resume. runDone is Run's worker context's Done, set
+	// before the workers start and read by Quiesce on another goroutine; nil before Run.
+	gateMu  sync.Mutex
+	reopen  chan struct{}
+	runDone <-chan struct{}
+	// inflight counts notifications received and not yet answered (settle); draining is set while a Quiesce
+	// waits, and drainEv (capacity 1) is how settle wakes it.
+	inflight atomic.Int64
+	draining atomic.Bool
+	drainEv  chan struct{}
+	// flight holds the received notifications not yet answered, so that a drain that times out says which one it
+	// waited for (oldestInFlight); under flightMu, which no RECV or answer holds across a syscall.
+	flightMu sync.Mutex
+	flight   map[*notif]struct{}
 	// wakeR/wakeW is the self-pipe cancellation travels on; owned and closed by Run.
 	wakeR, wakeW int
 
@@ -487,8 +531,12 @@ type Loop struct {
 	// landlockTruncate is Options.LandlockTruncate.
 	landlockTruncate bool
 	// mcpRelayed is Options.MCPRelayed.
-	mcpRelayed func(server string, callerPID int) bool
-	mcpStage   func(int, uint64, uint64, []string) string
+	mcpRelayed func(server string, callerPID int, declaredFile bool) bool
+	// mcpOwns is Options.MCPOwns.
+	mcpOwns func(server string, pid int) (own, known bool)
+	// mcpMemory is what recognising a server's start keeps between execs.
+	mcpMemory mcpStartMemory
+	mcpStage  func(int, uint64, uint64, []string) string
 	// deputy is Options.Deputy, or a test's fake: the run's open deputy, which completes held opens (heldOpen). Nil
 	// for a run with none, whose escalating open cells stay best effort (ADR 0041 D1, D7).
 	deputy openDeputy
@@ -517,6 +565,14 @@ type Loop struct {
 	// groups is the last /proc scan of the host's process groups, which a group signal below Landlock ABI
 	// 6 is decided on (groupMembers).
 	groups groupCache
+	// groupSend is held while a signal goes to the members of a process group one by one (signalGroup), and by a launcher
+	// that stops with its agent (HoldGroupSignals). It guards resumed, the group that launcher continued last and a time at
+	// which it knew it stopped (GroupHold.Resumed).
+	groupSend sync.Mutex
+	resumed   struct {
+		group   int
+		stopped time.Time
+	}
 
 	// started is when New built the loop, before the agent ran: an exec image changed after it under a
 	// write entry was written during the run (droppedImage).
@@ -527,6 +583,12 @@ type Loop struct {
 	guard        atomic.Pointer[modelGuard]
 	lookup       agent.Resolver
 	modelRefresh time.Duration
+
+	// again looks names up out of turn, for a missed destination (lookAgain) and before a program's own question
+	// (lookAhead); nil when no Set of names was given. lookWaits counts the notifications waiting for it.
+	again       *dns.Again
+	lookWaits   lookWaiters
+	missedAddrs missedAddrs
 }
 
 // compiled is the immutable per-policy decision table: the policy plus the derived nearest-wins filesystem
@@ -588,15 +650,28 @@ type compiled struct {
 	// effort, so no socket of it may come to hold a pending frame (R13, frame.go), and its filter carries the arms
 	// that notify what could start one.
 	datagrams bool
+	// ownServers is net.own_servers at a tier that holds it (agent.RuleTable.OwnServersAt): the run's TCP servers on
+	// this computer, and its connects to them, are admitted (ownservers.go).
+	ownServers bool
 	// mcp maps a declared MCP server's resolved command[0] onto the servers that run it, for the mcp
 	// event an exec of one produces (mcpServerOf).
 	mcp map[string][]mcpServer
 	// mcpIDs maps the file each such command[0] named when the loop first saw it (resolveExecEntries) onto the servers
 	// that run it, at its symlink-resolved path: an exec whose image is that file, by any spelling, starts them.
 	mcpIDs map[fileID][]mcpFile
+	// mcpStarts are the declared servers as their other spellings are recognised (resolveMCPStarts); mcpFileNames,
+	// mcpScripts and mcpScriptPaths index their programs' file names and their scripts, so an exec of none is left at once.
+	mcpStarts      []mcpStart
+	mcpFileNames   map[string]bool
+	mcpScripts     map[fileID]bool
+	mcpScriptPaths map[string]bool
 	// cmds are the exec command rules (ADR 0048), nil when the table has none that can decide an exec: then no
 	// exec reads argv for them and the fast handover stays available.
 	cmds *agent.ExecCommands
+	// core are the two facts of the host the Rust core tools' readings need (execmatch.Facts), read once when the table is
+	// compiled and only for a run with a contract and command rules (coreRead says it was read).
+	core     coreToolsFacts
+	coreRead bool
 	// codexHome is the run's own CODEX_HOME grant (agent.CodexHomeGrant), each spelling followed by itself with a
 	// trailing slash, in a deny-list run with command rules only: an image there, or a loader's program there, is
 	// refused codex-home-exec (inCodexHome). Nil otherwise: a restricted run refuses such an exec unmatched already,
@@ -662,8 +737,9 @@ type compiled struct {
 // mcpServer is one declared mcp[] entry as an exec is matched against it: its name and the arguments
 // its command declares after command[0].
 type mcpServer struct {
-	name string
-	args []string
+	name    string
+	args    []string
+	relayed bool // the contract puts it behind the relay
 }
 
 // mcpFile is a declared MCP server's command[0] by identity: the servers it runs, and its symlink-resolved path.
@@ -716,6 +792,9 @@ func (c *compiled) denyReadMoveTarget(p string, ancestors bool) (agent.FSRule, b
 	}
 	return c.pol.Rules.DenyReadMoveTarget(p, ancestors)
 }
+
+// protectsWrites is agent.RuleTable.ProtectsWrites: denyWrite asks nothing of a table without a deny_write set.
+func (c *compiled) protectsWrites() bool { return c.pol != nil && c.pol.Rules.ProtectsWrites() }
 
 // denyWriteTarget is agent.RuleTable.DenyWriteTarget on the table's index: asked for each end of every notified
 // modification while the deny_write set is not empty, it must not scan every target (R15c).
@@ -787,11 +866,12 @@ func New(listener *sys.FD, pol *Policy, sink Sink, opts Options) (_ *Loop, err e
 	}
 	l := &Loop{
 		ask: opts.Ask, askResolver: opts.AskResolver, grantConnect: opts.GrantConnect, grantUnix: opts.GrantUnix, grantDatagram: opts.GrantDatagram,
-		firstWrite: opts.FirstWrite, k: opts.kernel, sink: sink,
+		grantProbe: opts.GrantProbe, firstWrite: opts.FirstWrite, k: opts.kernel, sink: sink,
 		workers: opts.Workers, budget: opts.Budget, log: opts.Log,
 		dispatch: buildDispatch(), wakeR: -1, wakeW: -1,
 	}
 	l.armed = make(chan struct{})
+	l.drainEv = make(chan struct{}, 1)
 	if l.k == nil {
 		assumeRoot := pol.Rules.Contract != nil && pol.Rules.Contract.FS != nil && pol.Rules.Contract.FS.AppArmorAssumeRootNamespace
 		l.k = sysKernel{ln: listener, assumeAppArmorRoot: assumeRoot}
@@ -841,6 +921,7 @@ func New(listener *sys.FD, pol *Policy, sink Sink, opts Options) (_ *Loop, err e
 	l.landlockTruncate = opts.LandlockTruncate
 
 	l.mcpRelayed = opts.MCPRelayed
+	l.mcpOwns = opts.MCPOwns
 	l.mcpStage = opts.MCPStage
 	l.ownState = slices.Clone(opts.OwnState)
 	l.runtimeDirs = hostRuntimeDirs()
@@ -860,6 +941,9 @@ func New(listener *sys.FD, pol *Policy, sink Sink, opts Options) (_ *Loop, err e
 		l.modelRefresh = modelRefreshEvery
 	}
 	c := l.guarded(l.resolveExecEntries(l.resolveUnixEntries(compile(pol))))
+	if err := heldCoreFiles(c); err != nil {
+		return nil, err
+	}
 	c.live = opts.LiveBlocks
 	if opts.BuiltinDirectories != nil {
 		c.builtinDirs = make(map[fileID]string, len(opts.BuiltinDirectories))
@@ -875,6 +959,13 @@ func New(listener *sys.FD, pol *Policy, sink Sink, opts Options) (_ *Loop, err e
 	if err := l.pinHeldReadIdentities(c); err != nil {
 		l.closeAskScopes()
 		return nil, fmt.Errorf("%w: pin held-read identity: %v", ErrPolicy, err)
+	}
+	if names := opts.Names; len(names) > 0 {
+		if c.guard != nil {
+			// First: an address that a model's name and an allowed name both answer is the model's before it is allowed.
+			names = append([]dns.Follower{{Set: c.guard.set, After: c.guard.follow, Refuses: true}}, names...)
+		}
+		l.again = dns.NewAgain(names...)
 	}
 	return l, nil
 }
@@ -933,6 +1024,7 @@ func compile(pol *Policy) *compiled {
 		c.execAnonymous = ct.ExecAnonymous()
 		if pol.Rules.ExecCommands.HasRules() {
 			c.cmds = pol.Rules.ExecCommands
+			c.core, c.coreRead = readCoreToolsFacts(), true
 		}
 		if c.cmds != nil && ct.Exec.DenyList() {
 			c.codexHome = codexHomeSpellings(pol.Rules)
@@ -950,6 +1042,7 @@ func compile(pol *Policy) *compiled {
 	c.netOpen = pol.Rules.NetUnrestricted()
 	c.hostSockets = pol.Rules.HostSocketsRefused()
 	c.datagrams = pol.Rules.DecidesDatagrams()
+	c.ownServers = !c.netOpen && !pol.Observe && pol.Rules.OwnServersAt(pol.Rules.Tier)
 	t := decide.NewAdvisoryTablesFor(pol.Rules)
 	c.fsResolved, c.fsBoth, c.fsIx = t.Resolved, t.Both, t.FS
 	for _, r := range pol.Rules.FS {
@@ -1057,6 +1150,7 @@ func (l *Loop) Run(ctx context.Context) error {
 		return ErrAlreadyRunning
 	}
 	defer l.listenerBindings.clear()
+	defer l.own.clear()
 	defer l.closeAskScopes()
 	if err := l.openWake(); err != nil {
 		// The listener is this call's to close either way: a caller that cannot start the loop has no
@@ -1086,6 +1180,9 @@ func (l *Loop) Run(ctx context.Context) error {
 	)
 	wctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	l.gateMu.Lock()
+	l.runDone = wctx.Done()
+	l.gateMu.Unlock()
 	// start is also how a parked relay backfills the pool (R21, backfill), so it is published on the
 	// Loop before the first worker exists: a worker can only reach it once it is running, which is
 	// ordered after this write by the go statement below.
@@ -1129,6 +1226,7 @@ func (l *Loop) Run(ctx context.Context) error {
 	workers.Wait()
 	cancel()
 	refresher.Wait()
+	l.again.Close()
 	close(stop)
 	watcher.Wait()
 	if cerr := l.k.CloseListener(); cerr != nil && err == nil {
@@ -1247,7 +1345,8 @@ func (l *Loop) relayCeiling() int64 { return int64(l.workers) + maxStandby }
 
 // receive waits for and takes one notification. Exactly one worker is inside poll+RECV at a time, so RECV
 // is only ever called with a notification already pending and never parks the pool. done reports a
-// shutdown (cancelled context, wake, or a listener that hung up).
+// shutdown (cancelled context, wake, or a listener that hung up). While a pause holds the gate (Quiesce) a worker
+// makes no RECV: it parks before it polls, or, if the gate closed while it polled, returns without one.
 //
 // Nothing closes the listener while a worker can reach it — shutdown travels on the wake pipe and Run
 // closes the fd after the last worker has left — so an fd that poll reports not open (POLLNVAL) or that
@@ -1256,6 +1355,9 @@ func (l *Loop) relayCeiling() int64 { return int64(l.workers) + maxStandby }
 // makes Run fail and the runtime end the run, rather than Run returning nil while the agent runs on
 // with every notified syscall failing ENOSYS and nothing recording why (§7).
 func (l *Loop) receive(ctx context.Context) (n *notif, done bool, err error) {
+	if l.parkWhileGated(ctx) {
+		return nil, false, nil
+	}
 	l.recvMu.Lock()
 	defer l.recvMu.Unlock()
 	if ctx.Err() != nil {
@@ -1280,7 +1382,8 @@ func (l *Loop) receive(ctx context.Context) (n *notif, done bool, err error) {
 		return nil, false, nil
 	}
 	var raw sysNotif
-	if err := l.k.Recv(&raw); err != nil {
+	received, err := l.recvCounted(&raw)
+	if err != nil {
 		switch {
 		case errors.Is(err, unix.ENOENT):
 			// The notifying thread died between poll and RECV: nothing to answer (R19, E1).
@@ -1290,7 +1393,12 @@ func (l *Loop) receive(ctx context.Context) (n *notif, done bool, err error) {
 		}
 		return nil, false, fmt.Errorf("%w: %w", ErrListener, err)
 	}
+	if !received {
+		return nil, false, nil // a pause closed the gate while this worker polled: the next receive parks on it
+	}
 	n = newNotif(&raw)
+	n.counted = 1
+	l.flightAdd(n)
 	l.admit(n)
 	// The worker context reaches the handler here rather than through every handlerFunc signature: only
 	// the relayed connect/send needs it, and only to stop waiting on a syscall the run no longer needs.

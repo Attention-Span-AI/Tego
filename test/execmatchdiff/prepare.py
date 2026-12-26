@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Build a private, disposable base-package import and instrumentation overlay."""
 import json
 import pathlib
@@ -39,7 +39,7 @@ for name in subprocess.check_output(['/usr/bin/git', 'ls-tree', '-r', '--name-on
     target.parent.mkdir(parents=True, exist_ok=True)
     data = subprocess.check_output(['/usr/bin/git', 'show', f'{base}:{name}'], text=True)
     target.write_text(data.replace('github.com/attention-span-ai/tego/pkg/policy/execmatch', module))
-(out / 'base/comparison_bridge.go').write_text("""// SPDX-License-Identifier: Apache-2.0
+(out / 'base/comparison_bridge.go').write_text("""// SPDX-License-Identifier: AGPL-3.0-only
 package execmatch
 
 // AllInterpretationsForComparison exposes existing private deny-only multicall

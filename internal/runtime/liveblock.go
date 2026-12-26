@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -140,17 +140,20 @@ func (r *runner) watchLiveBlocks(ctx context.Context, b *liveBlocks) error {
 	}
 }
 
-// markRealReader tells writers that this launcher reads a block's real path (liveblock.Entry.Real, VersionReal): it
-// makes the run directory's liveblock.RealName once the live-block poll runs. `tego block` and the dashboard store a
-// real path only for a run that has the mark (liveblock.TakesReal), so an older launcher, which would refuse the whole
-// overlay once it was VersionReal, never meets one. A mark that cannot be made is logged: blocks through a link then
-// refuse their value alone, as before the real path, and the writers say so.
+// markRealReader tells writers that this launcher reads a block's real path (liveblock.Entry.Real): it makes the run
+// directory's liveblock.RealName (a path, read or write block, VersionReal) and liveblock.ExecRealName (a folder of
+// programs, VersionExecReal) once the live-block poll runs. `tego block` and the dashboard store a real path only for a
+// run that has the mark (liveblock.TakesReal, TakesExecReal), so an older launcher, which would refuse the whole
+// overlay once it held one, never meets one. A mark that cannot be made is logged: blocks through a link then refuse
+// their value alone, and the writers say so.
 func (r *runner) markRealReader() {
 	if r.dir == "" {
 		return
 	}
-	if err := liveblock.MarkReal(r.dir); err != nil {
-		r.log.Warn("live blocks: the run's real-path mark could not be made, so a block through a link refuses its value alone", "err", err)
+	for _, err := range []error{liveblock.MarkReal(r.dir), liveblock.MarkExecReal(r.dir)} {
+		if err != nil {
+			r.log.Warn("live blocks: the run's real-path mark could not be made, so a block through a link refuses its value alone", "err", err)
+		}
 	}
 }
 
@@ -495,7 +498,13 @@ func (b *liveBlocks) store(ctx context.Context, reuse bool, now liveblock.Clock)
 	put := func(res liveblock.Resolved) {
 		res = b.refusing(res)
 		res.Boot = boot
-		b.set.Store(liveblock.CompileEntries(entries, serial, res))
+		set := liveblock.CompileEntries(entries, serial, res)
+		if set == nil && (serial > 0 || b.set.Load() != nil) {
+			// Never the nil from before the first block again: whoever holds a Set to see whether it is still the one in
+			// force (the supervisor's replaceFacts) then sees that a block came and went.
+			set = new(liveblock.Set)
+		}
+		b.set.Store(set)
 	}
 	// keep is what is not resolved again: the fence's resolutions, and with reuse the last compile's too. It is a copy,
 	// so keepFound can tell a host this store looked up from one it carried.

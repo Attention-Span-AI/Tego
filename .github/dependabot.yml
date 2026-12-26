@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Dependabot proposes updates for the two kinds of dependency this repository pins: Go modules (go.mod), and
 # the GitHub Actions the workflows use, which are pinned by commit SHA (ci.yml says why) and would otherwise
@@ -6,11 +6,11 @@
 # included; nothing is merged automatically. The toolchain itself (GO_VERSION in each workflow) is not an
 # ecosystem Dependabot updates and is bumped by hand.
 version: 2
-# Paused for launch week: a limit of 0 stops version update pull requests, and they do not come back on their own.
-# Restore the limits on Mon Nov 23, 2026: set gomod's back to 5, and remove the line from github-actions and docker,
-# which had none (Dependabot's default is 5). Security update pull requests for Go modules and actions are not
-# affected: they have a separate, fixed limit of 10. Dependabot has no security updates for docker, so until then
-# the two base images below get no new digest, the Debian base's security fixes included.
+# Version updates are paused until v0.2.0 is out: a limit of 0 stops their pull requests, and they do not come back on
+# their own. After it, set gomod's limit back to 5, and remove the line from github-actions and docker, which had none
+# (Dependabot's default is 5). Security update pull requests for Go modules and actions are not affected: they have a
+# separate, fixed limit of 10. Dependabot has no security updates for docker, so until then the two base images below are
+# moved by hand, last on 2026-12-25.
 updates:
   - package-ecosystem: gomod
     directory: /

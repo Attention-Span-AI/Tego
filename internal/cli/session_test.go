@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -164,7 +164,7 @@ func TestTerminalRunKeepsHeldLabelDisclosures(t *testing.T) {
 
 func TestTerminalRunAlwaysNamesRulesFile(t *testing.T) {
 	for _, v := range []string{"TEGO_HOST_KIND", "WSL_DISTRO_NAME", "TEGO_ON_MAC"} {
-		t.Setenv(v, "") // a Windows PC's run line names no link (TestTerminalRunOnWindowsGivesNoDeadLink)
+		t.Setenv(v, "") // a Windows PC's run line names no link (TestTheLiveLinkIsNeverADeadOne)
 	}
 	old := stderrIsTerminal
 	stderrIsTerminal = func() bool { return true }
@@ -185,30 +185,45 @@ func TestTerminalRunAlwaysNamesRulesFile(t *testing.T) {
 		}
 		var b strings.Builder
 		err := sessionStarted(&agent.RuleTable{Contract: &agent.Contract{Name: "helper"}}, &b, q, nil)(tegoruntime.StartedRun{ID: identity.RunID("r-519c2703-0dmw7w54wuixg-naw97n")})
-		want := "\n  ✓ Started run helper-w97n · rules ~/edited.yaml (setup name from file comment: \"Base development rules\")\n      Watch it live: http://127.0.0.1:8484/runs/r-519c2703-0dmw7w54wuixg-naw97n\n\n"
+		// The rules file is named; the name tego setup wrote in its comment says nothing to a reader and is left out.
+		want := "\n  ✓ Started run helper-w97n · rules ~/edited.yaml\n      Watch it live: tego dashboard\n\n"
 		if err != nil || b.String() != want {
 			t.Fatalf("start: %v\ngot %q\nwant %q", err, b.String(), want)
 		}
 	}
 }
 
-// On a Windows PC the loopback address printed inside Tego's Linux does not reach the dashboard from a Windows browser,
-// so the line says how to open it instead of giving a link that fails.
-func TestTerminalRunOnWindowsGivesNoDeadLink(t *testing.T) {
+// The link is given only where the dashboard answers; with none running the line has the command that starts it. On a
+// Windows PC the loopback address printed inside Tego's Linux does not reach the dashboard from a Windows browser, so the
+// line says how to open it. In a WSL distribution of the person's own there is no Windows command to open it with: the
+// link stays, with where it works.
+func TestTheLiveLinkIsNeverADeadOne(t *testing.T) {
 	old := stderrIsTerminal
 	stderrIsTerminal = func() bool { return true }
 	t.Cleanup(func() { stderrIsTerminal = old })
+	dash := dashboardStandIn(t)
 	for _, c := range []struct {
-		env, want string
+		env, distro string
+		running     bool
+		want        string
 	}{
-		{"windows", "      Watch it live: open it with: tego dashboard (from Windows)\n"},
-		{"", "      Watch it live: http://127.0.0.1:8484/runs/r-519c2703-0dmw7w54wuixg-naw97n\n"},
+		{"windows", "tego", true, "      Watch it live: open it with: tego dashboard (from Windows)\n"},
+		{"", "", true, "      Watch it live: " + dash.URL + "/runs/r-519c2703-0dmw7w54wuixg-naw97n\n"},
+		{"", "Ubuntu-24.04", true, "      Watch it live: " + dash.URL + "/runs/r-519c2703-0dmw7w54wuixg-naw97n (in a browser inside this Linux)\n"},
+		{"", "", false, "      Watch it live: tego dashboard\n"},
+		{"", "Ubuntu-24.04", false, "      Watch it live: tego dashboard\n"},
+		{"mac", "", false, "      Watch it live: tego dashboard, typed on your Mac\n"},
 	} {
 		t.Setenv("TEGO_HOST_KIND", c.env)
-		t.Setenv("WSL_DISTRO_NAME", "")
+		t.Setenv("WSL_DISTRO_NAME", c.distro)
 		t.Setenv("TEGO_ON_MAC", "")
 		m := config.Builtin()
-		m.Home = t.TempDir()
+		m.Home = dashboardHome(t)
+		link := dash.URL + "/?t=0123abcd"
+		if !c.running {
+			link = "http://127.0.0.1:1/?t=0123abcd" // the log of one that is gone
+		}
+		write(t, dashboardLog(m.Home), "Tego dashboard: "+link+"\n")
 		q := quietRun(runOptions{}, m, nil, &outputWriter{dst: os.Stderr})
 		if q == nil {
 			t.Fatal("terminal mode not selected")
@@ -217,8 +232,8 @@ func TestTerminalRunOnWindowsGivesNoDeadLink(t *testing.T) {
 		if err := sessionStarted(&agent.RuleTable{Contract: &agent.Contract{Name: "helper"}}, &b, q, nil)(tegoruntime.StartedRun{ID: identity.RunID("r-519c2703-0dmw7w54wuixg-naw97n")}); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(b.String(), c.want) || (c.env == "windows") == strings.Contains(b.String(), "http://127.0.0.1") {
-			t.Errorf("host %q: %q, want %q", c.env, b.String(), c.want)
+		if !strings.Contains(b.String(), c.want) || strings.Contains(b.String(), "t=0123abcd") {
+			t.Errorf("host %q, running %v: %q, want %q", c.env, c.running, b.String(), c.want)
 		}
 	}
 }
@@ -488,7 +503,7 @@ func TestQuietRunSeesThroughTheWrapperOfAReenteredCommand(t *testing.T) {
 
 // TestAReenteredTerminalRunSaysNoFrozenFolderNote: the eleven-folder note that said which folders a deny_read lists once at
 // launch was printed before every run started from an ssh session's shell, because the re-entered command's output hid the
-// terminal. In a terminal the note is gone (the receipt's Coverage and tego doctor --verbose keep its fact); with -v, or to
+// terminal. In a terminal the note is gone (the receipt's Coverage and tego machine check --verbose keep its fact); with -v, or to
 // a pipe, it is printed as it always was.
 func TestAReenteredTerminalRunSaysNoFrozenFolderNote(t *testing.T) {
 	summaryHarness(t)

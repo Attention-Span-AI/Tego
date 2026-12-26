@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package compiledview
 
@@ -53,6 +53,11 @@ func NewExecNames(rt *agent.RuleTable) *execNames {
 		for _, s := range strings.Split(r.Source, ",") {
 			if tool, ok := strings.CutPrefix(s, agent.ExecSourceHelper+":"); ok && tool != "" {
 				n.helpers[tool] = append(n.helpers[tool], i)
+			}
+			// A file derived from a wrapper (ADR 0174 D3) is the entry's too, as a helper image is its tool's: its
+			// lines (exec[gh], exec[gh].interpreter) count for the entry.
+			if entry, ok := strings.CutPrefix(s, agent.ExecSourceDerived+":"); ok && entry != "" {
+				n.helpers[entry] = append(n.helpers[entry], i)
 			}
 		}
 	}

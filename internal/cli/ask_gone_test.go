@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -104,10 +104,23 @@ func endRun(t *testing.T, w *ledger.Writer) {
 	}
 }
 
+// endBeforeSecondLook ends the run between the loser's exchange with the broker and its second look at the launcher.
+// The end syncs the ledger to the disk, which takes as long as the disk needs, so it is never inside the exchange: the
+// client gives that askproto.Timeout.
+func endBeforeSecondLook(t *testing.T, w *ledger.Writer) {
+	t.Helper()
+	prev := askLauncherAgain
+	askLauncherAgain = func(d string) (*runlock.StopTarget, error) {
+		endRun(t, w)
+		return prev(d)
+	}
+	t.Cleanup(func() { askLauncherAgain = prev })
+}
+
 // resettingBroker serves dir's ask socket as a broker that closes with the client's command unread: it sends the
-// hello, waits until the client's packet is queued (a blocking MSG_PEEK, so no timing is involved), runs beforeClose
-// and closes the connection. The client's recvmsg then fails with ECONNRESET, as the evidence's loser's did.
-func resettingBroker(t *testing.T, dir string, readFirst bool, beforeClose func()) {
+// hello, waits until the client's packet is queued (a blocking MSG_PEEK, so no timing is involved) and closes the
+// connection. The client's recvmsg then fails with ECONNRESET, as the evidence's loser's did.
+func resettingBroker(t *testing.T, dir string, readFirst bool) {
 	t.Helper()
 	f, addr, err := askclient.OpenSocketDir(dir)
 	if err != nil {
@@ -140,15 +153,10 @@ func resettingBroker(t *testing.T, dir string, readFirst bool, beforeClose func(
 		if readFirst {
 			flags = unix.MSG_DONTWAIT // the packet is taken: the close that follows is clean, and the client reads io.EOF
 		}
-		if err = raw.Read(func(fd uintptr) bool {
+		_ = raw.Read(func(fd uintptr) bool {
 			_, _, perr = unix.Recvfrom(int(fd), make([]byte, 4096), flags)
 			return perr != unix.EAGAIN // false: the netpoller calls again when the packet arrives
-		}); err != nil || perr != nil {
-			return
-		}
-		if beforeClose != nil {
-			beforeClose()
-		}
+		})
 	}()
 	t.Cleanup(func() { _ = l.Close(); <-served })
 }
@@ -224,11 +232,10 @@ func TestALostApproveRaceLoserHearsTheTruthWhenTheBrokerResetsIt(t *testing.T) {
 	for _, tc := range goneCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			id, dir, w := goneRun(t, true, tc.lines(t)...)
-			resettingBroker(t, dir, false, func() {
-				if tc.ended {
-					endRun(t, w)
-				}
-			})
+			resettingBroker(t, dir, false)
+			if tc.ended {
+				endBeforeSecondLook(t, w)
+			}
 			var out, errs bytes.Buffer
 			code := askAt(t.Context(), "approve", id, dir, goneAsk, true, false, false, "", &out, &errs)
 			checkGone(t, tc, id, "may not have been delivered", code, out.String(), errs.String())
@@ -245,7 +252,7 @@ func TestALostApproveRaceLoserHearsTheTruthWhenTheBrokerClosesWithNoReply(t *tes
 		}
 		t.Run(tc.name, func(t *testing.T) {
 			id, dir, _ := goneRun(t, true, tc.lines(t)...)
-			resettingBroker(t, dir, true, nil)
+			resettingBroker(t, dir, true)
 			var out, errs bytes.Buffer
 			code := askAt(t.Context(), "approve", id, dir, goneAsk, true, false, false, "", &out, &errs)
 			checkGone(t, tc, id, "may not have been delivered", code, out.String(), errs.String())
@@ -259,14 +266,9 @@ func TestALostApproveRaceLoserHearsTheTruthWhenTheSocketIsAlreadyGone(t *testing
 	for _, tc := range goneCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			id, dir, w := goneRun(t, true, tc.lines(t)...)
-			prev := askLauncherAgain
-			askLauncherAgain = func(d string) (*runlock.StopTarget, error) {
-				if tc.ended {
-					endRun(t, w) // the run ends between the loser's dial and its second look
-				}
-				return prev(d)
+			if tc.ended {
+				endBeforeSecondLook(t, w)
 			}
-			t.Cleanup(func() { askLauncherAgain = prev })
 			var out, errs bytes.Buffer
 			code := askAt(t.Context(), "approve", id, dir, goneAsk, true, false, false, "", &out, &errs)
 			checkGone(t, tc, id, "this answer was not delivered", code, out.String(), errs.String())
@@ -352,7 +354,7 @@ func TestAnApproveOfARunWhoseLauncherLeftWhileItWasLookedAtSaysTheRunEnded(t *te
 // `tego ask` is not an answer: when the broker goes away under it, it does not say an answer may not have been delivered.
 func TestAnAskOfARunWhoseBrokerGoesAwayDoesNotSpeakOfAnAnswer(t *testing.T) {
 	id, dir, _ := goneRun(t, true, askLine(t, goneAsk))
-	resettingBroker(t, dir, false, nil)
+	resettingBroker(t, dir, false)
 	var out, errs bytes.Buffer
 	code := askAt(t.Context(), "ask", id, dir, goneAsk, false, false, false, "", &out, &errs)
 	if code != identity.ExitError || out.Len() != 0 || strings.Contains(errs.String(), "this answer") || !strings.Contains(errs.String(), "[io]") {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -22,6 +22,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/control/rules"
 	"github.com/attention-span-ai/tego/internal/control/runact"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
+	"github.com/attention-span-ai/tego/internal/platform/whereami"
 	"github.com/attention-span-ai/tego/internal/rulefile"
 	"github.com/attention-span-ai/tego/internal/runscope"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
@@ -136,7 +137,11 @@ func rulesHistoryVerb(ctx context.Context, name string, args []string, stdout, s
 	if c == nil {
 		return code
 	}
-	hs, err := svc.History(c.Ref)
+	history := svc.History // the Undo direction of the entry an undo would give back
+	if name == "history" {
+		history = svc.HistoryList // a list prints no Undo direction: none is computed
+	}
+	hs, err := history(c.Ref)
 	if err != nil {
 		if unlisted != nil {
 			return unlisted("its change record could not be read")
@@ -427,7 +432,13 @@ func undoChange(ctx context.Context, svc *rules.Service, c *rules.ContractRef, h
 			return finding(stderr, "tego rules undo: not confirmed, so nothing was undone", codeNotConfirmed, "run it again and type "+undoWord)
 		}
 	}
-	r, err := svc.Revert(ctx, rules.RevertReq{ID: h.ID, Base: c.Base, Ack: h.Ack, Via: rules.ViaCLI})
+	// The acknowledgement goes with the request only where the word was typed or --yes given (and the governed check
+	// passed). An undo read as narrowing sends none, so the service's own comparison at write time is the gate there.
+	ack := ""
+	if !narrows {
+		ack = h.Ack
+	}
+	r, err := svc.Revert(ctx, rules.RevertReq{ID: h.ID, Base: c.Base, Ack: ack, Via: rules.ViaCLI})
 	if err != nil {
 		return undoFailed(stdout, stderr, c, h, r, err)
 	}
@@ -518,17 +529,19 @@ func undoFailed(stdout, stderr io.Writer, c *rules.ContractRef, h *rules.History
 // notOutsideWords is the refusal of an undo that lets the next run do more, asked from a process that is inside a run or
 // cannot be shown to be outside every run (runscope), in the words `tego lift` uses.
 func notOutsideWords(a runscope.Answer) string {
-	advice := runscope.Advice(a)
+	words := whereami.Words() // a container's sentence for "no service manager at the top", not the host's
+	why := runscope.WhyWith(a, words)
+	advice := runscope.AdviceWith(a, words)
 	if advice != "" {
 		advice = "; " + advice
 	}
 	switch {
 	case runscope.SaysGoverned(a):
-		return "tego rules undo: a governed agent cannot widen its own rules, nor another run's: " + runscope.Why(a) + "; nothing was changed" + advice
-	case runscope.PlainFirst(a):
-		return "tego rules undo: " + runscope.Why(a) + "; until then tego cannot show that this process is outside every tego run, so the undo was refused"
+		return "tego rules undo: a governed agent cannot widen its own rules, nor another run's: " + why + "; nothing was changed" + advice
+	case runscope.PlainFirstWith(a, words):
+		return "tego rules undo: " + why + "; until then tego cannot show that this process is outside every tego run, so the undo was refused"
 	}
-	return "tego rules undo: the undo was refused: this process cannot be shown to be outside every tego run: " + runscope.Why(a) + advice
+	return "tego rules undo: the undo was refused: this process cannot be shown to be outside every tego run: " + why + advice
 }
 
 // shellWord quotes s for a shell when it holds anything but plain path characters.

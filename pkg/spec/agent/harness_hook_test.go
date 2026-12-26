@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -122,6 +122,7 @@ func TestWithHarnessHookKeepsTheContractsRules(t *testing.T) {
 // grant would admit, which nothing can enumerate), and a binary whose name a bare
 // exec.allow entry or the contract's own command keeps unconstrained (any arguments).
 func TestWithHarnessHookRefusesAnInexactGrant(t *testing.T) {
+	t.Parallel()
 	f, rt, argv := hookFixture(t, "version: 0\nname: a\ncommand: [python]\nexec:\n  allow: [python]\n")
 	setID := filepath.Join(f.bin, "tego-setuid")
 	f.file(setID, string(elf64("", 2)), 0o755)
@@ -203,5 +204,51 @@ func TestWithHarnessHookSeesTheFence(t *testing.T) {
 		"live:\n  mode: adjustable\n  fence:\n    exec: [" + tego + "]\n")
 	if fenced.Outcome != listed.Outcome || fenced.Rule() != listed.Rule() {
 		t.Fatalf("a fenced program decides %v (%s), the same path in exec.allow %v (%s)", fenced.Outcome, fenced.Rule(), listed.Outcome, listed.Rule())
+	}
+}
+
+// TestWithHarnessHookRootOwnedLinks is ADR 0174 D5 at the hook: a packaged tego in an optimised Nix store has two
+// names. The grant's risk is the agent rewriting the hook's bytes through a name under a write entry, which a
+// root-owned file with no group or other write bit refuses whatever the name, while the agent cannot be root. The
+// test stands in the stat a root-owned file gives (no test can make one), with the real file's link count.
+func TestWithHarnessHookRootOwnedLinks(t *testing.T) {
+	cases := []struct {
+		name     string
+		contract string
+		uid      uint32
+		mode     uint32
+		nested   bool
+		want     bool
+	}{
+		{"root-owned 0555, setuid: false", "version: 0\nname: a\ncommand: [python]\nexec:\n  allow: [python]\n", 0, 0o555, false, true},
+		{"setuid: true lets the agent become root", "version: 0\nname: a\ncommand: [python]\nsetuid: true\nexec:\n  allow: [python]\n", 0, 0o555, false, false},
+		{"owned by the user", "version: 0\nname: a\ncommand: [python]\nexec:\n  allow: [python]\n", 1000, 0o555, false, false},
+		{"group-writable", "version: 0\nname: a\ncommand: [python]\nexec:\n  allow: [python]\n", 0, 0o575, false, false},
+		{"seen from a nested user namespace", "version: 0\nname: a\ncommand: [python]\nexec:\n  allow: [python]\n", 0, 0o555, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, rt, argv := hookFixture(t, tc.contract)
+			if err := os.Link(argv[0], filepath.Join(f.bin, "tego-store-twin")); err != nil {
+				t.Fatal(err)
+			}
+			prevStat, prevNS := hookStat, hookInitialNS
+			t.Cleanup(func() { hookStat, hookInitialNS = prevStat, prevNS })
+			hookStat = func(p string, st *syscall.Stat_t) error {
+				if err := syscall.Stat(p, st); err != nil {
+					return err
+				}
+				st.Uid, st.Mode = tc.uid, syscall.S_IFREG|tc.mode
+				return nil
+			}
+			hookInitialNS = func() bool { return !tc.nested }
+			_, err := rt.WithHarnessHook(argv)
+			if tc.want && err != nil {
+				t.Fatalf("a root-owned hook with two links: %v, want the grant", err)
+			}
+			if !tc.want && !errors.Is(err, ErrHarnessHookGrant) {
+				t.Fatalf("%v, want ErrHarnessHookGrant", err)
+			}
+		})
 	}
 }

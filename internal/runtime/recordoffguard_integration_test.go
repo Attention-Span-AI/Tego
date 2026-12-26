@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -20,9 +20,12 @@ import (
 // TestRootRecordOffAutoRefusesADirectModelConnection on the real kernel, through the real CLI: an
 // auto contract under record: off with a tokens budget and a models: endpoint, at tier cgroup as root. The uprobes
 // place no probe under record: off, so the run's capture is the forwarder (run_start.capture), its calls through the
-// forwarder are metered, and a direct connection to the model host is refused, with no net: section and with a
-// net.allow entry that names the host. The table was compiled to uprobe, which guards no models[] endpoint, so the
-// direct connection was allowed, uncaptured, and the budget was the agent's to go around.
+// forwarder are metered, and a direct connection to the model host is refused, with no net: section, with a
+// net.allow entry that names the host, and under net: {mode: open}. The open row is the one where no destination
+// rule refuses anything, so the models[] guard alone decides it and the refusal carries the guard's rule; with no
+// net: section the default section (ADR 0179) restricts the run as well. The table was compiled to uprobe, which
+// guards no models[] endpoint, so the direct connection was allowed, uncaptured, and the budget was the agent's to
+// go around.
 func TestRootRecordOffAutoRefusesADirectModelConnection(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root: tier cgroup")
@@ -34,9 +37,10 @@ func TestRootRecordOffAutoRefusesADirectModelConnection(t *testing.T) {
 	agentBin := modelAgentBinary(t)
 	host, port, caFile := modelUpstream(t)
 	upstream := net.JoinHostPort(host, strconv.Itoa(port))
-	for _, tc := range []struct{ name, net string }{
-		{"no net section", ""},
-		{"net.allow names the model host", fmt.Sprintf("net:\n  allow: [%q]\n", upstream)},
+	for _, tc := range []struct{ name, net, rule string }{
+		{"no net section", "", ""},
+		{"net.allow names the model host", fmt.Sprintf("net:\n  allow: [%q]\n", upstream), ""},
+		{"net mode open", "net: {mode: open}\n", "models[" + upstream + "]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project, root := t.TempDir(), t.TempDir()
@@ -103,6 +107,9 @@ limits:
 				if p.Dst == upstream {
 					if e.Verdict != record.VerdictRefused {
 						t.Errorf("the direct connection to %s is %s (rule %s), want refused", upstream, e.Verdict, e.Rule)
+					}
+					if tc.rule != "" && e.Rule != tc.rule {
+						t.Errorf("the direct connection to %s is refused by rule %s, want the guard's own, %s", upstream, e.Rule, tc.rule)
 					}
 					refused = true
 					t.Logf("direct connection: %s, rule %s", e.Verdict, e.Rule)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -15,6 +15,7 @@ import (
 	"net/http/httptrace"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -163,13 +164,29 @@ func TestPeerUIDRefusesAnotherRealUser(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root: the other user's client is started as uid 65534 (test/vm/root-suites.sh runs it)")
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	// The same check over the kernel's tcp table of each family: a client of the second uid on IPv6 loopback is a row of
+	// /proc/net/tcp6 (and sock_diag's AF_INET6 lookup), which a fake table stood in for.
+	t.Run("tcp4", func(t *testing.T) { peerUIDRefusesAnotherRealUser(t, "127.0.0.1") })
+	t.Run("tcp6", func(t *testing.T) { peerUIDRefusesAnotherRealUser(t, "::1") })
+}
+
+func peerUIDRefusesAnotherRealUser(t *testing.T, host string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
 	if err != nil {
+		if host == "::1" {
+			t.Skipf("this machine's loopback has no IPv6 address: %v", err)
+		}
 		t.Fatal(err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
-	s, err := New(Config{Ledger: t.TempDir(), Port: port, Token: "tok123"})
+	cfgHost := ""
+	if host == "::1" {
+		cfgHost = host
+	}
+	s, err := New(Config{Ledger: t.TempDir(), Host: cfgHost, Port: port, Token: "tok123"})
 	if err != nil {
+		_ = ln.Close()
 		t.Fatal(err)
 	}
 	// The peer check stays New's, over the kernel's tables. The governed check (governed_test.go) is let pass, so
@@ -185,7 +202,7 @@ func TestPeerUIDRefusesAnotherRealUser(t *testing.T) {
 			t.Errorf("serve: %v", err)
 		}
 	})
-	job := peerClientJob{Base: fmt.Sprintf("http://127.0.0.1:%d", port), Requests: []peerClientRequest{
+	job := peerClientJob{Base: "http://" + net.JoinHostPort(host, strconv.Itoa(port)), Requests: []peerClientRequest{
 		{Path: "/?t=tok123"},
 		{Path: "/status.json", Cookie: s.cookie + "=" + s.session},
 	}}

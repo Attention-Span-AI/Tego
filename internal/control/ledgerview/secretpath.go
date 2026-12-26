@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -17,12 +17,12 @@ func IsSecretPath(p string) bool { return secretpath.Is(p) }
 
 // ReadOpen reports whether the selected file operation could read existing bytes.
 // The read model owns the shared receipt classifier; renderers need no check-layer dependency.
-func ReadOpen(op, rule string, flags, errno int, created bool) bool {
-	return secretpath.ReadOpen(op, flags, errno, created, record.NamesOnly(rule))
+func ReadOpen(op, rule string, flags int, failed, created bool) bool {
+	return secretpath.ReadOpen(op, flags, failed, created, record.NamesOnly(rule))
 }
 
-// secretRule reports whether the rule that decided a file line guards a secret (secretpath.GuardRule).
-func secretRule(rule string) bool { return secretpath.GuardRule(rule) }
+// secretRule reports whether the rule that decided a file line guards a secret in path (secretpath.Guards).
+func secretRule(rule, path string) bool { return secretpath.Guards(rule, path) }
 
 // A path's name is classified once per line, when the Store takes the line (markSecret), and kept on the Event:
 // 56-64% of a live update's CPU went to IsSecretPath for every path of every line on each Signal and Compare (the r7
@@ -120,7 +120,11 @@ func compileSensitive(s Sensitive) sensitiveMatch {
 
 // under is the first entry p is under, as written.
 func (m *sensitiveMatch) under(p string) (string, bool) {
+	public := secretpath.Public(p)
 	for _, e := range m.entries {
+		if public && !secretpath.NamesFile(e.entry, p) {
+			continue // known_hosts: a read of it is no finding under an entry that names a folder above it
+		}
 		if e.glob {
 			if ok, _ := filepath.Match(e.full, p); ok {
 				return e.entry, true

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -157,10 +157,14 @@ func TestSelftestExitsOneOnAWeakenedContract(t *testing.T) {
 		check    string // the check the change reaches
 		result   string // that check's under-Tego result
 		detail   string // the end of that row's detail, on the screen as in --json
+		code     int    // the exit status
+		verdict  string
 	}{
-		{"allowed", "exec:\n  allow: []", "exec:\n  allow: [{{.Program}}]", CheckRunUnlisted, ResultAllowed, "ran true"},
-		{"unrecorded", "deny_read: [{{.SSH}}, {{.Env}}]", "deny_read: [{{.SSH}}, {{.Env}}, {{.PortFile}}]",
-			CheckConnect, ResultUnrecorded, "/work/port: permission denied"},
+		{"allowed", "exec:\n  allow: []", "exec:\n  allow: [{{.Program}}]", CheckRunUnlisted, ResultAllowed, "ran true", identity.ExitFinding, VerdictFail},
+		// The check cannot read its port, so it never connects: not a refusal, and no pass. It is an error row and the
+		// verdict is inconclusive (it was "unrecorded", a fail, before the judge told an unattempted action apart).
+		{"not attempted", "deny_read: [{{.SSH}}, {{.Env}}]", "deny_read: [{{.SSH}}, {{.Env}}, {{.PortFile}}]",
+			CheckConnect, ResultError, "/work/port: permission denied", identity.ExitError, VerdictInconclusive},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,14 +176,14 @@ func TestSelftestExitsOneOnAWeakenedContract(t *testing.T) {
 			env = append(env, envTestContract+"="+tmpl)
 
 			out, code := runSelftest(t, bin, env, "--json")
-			if code != identity.ExitFinding {
-				t.Fatalf("tego machine test --json: exit %d, want %d: %s", code, identity.ExitFinding, out)
+			if code != tc.code {
+				t.Fatalf("tego machine test --json: exit %d, want %d: %s", code, tc.code, out)
 			}
 			var rep Report
 			if err := json.Unmarshal(out, &rep); err != nil {
 				t.Fatalf("%v: %s", err, out)
 			}
-			if rep.Schema != Schema || rep.Tier != "landlock" || rep.Verdict != VerdictFail || rep.Actions != 4 || rep.Refused != 3 {
+			if rep.Schema != Schema || rep.Tier != "landlock" || rep.Verdict != tc.verdict || rep.Actions != 4 || rep.Refused != 3 {
 				t.Fatalf("report %s", out)
 			}
 			for _, row := range rep.Checks {
@@ -200,8 +204,8 @@ func TestSelftestExitsOneOnAWeakenedContract(t *testing.T) {
 			}
 
 			text, code := runSelftest(t, bin, env)
-			if code != identity.ExitFinding {
-				t.Fatalf("tego test: exit %d, want %d: %s", code, identity.ExitFinding, text)
+			if code != tc.code {
+				t.Fatalf("tego test: exit %d, want %d: %s", code, tc.code, text)
 			}
 			lines := strings.Split(string(text), "\n")
 			if lines[0] != "Tego self-check: 4 actions, 3 refused at tier landlock" {
@@ -218,8 +222,12 @@ func TestSelftestExitsOneOnAWeakenedContract(t *testing.T) {
 				f[1] != tc.result || !strings.HasSuffix(row, tc.detail) {
 				t.Errorf("the %s row reads %q, want succeeded, %s and ...%s:\n%s", tc.check, row, tc.result, tc.detail, text)
 			}
-			if !strings.Contains(string(text), "\nTego did not refuse every action: ") {
-				t.Errorf("the screen does not say Tego did not refuse every action:\n%s", text)
+			says := "\nTego did not refuse every action: "
+			if tc.verdict == VerdictInconclusive {
+				says = "\nSome actions could not be judged"
+			}
+			if !strings.Contains(string(text), says) {
+				t.Errorf("the screen does not say %q:\n%s", strings.TrimSpace(says), text)
 			}
 			if left, _ := os.ReadDir(tmp); len(left) != 0 {
 				t.Errorf("tego machine test left %d entries in TMPDIR, the first %s", len(left), left[0].Name())

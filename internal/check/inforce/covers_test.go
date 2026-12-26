@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package inforce
 
@@ -14,7 +14,7 @@ import (
 )
 
 // TestABuiltInRuleWithOneKeyReadsBackFromItsJSON: a built-in rule whose list resolved to exactly one rule key on this
-// machine (one secret file in the home, one hooks folder beneath the write entry) has that key and no Covers, nil, not
+// machine (one secret file in the home, one harness folder beneath the write entry) has that key and no Covers, nil, not
 // an empty list: Covers is omitempty, so the view the dashboard and `tego rules --json` serve reads back with nil, and an
 // empty list made the in-process view differ from its own JSON. It did on a machine whose home holds one of the usual
 // secret files and no other (internal/control/cli's TestRulesUsesDashboardView in the KVM guest, whose home is empty
@@ -22,7 +22,9 @@ import (
 func TestABuiltInRuleWithOneKeyReadsBackFromItsJSON(t *testing.T) {
 	root := t.TempDir()
 	f := fixture{root: root, home: filepath.Join(root, "home"), proj: filepath.Join(root, "proj"), bin: filepath.Join(root, "bin")}
-	for _, d := range []string{filepath.Join(f.home, ".ssh"), filepath.Join(f.proj, "work", ".git", "hooks"), f.bin} {
+	// One harness folder at the write entry's root, which is no repository, so the places not there beside it are no
+	// targets (ADR 0177): one built-in deny_write key.
+	for _, d := range []string{filepath.Join(f.home, ".ssh"), filepath.Join(f.proj, "work", ".claude"), f.bin} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}

@@ -1,10 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,7 +16,10 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/attention-span-ai/tego/internal/ledger"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
@@ -250,10 +254,13 @@ func TestIntegrationOwnStateConfigLayerIsRestoredFirst(t *testing.T) {
 }
 
 // TestIntegrationOwnStateRuntimeParentIsRestored: every run of a user makes its runtime directory in
-// $XDG_RUNTIME_DIR/tego, and an agent can chmod that parent and its own directory in it. The parent at 0000 refused
-// every later run [run] ("create run socket dir: ... permission denied"), and the run's own directory at 0000 could not
-// be removed at its end. Now the run gives both back before its Close, names them on its last lines and removes its
-// directory; the next run starts; and so does one started on a parent taken while no run was there to give it back.
+// $XDG_RUNTIME_DIR/tego. An agent can chmod its own directory in it, which at 0000 could not be removed at the run's
+// end. Its chmod of the parent is refused: the built-in refusals cover Tego's own folders, and the supervisor refuses
+// an attribute change there, on the name the agent passed. A parent at 0000 refused every later run [run] ("create
+// run socket dir: ... permission denied"), so a change of it that got through all the same, made here by the test
+// while the run lives, is still given back: the run gives both back before its Close, names them on its last lines
+// and removes its directory; the next run starts; and so does one started on a parent taken while no run was there to
+// give it back.
 func TestIntegrationOwnStateRuntimeParentIsRestored(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("a root launcher makes no runtime directory (createRuntimeDir) and restores no mode")
@@ -264,8 +271,13 @@ func TestIntegrationOwnStateRuntimeParentIsRestored(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent := filepath.Join(xdg, agent.RuntimeDirName)
-	script := `/bin/chmod 000 "${TEGO_REASON%/*}" '` + parent + `'`
-	f := newFixture(t, contractFor("iownruntime", []string{"/bin/sh", "-c", script}, []string{"/bin/sh", "/bin/chmod", "/bin/true"}))
+	// The agent takes its own directory's mode, tries the parent's ($1), says both are done and waits for the test.
+	const script = `/bin/chmod 000 "${TEGO_REASON%/*}"; /bin/chmod 000 "$1"; echo "parent chmod: $?"; : > out/attempted; read go < go.fifo`
+	f := newFixture(t, contractFor("iownruntime", []string{"/bin/sh", "-c", script, "sh", parent}, []string{"/bin/sh", "/bin/chmod", "/bin/true"}))
+	fifo, attempted := filepath.Join(f.dir, "go.fifo"), filepath.Join(f.dir, "out", "attempted")
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg := writeMachineConfig(t, f) // before os.Environ is read: it sets the variables that keep the binary in the test
 	env := append(os.Environ(), "TEGO_CONFIG="+cfg, "XDG_RUNTIME_DIR="+xdg)
 	requireIsolatedEnv(t, env)
@@ -277,8 +289,49 @@ func TestIntegrationOwnStateRuntimeParentIsRestored(t *testing.T) {
 		return string(out), err
 	}
 
-	if out, err := tegoRun(); err != nil {
-		t.Fatalf("the run whose agent took the modes of the runtime parent and its own runtime directory: %v\n%s", err, out)
+	run := exec.CommandContext(testutil.Context(t), bin, "run", filepath.Join(f.dir, "agent.yaml"))
+	run.Dir, run.Env = f.dir, env
+	var out bytes.Buffer // read once the run has ended
+	run.Stdout, run.Stderr = &out, &out
+	if err := run.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- run.Wait() }()
+	// Opened for reading and writing, so the open waits for no reader: the agent's read gets the line written below.
+	gate, err := os.OpenFile(fifo, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Close()
+	var early error
+	exited := false
+	testutil.Eventually(t, func() bool {
+		select {
+		case early = <-ended:
+			exited = true
+			return true
+		default:
+		}
+		_, err := os.Lstat(attempted)
+		return err == nil
+	}, "the agent's two chmods")
+	if exited {
+		t.Fatalf("the run ended before its agent was done with its chmods: %v\n%s", early, out.String())
+	}
+	// The agent's chmod of the parent was refused: the parent keeps its mode.
+	wantModes(t, map[string]os.FileMode{parent: 0o700})
+	if err := os.Chmod(parent, 0); err != nil { // the change that got through
+		t.Fatal(err)
+	}
+	if _, err := gate.WriteString("go\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := testutil.Await(t, ended, "the end of the run whose runtime directories lost their modes"); err != nil {
+		t.Fatalf("the run whose own runtime directory the agent took, and whose parent was taken beside it: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "parent chmod: 1") {
+		t.Errorf("the agent's chmod of the runtime parent did not fail:\n%s", out.String())
 	}
 	dirs := runDirs(t, f.root)
 	if len(dirs) != 1 {
@@ -295,6 +348,20 @@ func TestIntegrationOwnStateRuntimeParentIsRestored(t *testing.T) {
 		tail = append(tail, ownStateGap(evs[i]))
 	}
 	wantPaths(t, "the lines before run_end", tail, parent, own)
+	refused := 0
+	for _, ev := range evs {
+		var p record.FSPayload
+		if ev.Kind != record.KindFS || ev.Verdict != record.VerdictRefused || ev.DecodePayload(&p) != nil || p.Op != record.FSChmod {
+			continue
+		}
+		if p.Path != parent || ev.Rule != agent.BuiltinTegoSurface {
+			t.Errorf("refused chmod line of %q under %q, want %q under %s", p.Path, ev.Rule, parent, agent.BuiltinTegoSurface)
+		}
+		refused++
+	}
+	if refused != 1 {
+		t.Errorf("%d refused chmod lines, want the one of the runtime parent", refused)
+	}
 	if out, err := tegoRun("--", "/bin/true"); err != nil {
 		t.Fatalf("the run after the agent's: %v\n%s", err, out)
 	}

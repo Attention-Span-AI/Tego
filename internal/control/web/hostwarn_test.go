@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -54,6 +54,7 @@ func TestPreviewSaysUnresolvedHost(t *testing.T) {
 // TestRawCheckSaysUnresolvedHost: the YAML editor's Check of a text that adds a host that does not resolve here says
 // it compiles, and warns of the host.
 func TestRawCheckSaysUnresolvedHost(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	f.svc.Resolver = failHosts{"api.exmple.com": true}
 	ref := f.ref(t, f.other)
@@ -83,6 +84,7 @@ func TestRawCheckSaysUnresolvedHost(t *testing.T) {
 // TestActCheckSaysUnresolvedHost: step 3 of the event page's "Act on this" warns of a host the picked change adds that
 // does not resolve here, and still offers the confirm.
 func TestActCheckSaysUnresolvedHost(t *testing.T) {
+	t.Parallel()
 	s, c, _, _ := askServer(t)
 	s.cfg.Rules.(*rules.Service).Resolver = failHosts{"api.example.com": true}
 	page := do(s, "GET", "/runs/"+actRun+"/lines/5?a=ask", "127.0.0.1:8484", c).Body.String()

@@ -5,11 +5,11 @@ lines `docs/VERSIONING.md` requires so a reader can tell what a binary speaks wi
 Contract schema / Kernel minimums. Versions: [Semantic Versioning](https://semver.org/), `0.y.z` until 1.0
 (`docs/VERSIONING.md` section 1).
 
-## v0.2.0 - 2026-11-26
+## v0.2.0 - 2026-12-26
 
-**Not released yet.** v0.2.0 is in testing as release candidates (the sections below this one, newest first), and the
-date in the heading is the day this section was first cut for testing, not a release day. The latest release is v0.1.3.
-This notice goes when v0.2.0 is published.
+The short version: [what is new, what to check before you update, and what is missing](releases/v0.2.0.md).
+
+**This release has one level, Basic.** The release candidates also had Plus (`cgroup`) and Max (`bpflsm`), the levels that need root, and `tego adopt`, `tego agents`, `tego route` and Adjustable mode. They are not in v0.2.0. The entries below that name them say what changed in the candidates.
 
 This release adds a guided first run (`tego setup`), a way to remove Tego (`tego uninstall`), a basic scan for agents
 (`tego scan`), a Windows installer, a rebuilt dashboard and a receipt for CI runs. It also closes a set of security
@@ -112,7 +112,7 @@ no virtual-machine run has shown it. An entry that says neither makes no claim a
   `capture: forwarder` with a `models:` endpoint, or relax the setting only if the host owner accepts the tradeoff.
   A live-call stress of 25,200 exchanges ran with no kernel fault or capture loss. Reruns on RHEL 9 and Fedora 7.2 and
   arm64 acceptance are not done.
-- A message could print the value of an environment entry. See the first entry of Fixed.
+- A message could print the value of an environment entry. See Fixed, "A message never prints the value".
 - A timed live block was dropped early when the wall clock was stepped forward by more than a day. Its deadline is now
   kept against the boot clock.
 - Rules files on a file system that anything outside Linux can edit are refused. `tego run`, `tego rules edit`,
@@ -125,8 +125,49 @@ no virtual-machine run has shown it. An entry that says neither makes no claim a
 - An agent could take away the owner's rights on run directories with `chmod`. `tego run` (at its start) and
   `tego gc` (without `--dry-run`) give the owner back the rights on the run directories of your live, orphaned and
   earlier runs. A group or other bit is never touched, and another user's directory is left alone.
+- **A file your rules hide keeps a name they hide.** A file the rules hide, such as a `.env` in the project, could be
+  given another name in one session and read under it in the next. At Basic such a move or hard link is refused now, as
+  Plus and Max did already; the refusal is best effort there. `mv .env .env.local` still works, and so does moving a
+  folder with a `.env` in it inside the project (ADR 0069).
+- **Ways an agent could get past some rules are closed.** The project's own review found them; the security notice for
+  v0.2.0 says which releases each one is in, what could happen and what to check after the update. In short:
+  - Files that run later (a project's git files, shell start-up files, editor and agent settings, user services) are held
+    also where a link leads to them and where they are not there yet. Protection of git files stays best effort.
+  - A folder an agent may write does not widen to the place a link in it leads to.
+  - A command or option you deny could run in a narrow timing case. At Basic this is rarer now, not closed: command rules
+    are best effort there.
+  - Where many core tools are one program file, a rule for one tool no longer decides for the others.
+  - A preview or an undo no longer calls a change that gives an agent more "narrower", so you are asked to confirm it.
+  - Rules made from a run name what came from the run, and never take words of the agent's own choice as rules.
+  - The program that shows a desktop notice is started only when every folder and link on the way to it belongs to root.
+- An agent can no longer keep your own commands from checking its session by taking every place for Tego's helper programs:
+  some are kept for you. This was in the release candidates only.
+- A signal to a whole group of processes reaches the processes of the agent's own session and no other, also on Linux
+  before 6.12.
+- A change that waits for your answer is looked up with the agent's own reach, and nobody is asked about a place the agent
+  could not get to itself ([GAPS C106](GAPS.md)).
+- The dashboard's pages about every session and the receipt of a CI run no longer say "Nothing refused" where a refused
+  read may have left no line. A connection to another address is no longer shown as a name lookup because an earlier
+  lookup had the same name.
+- The release is built with Go 1.27.5. It fixes six security faults in the parts of Go's own library that Tego uses for
+  JSON, web connections and the dashboard's forms (GO-2026-7037, -7038, -7039, -7049, -7051 and -7052). v0.1.3 and the
+  release candidates were built with Go 1.27.4. The container image has the newest Debian base too.
 
 ### Added
+
+- Record revision 43 adds optional fields, so a record can say more and older records read as they did. Among them: an action
+  line that records what a held operation came to names the question it followed (`ask_id`), the start line lists the machine's
+  DNS resolvers (`resolvers`), and the start line lists the PATH directories the contract's program names were resolved on
+  (`exec_path`: the stored record, and what gives it unedited, holds it; the receipt, the event table, learn's proposal, the dashboard's pages and a CI receipt's `run_start.json` leave it out).
+  `tego rules learn` uses the last to write a program as a name where a name reaches the file the run started. See
+  `spec/record/v1/README.md`.
+
+- **NixOS.** Tego runs on [NixOS](user/nixos.md), installed with the install line or from a
+  [flake](user/nixos-flake.md) with a package and modules for NixOS and home-manager. Tried on NixOS 26.11 in a virtual
+  machine, not on a physical computer. A program that nixpkgs wraps (`gh`, `pip`, `cargo`, `npm`, a
+  `python3.withPackages` environment) starts when `exec.allow` names it and the shell, Python or Node it needs
+  (`[bash, gh]`), and `package:gcc` allows a compiler with its helpers. A run cannot read NixOS's places for secrets or
+  use the Nix daemon's socket, and a fix that Tego prints names the NixOS option.
 
 On a Mac:
 
@@ -156,7 +197,7 @@ Model budgets:
   usage each states: the prompt (or input) tokens minus the cached ones are the input, the cached ones the cache reads, and the
   completion (or output) tokens the output. This is unit-tested against a stand-in written from OpenAI's API reference (read
   2026-11-26) and, for the Responses stream, the provider's SDK type files; no live provider answer was captured, and the guest
-  run of a `ChatOpenAI` agent under a token budget, which would show it stopped at the limit (exit 124), is still owed. Tego never
+  run of a `ChatOpenAI` agent under a token budget, which would show it stopped at the limit (exit 124), was not made. Tego never
   changes the agent's request, so a streamed chat completion is counted only when the client asked the API for usage in the
   stream; one that did not still ends the run, now saying which client option fixes it. The reference pages the shapes were
   read from, and the shapes not verified, are in ADR 0037's amendment. The record of an Anthropic run is unchanged; every
@@ -424,6 +465,48 @@ The dashboard:
   ledger in place.
 - A rule change shows the direction the compiled comparison found, not the file text's: a pure refusal reads
   "narrows" and needs no confirmation. Undo lifts only the live blocks it can show that change made.
+- `docs/pdf/tego-install.pdf`: one page to print that installs Tego on Linux, a Mac or Windows and shows the first run and the daily commands.
+- `docs/pdf/tego-mac.pdf`: one page to print that installs Tego on a Mac and shows one example with Claude Code and one with ChatGPT, whose agent for the terminal is Codex.
+- When a run refused Codex's own sign-in, `tego run` ends with one line in the terminal: sign in before the next run, with `tego setup`. The refusal stays.
+- Tego keeps every run until you remove it, unless `gc_interval` is set. Once the runs take 5 GiB or more, `tego status` and the dashboard's Runs page say how much in one line, with the commands that remove the old ones: `tego gc`, or `tego gc --keep 7d` to keep only the last 7 days. The size is counted at most once an hour, and again when old runs were removed.
+- When an agent ends with an error and a `.env` file that Tego refuses lies in its folder, the lines after the run now name the file and the two ways on: keep it out of the project and pass its variables under `env.pass`, or name that one file under `fs.write`, which also lets the agent change it. Some agent frameworks load `.env` as they start and stopped with only "permission denied".
+- `examples/agents/crewai.yaml`: rules for a CrewAI agent, with the two folders CrewAI keeps in the home folder, its temporary folder and its telemetry switch. The agents README also says what LangChain.js needs to stream an OpenAI answer (`tiktoken.pages.dev:443`, or no streaming).
+- From one typed line to an agent under Tego: after the install, the installer asks whether to set up your first agent, and the guide ends in one screen where Enter starts it. If your window does not find `tego` yet, the guide shows the one line to run first.
+- On a Mac, `tego copy <project>` brings a project of Tego's Linux to a new folder on the Mac, and `tego copy` alone lists them. Every `.git`, links that do not lead to something inside the project and whatever is no file, folder or link are left out, and nothing on the Mac is merged or replaced. Run the install line again on the Mac to get it.
+- `tego claude`, `tego codex` and `tego pi` start that agent in the folder you are in, under the rules Tego keeps for it,
+  with no question. Every word after the name goes to the agent: `tego claude --resume`. In a folder below the project
+  the project's rules are used. `tego run claude` does the same where no rules have that name, and takes `tego run`'s own
+  options. A repository's own `agent.yaml` is never used this way, and an agent program that the project itself brings on
+  your `PATH` is not started.
+- `tego allow <host>` lets the agent of this folder reach one more host from its next start on: it shows the line it adds
+  and what that allows, asks once, and keeps the old rules for `tego rules undo`. A run that refused connections ends
+  with this command at a terminal. It names the registry when that is a package registry your project uses, GitHub when
+  it was GitHub, and the addresses otherwise; to tell, it looks up the hosts Tego knows for these.
+- An agent can run its own servers. With `own_servers: true` under `net:` in the rules file, `npm run dev`, a test's web
+  server or Flask may listen on this computer, on any port that is free, and the agent can connect to them.
+  It still cannot connect to a server of another program, such as your database, and no other machine reaches its servers.
+  It works at the Basic level, the one that needs no root, and it is off unless the file says so.
+- **[Pi](https://pi.dev), beside Claude Code and Codex.** `tego pi` starts it under rules, and `tego setup` installs it
+  for you, with Node.js where there is none (it asks first, downloads from nodejs.org and checks the file). Pi's model
+  calls are recorded and counted, the tool servers of your rules are there in its session, and the model is told why
+  something was refused. Tried with the real Pi at Basic on Ubuntu 24.04 and NixOS 26.11, with a stand-in for the model.
+  [Tego with Pi](user/pi.md). A program of yours that is named `pi` and is another one needs `harness: generic` in its
+  rules.
+- **Models on this computer.** `models: [{provider: openai, host: 127.0.0.1, port: 11434, tls: false}]` records and
+  counts an agent's calls to Ollama, LM Studio or vLLM on this machine.
+- `tego scan` and `tego watch` know Pi too, so `tego scan --check` ends with 1 when it finds one outside Tego. For
+  another program of that name add `--signature pi=`.
+- **An "always" answer can outlast a restart.** With `ask: {remember: 7d}` in the rules, an answer given with `--always`
+  holds for the agent's next runs too, for the time you write there (a minute to 30 days). It holds as long as the
+  rules, the program, the folder and the version of Tego stay the same. `tego ask standing` lists these answers and
+  `tego ask forget` takes one or all of them back; so does the Approvals page.
+- **A long record in parts.** `record.segment_bytes` in the machine's settings splits the record of an agent that runs
+  day and night into files of that size. Every command reads them as one record. It is off by default: v0.1.3 cannot
+  read such a record.
+- A page for rules that make the agent wait for your yes: [Let Tego ask you first](user/ask-first.md), with a rules file to copy.
+- **`tego approve`, `deny`, `alternate` and `ask forget` take the start of an ask id**: `q-` and at least 6 of its hex
+  digits, when one waiting request (or standing answer) begins with them. `tego approve` or `tego deny` with no id lists
+  what waits and answers nothing.
 
 ### Changed
 
@@ -464,8 +547,8 @@ The dashboard:
 
 - Record revision 42 (public issue 65): `exec.decision_lost` names only the losses that could have held the attempt's own
   decision (revision 41, written by v0.2.0-rc.1 and rc.2, named the run's), and revision 42 adds `exec.decision_unread` and
-  `gap.lost_windows`. This build writes 42 and reads 41 with the old meaning. A v0.2.0-rc.1 or rc.2 build refuses a
-  revision 42 record with "unsupported revision 42" (use v0.2.0 to read it); v0.1.3 reads and verifies it and ignores the
+  `gap.lost_windows`. This build writes 43 and reads 41 with the old meaning. A v0.2.0-rc.1 or rc.2 build refuses a
+  revision 42 or 43 record as unsupported (use v0.2.0 to read it); v0.1.3 reads and verifies a 42 record and ignores the
   new fields. A v0.2.0-rc.1 or rc.2 build shows a start that carries only `decision_unread` as a plain failure, and its
   receipt may say "Nothing was refused."
 
@@ -548,7 +631,7 @@ The dashboard:
 - Record validation strict-decodes a present `run_start.contract_source` at every record minor, including older
   ledgers: null, case variants of its keys, wrong types, repeated members and unpaired surrogates inside that object
   are refused. A valid older source without learn history is still accepted.
-- Every run writes record revision 41 from its first line, so a live block can come at any time after `run_start`. See
+- Every run writes record revision 43 from its first line, so a live block can come at any time after `run_start`. See
   Upgrading from v0.1.3.
 - A pause that failed after the run was paused is read by one rule: `tego status`, `tego session list`, `tego stop` and
   the dashboard now all say the run is paused. `tego status`, the dashboard, the receipt and `tego ask` pair an ask
@@ -601,6 +684,235 @@ The dashboard:
   exit status. A retry is for what a retry can cure (a timeout, a lost connection, a server error), never for a missing
   release or a refused download. When this window does not find `tego` yet, the installer prints the one line that
   makes it work here. Every check the installer made is unchanged. The Mac setup's screen is unchanged.
+- Behaviour change: the desktop notice for a held file says "write" or "read", as the dashboard does. It said "open".
+- Behaviour change: the line the dashboard gives to start a run again now holds the options the run was started with, such as `--tier` or `--record`, but not `--status-file`. `tego run` records them in the run's first line (`start_options`). For an older record, add them yourself.
+- Behaviour change: on a `tego watch` run, `tego block` now says "marked" on its first line (`<run>: marked live.block[...]`). It said "blocked", though a watched run refuses nothing.
+- **A shell with no terminal no longer adds a refusal to the record.** A shell opens `/dev/tty` when it starts, to find its
+  terminal. Where the rules allow that open and the session has no terminal, Tego now answers as Linux does (there is no
+  such device) and writes no line; before, it refused the open and recorded it. Every command of a Pi run was such a case.
+  An open the rules refuse is refused and recorded as before. You need to change nothing.
+- Behaviour change: in Logs, `prog:<name>` also matches the refused starts of that program (`-prog:<name>` leaves them out too), and `-path:<file or folder>` is accepted.
+- **A cancelled OpenAI-style stream no longer ends a run with a token or cost limit, where its request says what it can cost.** A stream the client cancelled or a broken connection cut, and a Responses answer that closed incomplete or failed without usage, is charged the length of its request in bytes as input and the maximum the request states as output (or the bytes of text, reasoning and tool arguments that arrived, where that is more), marked in the record as bounds (`input_bound`, `output_bound`), and the run goes on. Limit: a server that applies no maximum the request states may have generated more than it sent, hidden reasoning for one, and that part is not charged. A Responses answer that closes `response.incomplete` or `response.failed` with its usage is now counted by it. A request that states no maximum, or names content the server holds (an earlier response, an image, a server's tool), still ends the run as before (ADR 0037, amendment of 2026-12-24).
+- Behaviour change: Block now on a run's page offers "Reads of" and "Changes to", as `tego block` does with `read` and `write`.
+- The table of `tego events` and its `--cells` now say `no rule allows it` in the Rule column of a refusal that no entry of the contract named, where they printed `unmatched`. The record, `--json` and `--rule unmatched` are unchanged. A script that matched the word in the table or the cells of a refused line must match the new words, or read `--json`.
+- **A `fs.deny_write` entry can name a place that is not there yet.** The run may not make it. Before, such an entry in your
+  own rules file was an error, and one from a preset was only a warning. If a run of yours is meant to make a file that a
+  preset's `fs.deny_write` names, take that entry out of your rules. Where the folder above the place is not there either,
+  the run may not make that folder. Where a file lies in the place of that folder, the run may not change the file. One set
+  of rules can hold 32 such names, and `tego rules check` tells you about an entry it cannot hold, and about one that is not
+  there in a folder you are asked about, so you can see a name you typed wrong. Two kinds of rules that gave a warning are
+  an error now, both with an entry from a preset that names a place not there: rules with `fs.assurance: kernel` at Basic
+  protection, which cannot give what that setting asks for (take the setting or the entry out), and an entry that is a link
+  to a folder the run makes and may write (take one of the two out). At Basic protection this is blocked for ordinary commands; not race-free at the no-root tier. The
+  other levels require root.
+- **`limits.repeats` now counts Gemini, Ollama and streamed Cohere tool calls.** A call is counted by its tool name and its arguments as the answer writes them, so an agent of these providers that repeats one call is stopped at the limit, where before it ran on (ADR 0037, amendment of 2026-12-24).
+- **A URL in a relayed MCP server's command no longer refuses the server.** A word such as `https://host/app.js` or `--url=https://host/x.php` is no longer read as a script in the run's start folder. A `file://` URL is now read as the file it names, so a command whose `file://` script lies where the run writes is refused. A URL that may stand where an interpreter takes its script is still read as a path, since the interpreter opens it as one; that includes a URL after a file that comes right after an option (`node -r ./hook.js https://...`, also `python3 -u server.py https://...`), so write such a URL with `=` (ADR 0126, amendment of 2026-12-24).
+- **A live block on a folder of programs reached through a link refuses the real folder too.** `tego block <run> exec /opt/link/` now also refuses the programs started by their path in the folder `/opt/link` leads to, and the answer names both, as for a path block. A run started by an older tego gets the value alone, and the writer names the folder left uncovered (ADR 0124, amendment of 2026-12-24).
+- The record's check now refuses a `live.block[...]` rule, or a gap's `live_block`, in a ledger below record revision 21, which has neither. No released build wrote one (ADR 0124, amendment of 2026-12-24).
+- `live_blocks` in `tego rules <run> --json` counts the live blocks in force now. It also counted blocks that had ended, were waiting, or only marked a watched run (ADR 0124, amendment of 2026-12-24).
+- **Replacing saved rules is a change like any other.** `tego rules import` and `tego setup` list what the new rules allow more and less before they replace saved rules of the same name, with `--force` too, and an entry they cannot compare, because something it needs is not on this machine or the agent's folder is not known, is named. The old rules are kept as `<file>.bak`, and the replacement is in the change history: `tego rules undo` can give the old rules back once a session here has run that rules file. Before, the old text was gone and nothing was compared. Saved rules that cannot be read are no longer replaced (ADR 0156, amendment of 2026-12-24).
+- **`tego rule` compares the rules before and after, and asks before a change that is not narrowing.** It prints the direction the dashboard gives the same change, lists what the next run may newly do, and writes after a yes, or with `--yes`. Before, the direction came from the old run's line, so a change that allowed more could be called "narrows" when the rules had been closed since that run. A script that widens rules this way must add `--yes` (ADR 0156, amendment of 2026-12-24).
+- **An edit of a list that two keys share is refused.** When a rules file takes one list for two keys with a YAML anchor and alias, `tego rule` and the dashboard's forms changed both keys and named one. They now refuse the edit, name both lines and say to write the list out in both places; `tego rules edit` is unchanged (ADR 0156, amendment of 2026-12-24).
+- An empty `exec: {}` section keeps its meaning over `extends` (ADR 0203). When one file of the chain writes it and another adds a `deny` or `ask` list, the merged contract refuses every program that no file allows, as `allow: []` does; before, the list alone decided. A contract that relied on that writes the programs it needs under `exec.allow`, or takes the empty section out. The contract hash of such a chain changes, so its kept "always" answers are asked again once. Every other contract keeps its hash. A section that holds only other keys (`assurance`, `anonymous`) beside another file's `deny` or `ask` list means what it meant, and Load now says so in one warning at its line.
+- Behaviour change: a refusal is no longer told to the agent twice when the run was paused, or the computer slept, just after Tego's hook wrote the note. A hook that was stopped before it finished still leaves its note to the next one, which may tell it twice.
+- `tego setup` for Claude Code ends with one line on its first question, "Trust this folder?": choose Yes with the arrow keys, since "No, exit" may be selected and Enter there ends it.
+- `tego setup` signs Codex in with a ChatGPT plan (Plus, Pro, Business): it runs `codex login` before the first run, or, where there is no browser (over SSH), the sign-in with a code that you type on another device, and writes rules that use the login. The login is kept in `~/.local/share/tego/codex-chatgpt`: only your account can open it, and every other agent under Tego is refused it. `tego uninstall` removes it. When a sign-in leaves no login, the guide offers the other way too: a browser on the computer you connect from, or a code. `examples/agents/codex-chatgpt.yaml` and the demo kit's rules turn Codex's own sandbox off on the command line, so they work with this login as it is. **Behaviour change:** with an OpenAI API key, the guide no longer asks for the key: Codex asks on its own first screen, since its full-screen program reads no key from a variable. Rules that an earlier `tego setup` wrote for the full-screen Codex could not start it: run `tego setup` again. `codex exec` still gets a saved `CODEX_API_KEY`.
+- The start of `tego run` in a terminal prints in full what you must know to be safe: a refusal or a limit of the rules that does not hold in this run, a socket that lets the agent out of the run, and a write entry that can replace `tego` itself. Before, these were only counted. All other notes are one line with their count, where there could be up to three such lines. `-v`, piped output, `tego rules check` and the record hold every note, as before.
+- A rules change that touches an MCP server's tools, the web requests of `net.http` or the names and record types of `net.dns` now says whether the next run may do more or less, and names what: "Call the tool delete_repo of the server github". Before, Tego said it could not tell. Another server, another DNS mode and other changes of those sections still say so.
+- The dashboard's preview and `tego rules edit` name what a change takes away, not only what it newly allows.
+- An undo that only takes away a tool, a web request or a name asks nothing, like the undo of any other change that only added something.
+- Removing the last program from `exec.allow` is no longer called a widening of the program arguments, and a `fs.deny_read` or `fs.deny_write` entry at a place that Tego refuses anyway is no longer "cannot tell".
+- Behaviour change: the built-in `.env` protection no longer refuses named templates. `.env.<name>.example`, `.sample`, `.template` and `.dist` are read like `.env.example`, so an application that loads `.env.lambda.example` starts. Every other `.env.<name>` stays refused. If you keep a secret under a template's name, add it to `fs.deny_read`.
+- Behaviour change: on a `models:` entry with `provider: anthropic` whose host is not Anthropic's own, a `POST /messages` is now read as `/v1/messages`, so its tokens are counted against your limits. Before, its spend was unknown and a run with a token limit ended there. The path sent upstream and the path `net.http` matches are still the client's own. The Vercel AI SDK's Anthropic provider writes this path; give it `baseURL: process.env.ANTHROPIC_BASE_URL + '/v1'`.
+- The model routes page now gives, per client, the setting that makes a streamed OpenAI Chat Completions answer carry token counts (`openai` SDK, AutoGen, LangChain, LangGraph, OpenAI Agents SDK in chat mode, LlamaIndex), and what a run with a token or cost limit does without it. The agents README no longer calls `ChatOpenAI`'s default unverified: with a custom base URL it does not ask.
+- The contracts page says in one place what `fs.deny_write` and `fs.deny_read` cannot do without root, and that a `net.listen` entry takes port 0. `tego events --help` now says that `--last` is the named run's last refusal, gap or limit, not the newest run.
+- `tego rules import`, `tego rules edit` and `tego rules create --force` over a rules file that is there are now refused from inside a run (`[governed]`), as `tego rule` refuses a widening there.
+- A published installer now knows which release it belongs to. With no `TEGO_VERSION` it installs the newer of that release and the latest one, and its own release when GitHub does not name the latest, so the install line of a release candidate needs no version in front of `sh`. On a Mac and on Windows the latest release is now read from the releases page, not from GitHub's API, so a shared network's hourly limit no longer stops an install (ADR 0204).
+- **Behaviour change:** the closing line of `tego run`, the receipt's first line and the dashboard's verdict no longer count a refused address lookup among the things the agent tried. They say it beside them, for example `refused 1 (no rule allows it 1) and 12 address lookups that sent nothing`. This holds for records you already have. The list of refusals, the counts by rule and every total in `--json` stay as they were.
+- **Behaviour change:** a refused address now says when it is not one Tego knows for the names your rules allow on that port: `it is an address Tego's own lookups of api.example.com did not return`. The agent reads this in its reason, and the receipt adds what to do: run it again, or allow the service's address range when its answers keep changing. The record's line has it in `what`.
+- On a first install at a terminal the installer now ends with `Set up your first agent now?`, and a yes runs `tego setup`. It is not asked with `TEGO_YES=1` (`-Yes`) or where `CI` is set. A job that has a terminal but no person and no `CI`, such as `docker run -t`, needs `TEGO_YES=1` (ADR 0142).
+- The installer and the guide now throw away what was typed before a question was on the screen, so an Enter pressed during a download answers nothing.
+- On Windows, a release you did not name is no longer put over a newer Tego without a question, with No as the default, as on Linux and on a Mac.
+- **Behaviour change:** `tego block`, Block now and Never allow now take back a request to delete, rename or make a file that is waiting for your answer, as they already did for a file being read. It leaves Approvals, the agent is refused at once and the record names your block's rule. Before, the request stayed there and was refused only after you answered it.
+- **Behaviour change:** taking a folder out of `fs.ask` now reads as allowing less when the folder holds files Tego protects, such as `.vscode` or `.bashrc`. Before, the dashboard and `tego rules edit` said the change allowed writes of those files, which nothing allowed. Taking a folder out of `fs.write` names what really opens for those files: a change of their mode, owner or attributes, which a run refuses only inside such a folder. A protected file such as `.env` is no longer said to become readable when its own refusal stays (ADR 0156).
+- **Behaviour change:** taking an address out of `net.allow` that the `url` of an MCP server still admits now reads as allowing less: the agent loses UDP to it and keeps TCP. Before, it was said to allow a new destination.
+- **Behaviour change:** with `fs.reads: direct`, a write entry added around a refused file now says that the file can be read at Basic protection. Before, this change was said to allow less.
+- **Behaviour change:** from inside a run `tego rule` now writes nothing, also when the change would only refuse more. Before, such a change was written into any rules file, another agent's included. Run the same command from a terminal outside every run; `--dry-run` still previews from inside, and `tego block` refuses something in the running run.
+- On Windows, `tego uninstall` says where your projects are before it asks to delete them with Tego's Linux, and the
+  Windows page says how to bring the work back and why its `.git` folder stays behind.
+- On a Mac, the installer names the start-up file before it adds the line that puts `~/.local/bin` on your `PATH`, and asks for that line by itself when only the line is missing. The file gets a backup; a file that cannot be written, or a link out of your home, is left alone and the line is shown.
+- A start-up file counts as already adding `~/.local/bin` only when a line in it sets the `PATH`, not when it merely names the folder, as an alias does.
+- **Behaviour change:** a program that deletes a file in an `fs.ask` folder to write it anew, or moves it aside first, now asks
+  once and not twice. The question says so: `A yes also lets this program write the file anew: git and other tools replace a
+  file by deleting it first.` The yes covers one write of that exact name by the same process, and the record shows both
+  steps under that question. An answer given with `--always` covers the write each time. A program that writes a temporary
+  file and renames it over the old one still asks twice: when nobody answers the second question, the old file is still
+  there (ADR 0047).
+- Behaviour change: on Windows, a dashboard port outside 8484 to 8499 is opened only after you say yes to it; without a console window it is not opened. `tego dashboard --stop` now says to use an administrator window when the connection was started from one, `tego uninstall` leaves the dashboard open until you have said yes, and the connection's log stays under 1 MiB.
+- On Windows, `tego uninstall` and the install guide now give a `robocopy` line that copies a project out of Tego's Linux without its `.git` folder, shortcuts and `desktop.ini`, in place of opening the folder in File Explorer.
+- The page about `tego setup` (`docs/user/setup.md`) now follows the guide's questions in order, with what to choose and what to do when it stops. The checklist, the JSON form, SSH logins, service accounts and WSL moved, unchanged in substance, to `docs/user/setup-details.md`.
+- Behaviour change: the first `tego claude` (`codex`, `pi`) in a folder shows one screen, taken from the rules themselves:
+  what the agent may change, what it never reads, which hosts it reaches and where its login is. Enter starts it, `c`
+  changes the project, the rules, the login or the agent, and nothing is written before Enter. Without a terminal,
+  `TEGO_YES=1` takes the same rules and says so; it installs nothing and signs nobody in.
+- Behaviour change: `tego setup` ends in the same screen and no longer asks for what it finds: one agent that is
+  installed and signed in, the project you are in, and Base development rules. Every earlier question is behind `c`. A
+  new login is saved without asking; `TEGO_SAVE_LOGIN=0` leaves it unsaved, except Codex's, which is a file
+  Codex itself needs. A script that types answers into `tego setup` needs the new order: agent, project, then Enter at
+  the screen.
+- The install page is now one short page with a section for Linux, macOS, Windows and NixOS. The requirements, every
+  stop and its repair, the settings, the test evidence, updating, removing, containers and service accounts are on the
+  pages under `docs/install/`.
+- `tego session list` shows the running sessions and the newest 20 others, says how many older ones it leaves out, and
+  lists all of them with `--all`. It answers in the same short time however many sessions there are: of a session it does
+  not show it reads the first and the last line of the record. `tego update` and `tego uninstall` ask the same way whether
+  a session is running. `tego session list --json` still lists every session.
+- The Base development rules that `tego setup` writes now let the agent reach the package registry your project uses:
+  the npm registry for a `package.json` (and Yarn's for a `yarn.lock`), PyPI, crates.io, RubyGems or the Go module
+  proxy. Tego looks only at which files are there, never at what they say, and the rules file names the file behind each
+  host. `--allow-host @yarn` is a new host group.
+- Behaviour change: `tego` alone, typed at a terminal, prints a short page of what you can type here and exits 0: your
+  installed agents by name, the dashboard and the help. It asks nothing and writes nothing. Without a terminal it is
+  still the usage error, exit 2.
+- The Linux installer's last line names the agent you have: `tego claude`, `tego codex` or `tego pi`, to type in your
+  project's folder. With none of them it stays `tego setup`.
+- On a Mac, `tego claude`, `tego codex`, `tego pi`, `tego allow` and `tego` alone start in the project you set up last,
+  as `tego shell` does, in place of the home of Tego's VM. The first screen, the page `tego` prints and the installer's
+  end say that `tego setup` copies a folder of your Mac in, and the line for the next time is one you can type on the Mac
+  or in Windows. In `tego shell` the folder you are in is taken without a question.
+- `tego claude`, `tego codex` and `tego pi` at a terminal ask for the login when the saved rules need one and none is on
+  this computer: the start screen of those rules comes first, and Enter signs you in. Before, the agent started and its
+  own sign-in was refused inside the run. An agent whose model runs elsewhere, and a start without a terminal, are asked
+  nothing. The end of a run that refused Claude Code's or Pi's sign-in now says how to sign in before the next one, as it
+  does for Codex.
+- A command that Tego does not know is answered with the one you probably meant: `tego claud` names `tego claude`,
+  `tego install` names `tego setup`, a program on your PATH is pointed to `tego setup`, and the name of your saved rules
+  to `tego run <name>`.
+- The example price table (`examples/prices.example.yaml`) has Claude Fable 5.2, Opus 5.6 and Sonnet 5.6, with the prices of
+  2026-12-25. Without its row a model is charged at the table's dearest rates, so a budget in dollars ended a run of one of
+  them too early. If you installed the table, copy the new one to `~/.tego/prices.yaml`.
+- The first screen says exactly what the rules close: "Never reads your saved logins and keys, and this project's .env files",
+  in place of "your keys, passwords and .env files". One line more says when Tego could not look through all of the
+  project, or when something the rules allow leaves one of those places readable.
+- The rules that `tego claude`, `tego codex` and `tego pi` make for a project now let the agent start its own servers on this
+  computer, such as `npm run dev`, and connect to them. The start screen says so in the row Reaches. Rules made before do not
+  change: add `own_servers: true` under `net:` with `tego rules edit <name>`.
+- `tego setup`, and Agent under `c` on the start screen, ask an agent for its version outside the project's folder, and an
+  agent's installer runs there too. The Node.js that an agent is started with is looked at as the agent's program is.
+- `tego rules edit` with neither `EDITOR` nor `VISUAL` set opens the rules in `nano`, which says on its screen how to save
+  and leave, and in `vi` when there is no `nano`.
+- The line at a run's start about notes on its rules names the command that shows them (`tego rules check shop`). It said
+  `run with -v`, which does nothing for a run started as `tego claude`.
+- When a run's rules refused a package registry or GitHub, the last line says that it was an address of theirs, and names
+  only the registries the project's files called for when the run began.
+- The front page and [each step by hand](https://github.com/Attention-Span-AI/Tego/blob/main/docs/QUICKSTART.md) are
+  written anew and are half as long: install, type `tego claude`, read the receipt. The page about `tego rules learn` begins
+  with how to use it. The user guide says in plain words what has not been tried on a real system.
+- **Setting up the same agent again asks one question less.** When the rules `tego setup` would write are the ones saved
+  under that name already, it uses them and no longer asks whether to overwrite them.
+- **Rules with no `net:` section no longer reach every host.** Such a run reaches its name lookups, Tego's own local
+  addresses and the hosts its `models:` entries name. Everything else is refused, services on this computer and ports of
+  its own included. What to do: name each host (`net: {allow: ["api.example.com:443"]}`), or write `net: {mode: open}`
+  to reach every destination as before. `tego rules check` and the start of a run say so in one line. Rules that have a
+  `net:` section work as before, and a run that only records (`--observe`) refuses nothing.
+- **Variables that look like keys stay out of the agent.** Where the rules have no `env.pass` list, the agent no longer
+  gets a variable whose name ends in `_TOKEN`, `_SECRET`, `_KEY`, `_PASSWORD` and the like, or whose value is a known
+  token, a private key or a URL with a password. What to do: name each one the agent needs in the new list `env.keep`
+  (`env: {keep: [GITHUB_TOKEN]}`), its own sign-in such as `ANTHROPIC_API_KEY` included; the rules `tego setup` writes
+  do this for Claude Code, Codex and Pi. `tego rules check` and the start of a run name what they leave out, never the
+  values. Rules with an `env.pass` list are unchanged, but for Tego's own `TEGO_*` variables: a run sets those itself.
+- **A host you allow keeps the addresses it had.** An allowed name admits each address of its earlier answers for five
+  minutes more. A program that had looked the name up a little earlier, or kept a connection pool, was refused now and
+  then.
+- **More of the files that run code later are closed to an agent.** Inside a folder it may write, an agent is now also
+  refused changes to `.pi/`, `.agents/` and `AGENTS.override.md` (skills, extensions and instructions that Pi or Codex
+  load at their next start), to your systemd user units, to `~/.config/environment.d`, and to more of the files git
+  reads for its settings, in a repository inside another one too. One of these places that is not there yet cannot be
+  made. At Basic all of this is best effort, as it was for the places before. What to do: rules for an agent that is
+  meant to edit one name it in `fs.write`, for example `fs.write: ["./.agents/"]`.
+- **A change of mode, owner or attributes of such a place is refused at Basic too**, as a write of it is. A tool that
+  runs `chmod` on `.bashrc` in a run gets "Permission denied". The record lists such changes elsewhere, and allows them.
+- **An agent cannot read Pi's saved logins** (`~/.pi/agent/auth.json` and `~/.pi/agent/mcp-auth.json`). A Pi run that
+  relied on `/login` needs its key in `env.keep` or `env.pass`, as the rules of `tego setup` have it.
+- **Ports 8484 to 8499 of this computer are kept for Tego's dashboards.** A run cannot connect to them or listen on
+  them, also where its rules name one. It was port 8484 and the one you had set.
+- **`bpf(2)` answers "Operation not permitted" inside every run, at Basic too.** A program of a run also cannot ask a
+  process outside the run to trace it. A debugger inside the run works as before.
+- **On NixOS, and on Ubuntu 25.10 and later, allowing one core tool allows that tool only.** There `ls`, `cat`, `rm` and
+  the others are one program file with many names. Tego now decides a start by the name the tool runs under:
+  `exec.allow: [ls]` starts `ls` and refuses `rm`, and `exec.deny: [rm]` refuses `rm` and leaves the others running, as
+  on Debian. What to do on NixOS: list each core tool your agent starts. The end of a run names the ones it refused, and
+  `tego rules learn` proposes them. What to do on Ubuntu: only a script that starts with `#!/usr/bin/env` and whose own
+  name ends like a core tool's (`install.sh`, `vitest`) needs a change, and only where the rules list programs: start it
+  through its interpreter (`bash install.sh`). The rules of `tego setup` list no programs.
+- **A check that cannot look everywhere stops and says where.** When a search for `.env` files or for protected places
+  ran out of time, met a folder your account cannot open, or got an error from the disk, `tego rules check` and `tego
+  run` went on with fewer built-in refusals. Now they stop, name the place and give the fix, such as `chmod u+rx
+  <folder>`. The same folder gives the same answer on a busy computer and on a quiet one.
+- **`package:<name>` in `exec.allow` needs a program of that name on the run's `PATH`.** Without one the entry allowed
+  nothing, and nothing said so. It is an error now, and a warning while you import or edit rules.
+- **A tool server that Tego relays starts the way the run began.** This is about MCP entries with `command:` and
+  `tools:`. The server gets the environment and the folder the run started with, and the program file its command led to
+  at that moment. A variable or a folder that the agent's own settings give one server does not reach it any more: name
+  the variable in `env.pass` or `env.set`, and write paths from the project's folder. A server whose program or script
+  lies where the agent may write is refused before the run starts.
+- **Only the relay starts such a server.** Another version of it, or its script started another way, is refused. In such
+  a run no process may attach to another, so a debugger (`gdb`, `strace`) needs a run of its own.
+- **Token and cost limits count more models.** `limits.tokens` and `limits.cost_usd` now read the answers of Gemini,
+  Amazon Bedrock, Ollama, Cohere, Azure OpenAI and Mistral, named by the `provider` of the `models:` entry, and OpenAI-,
+  Anthropic- and Gemini-style answers under any path, such as Groq's and OpenRouter's. A run with a limit used to end at
+  the first such answer. It now goes on up to its limit. Tested with samples, not yet with real clients.
+- **`limits.repeats` stops an OpenAI-style agent that repeats one call**, Codex among them. Such calls were not counted
+  before.
+- Cached prompt tokens in answers from DeepSeek and Moonshot (Kimi) are counted as cache reads. They were counted as
+  input.
+- A streamed answer whose client leaves at its closing line counts as whole. A run with a limit could end there after
+  its last answer.
+- **`tego rules edit` says what your edit did:** what the next run may newly do, which part of the file is gone, and
+  which changes Tego does not compare. When a copy of the file in the project says something else, it says which of the
+  two a run reads.
+- **New rules hold a runaway agent.** Rules from `tego setup` and the dashboard now carry `limits:` with 4,096 processes
+  and three quarters of the computer's memory. Rules you have are not changed; `tego rules check` mentions it when they
+  have neither limit.
+- `tego rules check` lists the ports a run may listen on.
+- `tego rules learn` writes a program by its name (`git`) where that name leads to the file the run started, and by its
+  path only where it does not.
+- "Allow next time" for one command that the rules refused (`kubectl set resources`) adds that command and no other.
+- A `TMPDIR` that your rules place inside a folder the agent may write is made for the run when it is missing.
+- **"No rule allows it".** The agent, the end of a run and the dashboard say this about a refusal that no rule names.
+  They said `rule unmatched`, and people looked for a rule of that name. The record, `--json` and the search still say
+  `unmatched`.
+- **One refused program is one refusal.** A command that is looked for in `/usr/bin` and then in `/bin` was counted
+  twice. The record keeps both lines.
+- **Making a folder that is there already is not refused.** It answers "File exists", as it does without Tego. `mkdir
+  -p` and Node stopped at such a folder.
+- A file that is not there is no longer called a secret read: a plain `curl` was reported for looking for its settings.
+- The end of a long run comes sooner, because Tego reads the record while the run goes on. The lines count the files of
+  the project apart from the agent's own and temporary ones.
+- **`tego uninstall` removes the sample project that Tego made when you never changed it.** One with anything of yours
+  in it stays.
+- **Licence: AGPL-3.0-only.** From this release Tego is under the GNU Affero General Public License, version 3 only. The
+  kernel programs under `bpf/` stay GPL-2.0-only or BSD-2-Clause, as you choose. The releases up to v0.2.0-rc.7
+  were published under Apache-2.0, and copies of them keep that licence. `tego licenses` prints the texts.
+- **A folder in `fs.write` that is reached through a link may need its own name.** When the link is in a folder an
+  agent may write (under these rules, or under the rules of another project around it), and it leads out of what the
+  rules let the agent write, the rules are refused: name the folder the link leads to. Where it leads to a place
+  another entry covers, the entry is left out: to let the agent write something the rules hold back there, such as
+  `.vscode/`, name that place itself. What is in the project's `.tego/` folder is granted only as it is there, never
+  through a link. An `exec.allow` entry that such a link leads to a place the rules hide is refused too, as is a
+  socket in `net.allow` reached that way, and `tego rules check` warns of a `deny_read` or `deny_write` entry that
+  goes through one. `tego setup` leaves a `node_modules`, `target` or `.venv` that is a link out of the rules.
+- **An agent whose project folder is reached through a link may ask once more.** When agents under other rules may write
+  where that link is, `tego claude` there shows its first screen again and says which link it is. Your answer is kept. A
+  scheduled `tego run NAME` stops until then, and says what helps.
+- The test project of `tego setup` tries to send its made-up secret to `192.0.2.1`, an address kept for examples where no
+  computer answers. It used a port of your own computer, which an agent may use for servers of its own now, so Tego refused
+  only the read and not the sending.
+- `tego session pause`, `resume` and `stop` given a session's name answer with that name (`shop-7f3a: stopped`), not with
+  the run id. Given a run id they answer as before.
+- A run's start line in a terminal names the rules file and no longer adds `(setup name from file comment: ...)`.
+- A plain program or script started at a terminal is no longer told `Saved sign-ins not passed to this run`; `-v`, piped
+  output and runs of an agent Tego knows still print the line. A saved sign-in is passed to the same runs as before.
 
 ### Fixed
 
@@ -721,7 +1033,7 @@ The dashboard:
 - The Windows installer is short and plain on a first install (public issue 62). It says in two lines what Tego is and what it will do (about 600 MB, about 5 minutes), then prints one line per step (this PC can run it, what was downloaded and how big it was, that the download matches the release's checksums, that Tego's Linux is set up, where Tego is installed), a blank line, "Tego is installed." with the version, and the next command. A download over 20 MB shows its percent and megabytes, and the long Linux step shows its minutes so far, rewritten in place in a console window and one line a minute elsewhere. A second run says "Already installed: updated and checked" or "Already up to date". When the publisher was not checked the closing has one line pointing to the guide's new "Check the publisher" section; when it was, one step line says so. An error prints what happened in one sentence and "Do this:" with the one action; the server's page, the address and the system's own error text are no longer printed (`-Verbose`, or `$env:TEGO_VERBOSE='1'` before the pasted line, prints them, with every check and the Linux installer's own words). The same exit statuses and the same refusals and questions apply. Tested by the Pester suite against real downloads from a local server, and in a Windows 11 guest.
 - The Windows installer names a release that has no Windows files (public issue 119). Asked for v0.1.3 or older, or for the latest release when that is one of them, it used to retry and then print the whole web page as its error. It now stops at once with exit status 5: "Release v0.1.3 has no Windows installer: Windows support starts with v0.2.0", and the line to paste for the newest release that has Windows files (read from GitHub's releases list; v0.2.0 when the list cannot be read). A missing file is not tried again, and a missing release says so and where to choose another. Only a dropped connection, a timeout or a server error is tried again.
 - The Windows installer no longer writes `;;` into your user command path when the old value already ended in a semicolon (public issue 119).
-- The install guide and the README give a Windows line that works today (public issue 118). While v0.2.0 is not the latest release, the plain `releases/latest` line fetches GitHub's "Page not found" page; the guide now says that Windows support is in testing and gives the release candidate's own address with `TEGO_VERSION`, a "What you will see" block, and a row for each error a beginner can meet. The plain line returns when v0.2.0 is released.
+- The install guide and the README give a Windows line that works (public issue 118). The guide says that Windows support is in testing and has the plain `releases/latest` line, a "What you will see" block and a row for each error a beginner can meet. While the release candidates were the newest builds with Windows files, it named the candidate with `TEGO_VERSION`.
 - The Windows installer brings the Linux installer's exit status and message through (public issue 62): "Linux installation did not finish (exit status N)" with the message above it, and the import and provision failures carry their status. Removal asks `wsl --list --quiet` whether `tego` is registered instead of reading an error name from the unregister output. The install guide has an "If something goes wrong" table.
 - With `kernel.ftrace_enabled=0`, Tego's kernel check no longer tries to attach programs that need ftrace: `tego doctor` and a root-tier run say that the fentry and fexit hooks and the decision plane's two modes are unavailable and why (an administrator set it; Tego does not change it), and name the fix, instead of attaching them.
 - Five lines of a container run read wrong. A second container's `tego doctor` said your earlier run was "minted on host X, not
@@ -909,7 +1221,11 @@ The dashboard:
 - The Linux installer's last line names `tego` by its full path while the install folder is not on the `PATH` of the
   shell the installer ran in. The Windows installer's closing hint works in PowerShell and in cmd. A cold
   `tego setup` on Windows that does not confirm Linux's user scope in time says to type the same command again.
-- Mac installer messages explain Lima and Homebrew and give the retry command. The installer restores saved terminal
+- On a Mac the installer needs no Homebrew: it asks once and downloads Lima itself (pinned, checked by SHA-256, kept in
+  `~/.local/share/tego/lima`), and `tego uninstall` offers to remove that copy when no Lima VM is left. A program of
+  yours at `~/.local/bin/tego` is never written over. A second run waits for a first start that is still going, and the
+  installer shows how much of the 600 MB Linux image is there. The dashboard opens with GNU tools first on the `PATH`.
+- Mac installer messages explain Lima and give the retry command. The installer restores saved terminal
   settings on failures and interrupts. The VM template has only digest-pinned images for Apple silicon and Intel.
   `tego shell` reports usage when given extra arguments. A dashboard tunnel or browser failure after the guide prints a
   retry command and still opens the project shell.
@@ -1069,9 +1385,328 @@ The dashboard:
   `sudo` took out of the environment, so a person installing a named release no longer lands on the latest one. A value is shown only when it is printable
   ASCII without a `!`, and single-quoted when a shell would treat it specially; any other setting is left out of the line
   and the message says it must be typed again.
+- A refused file watch reads "watch" on the dashboard, in `tego receipt` and in the `tego events` table, not the name of its system call. The record and the receipt's fields are unchanged.
+- A send that a run's verdict names reads "Sent out" in Logs, on the line page and in the CSV download, as on the run's timeline. A row opened in Logs says the same verdict word as the row.
+- Compare's run heads and the answered requests in Approvals say the day of a time that is not from today, as the Runs table does.
+- **Dashboard: a live block that was placed is no longer called "Not placed" because the answer came late** (ADR 0124, amendment of 2026-11-20). "Also apply now" and "Apply now" place a block through a helper process with a time limit. On a busy disk the block could be in force while the helper's answer came too late, and the page then said "Not placed", with no word of it in the Undo. The page now looks at what the run holds: it shows the block with its state when it is there, says that no answer came when it is not, and says "Not known" when the run's live blocks cannot be read. The Undo names such a block among those it leaves in force. "Block now" on the run's page says that no answer came instead of "Not done".
+- In the dashboard's Logs, the keyboard's focus and the kept place now stay with a filter value when the list under Filters reorders, after a choice or as new lines arrive. They moved to whatever value stood at the old position, and after "Leave out" to the next value's Leave out button.
+- **A tool call whose answer was too large for the MCP relay now gets an error instead of no answer.** A stdio server's line over 8 MiB is still dropped unread; the client's waiting call is answered with a JSON-RPC error that says the answer was too large and states the limit. Where the relay cannot tell which call the line answered, nothing is answered and the record's line ends `; no waiting call answered`.
+- **Two `fs.deny_write` entries may name one file under two hard links.** At the level that decides in the kernel such rules
+  did not start, and at the level below it Tego used its slower way. Both levels require root.
+- **A place `fs.deny_write` holds stays held when another program makes a file there during the run.** The run may not open
+  that file for writing at the levels that decide in the kernel, as the dry check already said. Those levels require root.
+- **The rules editor's compile error stays readable when an `env.set` value is short.** A value under 8 bytes is now hidden only where it stands alone, not inside other words. A longer value is hidden wherever it stands, also where values overlap or the message quotes one.
+- The line after Block now says "Partly in force" for a path or changes block where the kernel decides the run's file changes and its launcher puts no block there, as `tego block` does. A second block on a watched run says "already marked".
+- From Linux 7.2 a run whose contract names no address under `net.allow`, or has no `net:` section, can look names up over UDP. Tego allowed the lookup, and its own Landlock rules, which decide UDP from that version, refused it. **Behaviour change:** under `net.dns.mode: off` or `broker` those rules no longer open port 53 beside an entry that does not name it. No contract that uses Tego's lookups has to change. A contract that writes `net.listen` still needs a UDP entry on port 0 there for such a lookup.
+- `tego gc --builds` and the other clean-ups of Tego's kernel programs stop when a capture probe cannot be removed: the programs and maps it uses stay with it, the error says what is left, and the next clean-up finishes the work.
+- A run no longer goes without the model calls of a TLS library because an earlier run left probes on it that this one cannot use: when no other run holds the library, the run replaces them. While another run holds it, the run still says the library is not captured, and why.
+- **A host's row is marked "After a secret read" when any of its refused connects was.** The dashboard marked a remote host's row, and its destination, from the first connect only, so a later one right after a secret read showed with no mark. The run's verdict now counts the refused connects to that destination as sends.
+- A refused write to a hook or a config of a submodule's, a linked worktree's or a bare repository's git directory (`.git/modules/`, `.git/worktrees/`, `<name>.git/`) reads High on the dashboard, as one under `.git/` does. It read Medium.
+- The Contracts page lists a rules file once when runs named it through a link to the file and by its own path, under its own path. It was two rows. A link to nothing reads "file gone".
+- The new-contract page no longer says a contract can be saved when a folder it would have to make lies behind a symbolic link. The preview names the link; Save refused it before.
+- On the dashboard's Logs page, a line a process wrote before it started a program no longer shows the program of an earlier process that had the same process number.
+- **The dashboard no longer says that a save failed when only its answer was lost** (ADR 0124). On a busy disk the contract file can hold a change whose answer did not come in time. The page now says so, reads the file and its history again, and shows the change as saved with its Undo, or says that it is not there now. The same holds for an undo and a new contract. Apply now and an answer to a held request no longer say that nothing was done. When the browser loses the dashboard's own reply, the page says that it is not known whether the change was made; it said "Not done".
+- An undo that also lifts or puts back live blocks, and whose answer for one of them did not come, now says in whole sentences that it is not known, or that the run does not hold the block now. The history no longer says "not lifted" or "not live" of a block whose end was not recorded.
+- Apply now says "Partly in force" of a path block on a run an older tego started where the kernel decides the run's file changes, as Block now does.
+- `tego rules learn` and the dashboard's "Make a contract from this run": a proposal's comments hold one line each, and the file is loaded again before it is handed out. If its rules are not the ones the proposal lists, nothing is written and the message says that this is a fault in Tego. Every character a name can hold is written so that the file loads. A proposal larger than a contract may be (1 MiB) says so in place of a file that no command takes. A command whose words hold a line break or an empty word is written so that the file loads; where the file starts another command than the run's, learn warns of it too.
+- `tego init` and the dashboard's contract form write a folder name or a command with characters that do not print as one entry.
+- **The diff of a large rules file shows the lines that changed.** Past about 2,000 lines, `tego rule` and the dashboard showed a change of one line as the whole file removed and added again. The diff is now the smallest one at any size; when two files differ in too many places to find it, the diff says so.
+- **Behaviour change:** `tego rules check` says when a contract has more network addresses, address ranges or socket names than the kernel's tables hold at tiers cgroup and bpflsm, which need root. It names the count, the limit and the list to shorten, and ends with status 1. Before, the check passed and the run was refused at its start. Past half of a table one warning says that two such runs at once do not fit.
+- Comparing two sets of rules now takes work that grows with the number of rows, not with its square.
+- **Behaviour change:** a contract with many `fs.deny_write` entries no longer prints the same warning for each one. Of more than eight with the same reason, `tego rules check` and a run's start print the first three, how many more there are, and the one fix. Errors are still printed one by one. When entries for places that are not there yet pass the 32 names they share, the finding says how many are used and how many the contract asks for. The check's work now grows with the number of entries and not with its square; what the entries refuse is the same.
+- An agent of a run started with sudo had no saved sign-in: Tego, as root, refused the person's own `agent.env` as someone else's file and said "Ignored saved logins" on every such run. It now reads the file as the person who typed `sudo`. The agent gets its sign-in by the same rules as without sudo.
+- After `tego rules import`, the `next:` line names the run of the rules just saved, `tego run <name>`, from the project's folder. It named `tego setup`, which writes rules of its own.
+- **`tego rules import` takes a rules file that lies in the project itself.** With rules that let the agent write `./`,
+  `tego rules import shop.yaml`, a link too, was refused with "contains the contract file" and a path in `/tmp`. The
+  rules are now checked as the copy that is saved, and a fault is named in the file you gave.
+- Rules that would let the agent change its own rules file are refused as before, and the message now says what to type:
+  `tego rules import <file>`, then `tego run <name>`.
+- A start no longer warns that the search for Git hooks "stops at 4 levels" for a folder inside a repository, for the
+  package managers' cache in the project (`.tego/cache`) or for a Python environment. Every second `tego claude` in a
+  project with downloaded packages printed it twice. For any other folder it is one line on a terminal, and
+  `tego rules check <rules>` says it in full.
+- Rules with `capture: off` send no model request through Tego, so a limit counted from those requests does nothing. `tego rules check` and the start of a run now say so for each such key, at its own line, with what to write instead: `limits.tokens`, `limits.cost_usd` and `limits.repeats` (one warning named them together), and `limits.window` and `models:` beside a written `net:` section (nothing was said). A run in a terminal prints these lines in full; it only counted them before. They are warnings; a run that declares one of the first three is still refused.
+- Fixed: a refused connection takes no more memory with 10,000 hosts in the rules than with ten. Every host name was
+  read as an address first, for each refused connection.
+- Fixed: the Rules page says "also edited outside Tego" for an edit made by hand within two seconds after a saved change
+  too, and no longer says it when the saved file was only touched.
+- **An edit that adds a program not installed here is no longer recorded as narrower.** `tego rules edit` leaves such an entry out of its comparison, so the change history said the edit allows less. The change is recorded as mixed now, and the output names the entry as not compared. The same holds for a refused write that is gone from the rules of a saved agent with no linked project, when one of the refused write and the folder it lies in is written from the agent's folder and the other in full (ADR 0156, amendment of 2026-12-24).
+- Saving a rules change in the dashboard is no longer refused because an ssh agent started or stopped since the preview, on a machine whose session folder (`XDG_RUNTIME_DIR`) is reached through a link.
+- `tego setup` and the other commands that write a file of yours under your home folder make missing folders where your own links lead, as before, and refuse a link that takes a folder's place while they write. A link that leads nowhere is now named as the reason; the error said only that the file exists.
+- `tego learn --out` warns that the proposal lies inside a folder it lets the agent write also for a project under `/dev/shm`. It left out every write entry that begins with `/dev/`, meant for `/dev/null` and `/dev/tty`. `--save` refuses such a file with the words for this case, and the dashboard's page for a new contract names it too; before, both refused it as a contract that does not compile.
+- An agent that floods its record no longer makes lines go missing when the computer stands still for a moment: the watcher of its system calls waits up to five seconds for room in the queue to the record, as the lane for model traffic does, and slows the agent meanwhile. It waited a quarter of a second. What is lost after that is counted in the record, as before.
+- The searches for `.env` files and for repositories beneath a contract's folders pass over `/proc`, `/sys` and the kernel's other folders. For an agent that starts in `/`, as in a container with no working folder, they spent their limits there before they reached the project, and the start could be refused ("the tree changed between compile's two looks") because another user's process ended while its folder was read.
+- A check of a rules file no longer gives up after 3 seconds while it waits for this computer's own disk. On a busy disk it is given up to 20 seconds, as a check on a busy processor is, and if that is not enough it says that the disk is very busy or nearly full. Where a network drive or another filesystem that can hang is mounted, nothing changes.
+- Tego installed in a WSL Linux of your own (an Ubuntu, say) is now updated and removed there with `tego update` and `tego uninstall`, and `tego dashboard` prints its link. They took such a Linux for the one that Tego's Windows installer makes, and sent you to a Windows command that did not exist. The dashboard, the guide and a run's first lines say that a browser on Windows cannot open that link.
+- The two demo kits no longer say that their small servers did not start while they are still starting. They counted tries, about three to five seconds, and a computer with a busy disk can need longer than that. They now watch the server itself: one that has ended stops the demo at once, and one that is starting is waited for.
+- A receipt no longer says "Wrote 0 files" and "renamed 0" for a run that saved more than a few hundred files by writing a temporary file and renaming it (Python's cache files, many editors, git). Each such save counts as one written file. A list of files still stops at 1,000 paths; its count then says "at least".
+- `tego run` in a terminal no longer hides `deny_read: []`, which switches off the list of sensitive files, behind the line that counts warnings. That line now counts only the notes on how exactly this protection level enforces the rules. Every other warning is printed in full: whatever makes a run protect less than the built-in defaults, or says that a rule does not do what it reads as.
+- `tego receipt --check ... --require-ended` now passes for a build or test job whose record is whole. It failed for every run of a contract with no `models:`, because no tokens were counted, and because a protection level says what it does not record. What still fails it is named in the output: a lost action, for one. `coverage_complete` and `complete` in `--json` stay false for such a run; the exit status is what a job reads. The signed CI bundle still requires complete coverage.
+- The dashboard's page of a run's rules now counts the hits of a `net.listen` rule. It said "No hits seen" while the record held lines that the rule had allowed.
+- On an arm64 machine the dashboard's words for an open's flags are now right: it named a folder open and a no-symbolic-link open by the numbers an x86 machine uses. A record copied to a machine of the other kind is still read with that machine's numbers, since no line names the kind of machine.
+- The pages now say what `record: summary` keeps and drops and how large a record line is, where a person chooses it; the operations page no longer says summary stores the same events as full. The commands page says that one refusal can show as two lines and where the count is.
+- `tego drift` counts a line whose rule carries a note (a folder under `deny_read` that was listed, an `O_PATH` open) on the entry itself; it gave such a line a row of its own and reported the entry unused.
+- **Behaviour change:** a name lookup in a run now puts the addresses in the order it does without Tego. A lookup asks the kernel which of its addresses this computer has a route to, by connecting a UDP socket to each on port 0, 9 or 65535 or on the service's own port, and sends nothing. Tego refused that, so a program could try an IPv6 address first on a computer with no IPv6, and the record filled with refusals nobody had caused. Tego now makes the connection for the program on a socket that it first shuts for sending and receiving, for good: it can send nothing to an address your rules do not name, and receives no datagram from it. The record has it as an allowed line with the rule `net.lookup-probe`, and the receipt counts it with the routine socket calls, not as a connection. A program that means to send UDP to one of those three ports, or to a host your rules allow over TCP, needs an entry that says so, as before; without one its first send now fails instead of its connect. Because the address that works now comes first, a host in `net.ask` is no longer asked about once for each IPv6 address on a computer with no IPv6.
+- `tego uninstall --everything` also removes what Tego made behind a link of yours that leads out of your home, for example with `~/.local/share` or a project on another disk. Tego's list (`~/.config/tego/created.json`) now keeps where each thing lay. What an older Tego made there stays, and the last screen says why and where it is. Two commands that write the list at the same moment no longer lose each other's line.
+- Under `capture: uprobe`, a model's streamed answer that the agent stopped reading at its closing line is no longer recorded as cut off. Its usage is counted, and a run with a token or cost limit goes on.
+- When `tego run` refuses a contract because a scan of your files ran past its time or its budget, it no longer makes the same scan a second time first. The refusal now comes after one scan.
+- Ctrl-Z in a sign-in or a session that `tego setup` started left a window that took no key. The shell's prompt comes back now, and `fg` returns to the session. On a Mac or Windows, where no shell waits for the guide, the session goes on.
+- The dashboard's "Rules file differs" line names a changed profile as a possible cause only when the rules file extends one.
+- On Windows, `tego events`, `tego receipt` and the other commands that take a run folder now say what to do with a Windows path such as `C:\...`, as `tego setup` does, where they only said it was not a run.
+- On Windows, the setup guide now says that the dashboard it started keeps Tego's Linux running, and that `tego dashboard --stop` ends it.
+- `tego run <program>` where no rules file has that name says what to type: the rules that start that program and the folder they belong to, or `tego setup` when there are none. It named files to create. `tego rules check` and `tego rules edit` answer the same way.
+- The dashboard no longer rates High a refused write in a folder named `hooks` that is not git's, inside a submodule's path or a project folder named `<name>.git`.
+- When the run does not record a `tego lift`, `tego grant` or `tego restore` within 3 seconds, as on a busy machine, the command now says the outcome is not known yet and how to see it. It said the change would apply within a second.
+- A rules file that extends one with a `net:` section no longer loses its model without a word: where the agent connects to the model itself and no entry names it, `tego compile` and the run's start warn, with the line to add.
+- Behaviour change, on a Mac: the folder that `tego setup` copies into Tego's Linux is now picked in a window on the Mac, not typed in the guide, and only that folder is copied. Your home folder, a folder that holds it, and `Library` and dot folders in it are refused. Over SSH, clone the project in the VM instead. Run the install line again on the Mac to get the new `tego` command. (public issue 192)
+- On a Mac, a folder copied into Tego's Linux now keeps its links as links, and nothing they point to is copied with them. A copy that stops halfway leaves no project behind, a replacement that fails keeps the old folder, and a large copy is no longer reported as a Mac that does not answer. (public issue 193)
+- On a Mac, a new Linux VM now gets at most half of the Mac's memory, and the installer says how much: 4 GB on a Mac with 8 GB, and still 8 GB from 16 GB up. A VM that is already there keeps its size. (public issue 194)
+- A rules file keeps its own name in every form YAML allows. `tego setup` missed the name of a rules file you give it
+  when a comment followed it (`name: my-agent # mine`), and used the project folder's name instead; `tego setup` and
+  `tego rules import` called a correct file wrong when it began with `---`, a comment before that, or the byte order
+  mark some Windows editors write.
+- On a Mac, `tego uninstall` says that the projects in Tego's Linux VM, with your agents' work, go too when you let it
+  delete the VM. It named only the records and contracts (#204).
+- On a Mac, `tego dashboard` and `tego setup` open only a link of the dashboard's own form.
+- `tego machine check` tries the system call that every run starts with, `pidfd_getfd`. Docker's default profile refuses
+  it in a container without the `SYS_PTRACE` capability; the check said that the machine was ready, and the run then
+  failed. It now says what is missing and what to add (#157).
+- `tego machine check` as root says when no bpf filesystem is mounted at `/sys/fs/bpf`, which every run at Plus and Max
+  needs. It said that the machine was ready, and the run then failed (#157).
+- The container page says what Tego needs in a Kubernetes pod, and which pods it does not run in, from a trial on one node
+  (#156). It said that nobody had tried.
+- `tego setup` gives a second agent in the same project, or in another folder with the same name, a name of its own
+  (`app-codex`, `play-app`) and leaves the first one as it is. It asked to replace the first, and after No it offered to
+  start the new agent and started the old one.
+- `tego uninstall` also removes its own folder `~/.local/share/tego` when the login in it was the last thing there. The
+  removal page names Codex's login among what to delete by hand: its steps left that sign-in on the machine.
+- Ctrl-Z works in Codex on Linux older than 6.12 (Ubuntu 24.04, Debian 12, Linux in Windows). An agent that signals its own
+  process group, as Codex and vim do to stop and a script does with `kill 0`, reaches every process of the run in that
+  group and none outside it. Tego refused the whole call there, because `tego run` is in the group too.
+- Ctrl-Z no longer freezes the terminal of a run at the cgroup level (Plus). Tego cannot stop there, so the shell never came
+  back; the agent now goes on at once and a line says so.
+- `tego setup` asks its questions as numbered lines on a terminal that reports no size, such as a serial console. It
+  showed no menu there and seemed to hang.
+- On a Mac, `tego uninstall` no longer prints `drop_typed: not found` before its questions, and a key typed before a question is on the screen no longer answers it.
+- On a Mac, when a step of `tego uninstall` fails, the `tego` command and its `PATH` line stay, so it can be run again. A VM that is up although Lima stopped waiting for it counts as up.
+- On a Mac, when Lima does not answer for Tego's VM, `tego uninstall` keeps the VM, names its folder and does not say that everything is removed; with `--delete-records` it removes nothing.
+- On a Mac, `tego uninstall` says that it closed the dashboard's tunnel only when the tunnel is closed.
+- On a Mac, when Tego's program is missing in the VM, every `tego` command says so and shows the line that installs it again, instead of ending without a word.
+- `tego setup` loses no saved login. Saving one agent's login keeps the others' when their file could be read by other
+  accounts, and closes it to them; a file that others can change stays as it is, and setup says how to go on. "Log in
+  again" keeps the old login until the new one is there.
+- An agent's own sign-in starts in an empty folder and not in your project, and no other program that `tego setup` starts
+  has a login in its environment.
+- A key pressed before a question is on the screen no longer answers it. An Enter typed while `tego uninstall` or
+  `tego update` still looked around counted as yes.
+- `tego uninstall --everything` names a PATH line that stays, and records that `ledger_root` keeps outside `~/.tego`. It said
+  that nothing of Tego's remained. The PATH line now goes when only the Node.js that Tego brought used it.
+- The list of `tego uninstall` says when an agent's sessions and sign-in go with a project's `.tego` folder, and a download of
+  Node.js that was cut short is removed.
+- On Windows, no `tego` command stops any more because the project folder used last cannot be opened or what names it cannot be read. The command starts in your home folder and says so in one line, and running the installer again works too.
+- `tego setup` finds a name for a second agent also when the project's folder and the program both have long names.
+- A disk that is full at the start of a run no longer leaves an agent with an empty settings file for good.
+- `tego update` takes the installer from https addresses only, also when it is sent on to another one.
+- After you allow a program to replace a file in an `fs.ask` folder, the file is no longer left deleted (#191). `git apply`,
+  `git checkout`, `git stash pop`, `mv`, `install`, `cp --remove-destination` and `tar` delete the old file and then write
+  the new one, and Tego asked about each step. When nobody answered the second question, the file was gone.
+- On a Mac, an update writes the new `tego` command beside the old one and then swaps it in, so a failed write leaves the old command.
+- The installer's package step writes its log as you, not as root.
+- Text that comes from the Mac's VM is shown without control characters.
+- When `TEGO_BASE_URL`, `TEGO_LATEST_URL` or `TEGO_API_URL` is set, the installer names where it downloads from.
+- On a Mac, `tego rules import` works for a file whose path holds a colon, and leaves no copy in the VM when you stop it.
+- On a Mac, `tego copy` says when an earlier, cut-short copy left its folder behind.
+- On a Mac, `tego` says that it is still waiting when Lima or the VM takes more than a few seconds to answer.
+- On Windows, running the installer again now updates Tego also while `tego` is open in another window. If Windows still refuses, the message says to close that window.
+- The Windows installer takes its own programs from Windows' folder alone, and its downloads from https addresses only.
+- At Basic (tier landlock) the record no longer says `refused` for the listing of a folder that was made during the run at one
+  of the built-in protected places. The kernel lets its names be listed and refuses every read of a file in it, as in a folder
+  of `fs.deny_read`, and the line now says so. (Part of #169.)
+- The installer adds the `PATH` line for bash also when the only file that has it is a `.profile` that a `.bash_profile` hides. Before, it said that `tego` is found from your next login, and it was not.
+- At Basic (tier landlock) the record said `allow` when an agent tried to open the environment, the memory maps or another
+  private file of a process outside the run (`/proc/<pid>/environ` and the like). The kernel refuses that open, because the
+  run may not look into a process that is not its own. The line now says `refused`, and the dashboard offers no rule for it,
+  since no rule can open it. (Part of #169.)
+- A host in `net.ask` is asked about on the port of the agent's model too. That port is 443 for nearly every model, and
+  there Tego refused the connection with nobody asked, whenever the model's traffic goes through Tego (`capture:
+  forwarder`, which `auto` picks at Basic). The refusal also named the model as the host, for an address that was not its own.
+- A question about a connection names the host your rules ask about beside its address, as in `www.example.com:443
+  (192.0.2.7)`, in `tego ask`, on the dashboard, in the receipt and in the live view. It showed the address alone.
+- A visit to a host your rules ask about asks you once. A program that looks a name up compares the addresses it got by
+  connecting a UDP socket to each, on the service's own port, and Tego refused that or asked about each of them; on a
+  computer with no IPv6 it was then asked about every IPv6 address before the one that works. Now a host written as
+  `tcp://host:port` is asked about when the program connects to it, and the lookup before asks nothing.
+- The dashboard's forms, and `tego rule --ask` for a TCP connection, write `tcp://` before a host to ask about. An entry
+  with no protocol names UDP as well: it works as before, and `tego rules check` says that it can ask once for each address
+  (`ask-names-udp`).
+- `tego rules create` names itself in every message and in the first line of the file it writes; it used to say
+  `tego init`, the older name of the same command, which still works. A file that carries the older line is still
+  known as Tego's own.
+- `tego rules create --write ./` now says what is wrong with it: that folder holds `agent.yaml`, and an agent may not
+  change its own rules. It names two ways on: the folders the agent works in, or `tego setup`, which keeps the rules
+  outside the project. Before, it printed five long lines about the kernel. The exit code is 2 (a usage error), not 1.
+- The hint `add --write src/ for a coding task` is printed only when no `--write` was given.
+- A rules file or folder that others may write is refused with the whole command that repairs it, the path included.
+- `tego session show tego-sample-7f3a` finds the session whatever the current folder holds. A session's name was looked
+  up as a folder first, so the command failed with `permission denied` where you may not read (a service's account in
+  another user's home), and a folder of that name was opened in place of the session. A folder now needs `./` in front, as it
+  does for a run id, and a note on stderr says so when there is one. This holds for every command that takes a session's name.
+- A host your rules allow is no longer refused because its address changed a moment ago. Tego now looks up the host names
+  in your rules just before a program asks for a name, so both get the same answer. When a program still connects to an
+  address Tego does not know, on a port your rules allow for a host name, Tego looks the names up at once and decides
+  again before it refuses. A name question waits a quarter of a second for this at most and a connect 2 seconds; with a
+  resolver that answers it is a few milliseconds. Expect more name lookups from Tego: with ten host names, two of which
+  change their address, about 140 a minute while a program asks all the time, and 300 when all ten change. A service that gives every caller another address of a large pool can
+  still be refused: allow its published range (GAPS C90).
+- A refused address on a port you allow for a host name says why: Tego's own lookups did not return it, or had not ended,
+  or were used up for that minute. The words also stand beside a refusal on a model's port and name the hosts of
+  `net.ask` too.
+- Every screen of the dashboard, and `tego ask standing`, name the host beside the address when a program asked to
+  connect to a host in `net.ask`. Some showed the address alone.
+- An agent that runs as a service stays stopped when you stop it at its memory limit. If the kernel's memory kill, a
+  limit or a crash ended the run a moment before `tego session stop` did, `tego run --service` exited with that code, and
+  the service manager started the agent again although the command had said "stopped". It exits 143 now; the record still
+  says what ended the run.
+- Two browser windows that confirm the same change to a rules file: when the answer to the second one is lost on a busy
+  disk, its page shows the change with its Undo now. It said that the history had no line for it.
+- **An agent that types `tego stop` or `tego gc` reads why it is refused.** Inside a run both ended with an error about a file of Tego's that the run may not open. They now say that a governed agent cannot do this, as the other commands do. A person is served as before, also on a machine where Tego cannot tell whether a process is inside a run.
+- Rules learned from an agent that runs a server now let it run its server. `tego watch` records the ports and the Unix
+  sockets its programs listen on, and `tego rules learn` writes them as `net.listen`. Before, the learned file named none,
+  and the server's first port was refused. A record made by an older version does not show them, and the proposal says so.
+- A refused port or socket gets the right advice: `tego rule <run> <seq>` and the dashboard name `net.listen` for it, where
+  they named `net.allow` or offered to block a destination.
+- A program that binds a Unix socket by a short name or through a link, in a file whose `net.listen` names the socket's
+  full path, can listen on it at the Basic level. The bind was allowed and the listen refused.
+- A tool that reads its own settings and then talks to its own daemon through a local socket, as Docker's command does, is
+  no longer shown as "Secrets left". The run's page names the socket instead, because the program behind it can pass on
+  what it is given, and `tego rules learn` says the same. A send to an address, one on this machine too, is judged as before.
+- Rules made by `tego setup` and `tego rules create` keep what npm, pnpm, Yarn, uv, Poetry, Cargo, Bundler and Go write
+  during an install inside the project (`./.tego/cache/`). These tools stop when they cannot write the folder in the
+  home, so an install, or `go get` of a new module, failed with its registry allowed. Rules for Claude Code, Codex and
+  Pi have all of these places from the start: in a folder that was empty then, `tego allow @npm` is all that a later
+  `npm install` needs. Rules saved before are not changed.
+- In the folder your saved rules are linked to, their name always means them: `tego claude`, `tego run shop`,
+  `tego allow` and `tego rules edit shop` are no longer refused in `~/shop` because the project holds a program `shop`
+  (as `go build` writes it), another tool's `agent.yaml`, or rules named `shop` of its own. Name those by their path:
+  `tego run ./agent.yaml`. In every other folder such a name is refused as before.
+- `tego claude`, `tego codex`, `tego pi` and `tego setup` put a `.gitignore` into the project's `.tego/` folder, so that
+  `git add -A` takes neither the agent's sessions and sign-in nor the package caches there. A run whose rules write below
+  `.tego/` makes the folder and this file again where they are missing (`git clean -fdx`, a fresh clone). Your own
+  `.gitignore` is not touched, a `.tego/.gitignore` of yours stays as it is, and rules a team keeps in `.tego/agents/`
+  stay visible to git.
+- The line at the end of a run that refused the agent's sign-in names the way through today's guide: `tego setup`, press
+  `c`, choose Login, then "Log in again". It named a question that `tego setup` no longer asks.
+- Rules you took once in a folder like `~/Documents` are no longer used for each project in it: `tego claude` in a
+  repository below it, or in a folder with a `package.json`, `go.mod` or the like, shows the start screen for that
+  project. The packages of a monorepo keep its rules. When the rules of a folder above are used, the start says how to
+  get your own: `For this folder alone: tego setup`. `tego allow` without a name follows the same rule.
+- `tego claude`, `tego codex` and `tego pi` start although a host of the rules is not found from here, such as a package
+  registry in a company network, and say which: `registry.npmjs.org is not found from here: the agent starts without it.`
+  When it is the host of the agent's model, the line asks whether the computer is online. `tego run <name>` still ends
+  there, unless you add `--offline`.
+- Saved rules that cannot be read no longer end `tego setup` and `tego claude` in a list of errors: one line says what is
+  wrong, the next one is the `tego rules edit` command that opens their file, and the menu of `c` offers other rules,
+  another project or another agent. Another agent's rules with a mistake in them are left alone. `tego setup` and
+  `tego allow` take rules whose own `.tego/` folders are gone: the next run makes them.
+- Rules chosen under `c` on the start screen (Read-only review, Choose each rule) stay when you then change the project
+  or the agent. They went back to Base development.
+- `tego claude`, `tego codex`, `tego pi` and `tego setup` ask for the project in a hidden folder of your home (`~/.ssh`,
+  `~/.config`, `~/.local/bin`), as they do in the home itself, also where the home is reached by another path (`/home` a
+  link to `/var/home`). There they ended in errors, or offered the folder as the project.
+- When you take another agent on the start screen, a line says that the words you typed after the first one's name are
+  not given to it. A login Tego saves says which line of the file to delete, not the file, which can hold others.
+- After the computer slept or changed networks, an agent's next call to its model could wait up to a quarter of an hour:
+  Tego kept the old connection, and nothing noticed that it was dead. Tego now asks for a sign of life after 30 quiet
+  seconds, and opens a new connection when none comes within 15. The same holds for tool servers reached over HTTP
+  (#212).
+- A server that closes and starts again at once on its own port no longer gets `address already in use`. This was so for
+  a port that `net.listen` names, on a busy computer most of all: Tego gave its copy of the socket back too late.
+- Poetry works in a project under the rules that `tego setup` writes. Tego made an empty `.venv` folder for the run,
+  which Poetry takes for a broken virtual environment and stops, and virtualenv could not write its own files in the
+  home. Such rules no longer name `.venv` in a project the agent may write whole, and virtualenv's files are kept in the
+  project's `.tego/cache/`. Rules saved before are not changed: `tego setup` offers to write new ones.
+- Text pasted while the start screen waits no longer starts the agent, in a terminal that marks a paste.
+- A rules file of your own is saved as the start screen showed it, also when the file changes before you press Enter.
+- The Login row says which of Codex's two logins is used: your ChatGPT plan or your API key.
+- In a folder whose files you cannot change, `tego claude`, `tego codex`, `tego pi` and `tego setup` say so before they ask
+  for the project.
+- The line at the start of an agent names `tego setup` as the way to change its rules; `tego rules edit` stays.
+- On Windows, `tego` alone prints the same short page as on Linux. `tego shell` opens the shell.
+- **A change of rules can be undone even when its time ran out.** When the time for a change ended just after the rules
+  file was written, on a slow or busy disk, the change stood but had no line in its history, so `tego rules undo` did not
+  find it. The line is now written whenever the file is.
+- **The dashboard starts on a slow computer.** `tego dashboard` and `tego setup` gave up after 15 to 20 seconds,
+  although it was still starting. They now wait until it is up or has failed, say so, and show the last lines of its log
+  when it failed. A script that must not wait puts its own limit in front: `timeout 60 tego dashboard`.
+- **A second account on one computer gets a dashboard of its own**, on the next free port.
+- **The dashboard on a phone and with a screen reader.** Lists have fewer and shorter lines on a phone, each button is
+  named by what it does, the keyboard's place is kept after an answer, and "Pause updates" stops a page from changing
+  while you read it.
+- `tego pause` holds a run that is just asking for a file. It could fail at that moment.
+- `tego claude`, `tego watch`, `tego allow` and `tego run <name>` say so when the terminal's folder does not exist any more,
+  because a build or a git command deleted it and made it again, and how to get into the new one. Before, they said that
+  there are no rules, or printed the errors of rules for a folder that is not there.
+- **`tego uninstall --everything` says that your records go too, and Enter alone keeps everything.** It listed the records
+  under "kept", and one Enter then deleted them. The one question now names them, as with `--delete-records`, and only a
+  typed `y` is a yes. `--yes` answers for a script, as before.
+- `tego uninstall --everything` also takes the copies Python compiled of the test project's own files, so the folder goes when
+  you only ran its tests. What it says at the end now names only what it removed.
+- The next step after `tego watch` and `tego rules learn` can be typed as printed. It ended in `--allow-host <host>`, which a
+  shell refuses as a syntax error; the sentence above the command now says what `--allow-host NAME` does.
+- `tego rules check` no longer says of rules `tego setup` wrote that an entry is covered by another and should be removed. The
+  folders it named (`./.tego/tmp/`, `./target/`, `node_modules`) are ones the run makes for the agent's programs.
+- `tego rules import` takes rules that ask before a file of the project is read (`fs.ask_read: [./key.txt]`). It refused them
+  because the file is not there where the rules are checked. The comparison with saved rules says "7d" for a time of seven
+  days, where it printed nanoseconds.
+- After you paste an API key, `tego setup` and `tego claude` say that the key is in place and that the agent checks it when it
+  starts. They said "Logged in" for any key, a wrong one too.
+- A session's name that no session has is answered as a name: `no session is named "shop-7f3a"; tego session list shows
+  the names`, where `tego session stop`, `pause`, `resume`, `show` and `tego events` said that it is not a run id. A name
+  that two sessions have lists both run ids. A mistyped run id is refused as before.
+- `tego ask` prints `connect` once on the line of a held connection (it printed `connect connect`); the same for any
+  request whose kind of hold and operation are one word. The ask id stays the second word of the list; `--json` is
+  unchanged.
+- A name no rules have, as in `tego run nope`, says to save a rules file with `tego rules import <file>` or to make rules
+  with `tego setup`. It said to create a file in the registry by hand, and where the umask is 002 such a file is
+  group-writable and then refused.
+- A refused `tego rules edit` says how to go on from the text it kept: `tego rules edit FILE.rejected`, then
+  `tego rules import FILE.rejected` for saved rules, or a copy over your own rules file. Editing the kept text and being
+  refused again keeps it under the same name.
+- The dashboard's "Check this machine" step is ticked off once `tego machine check` has run. On a machine where `tego` is not on
+  the dashboard service's own PATH, as after the installer's guide, it said "not checked since this machine started" for ever.
+  Run `tego dashboard` once after the update.
+- A session whose rules ask for nothing no longer reads as a machine that cannot ask: `tego status` says `ask (started only by
+  rules that ask)`, and the dashboard's "This machine" page says "Not used in this run". That page no longer advises a setup
+  step for a check that Basic does not provide in this edition.
+- `tego uninstall --everything` asks before it removes your services and an agent's sessions, and Enter is a no, also when no
+  records and rules are left. Enter used to be a yes there.
+- A script of your own that ends with an error under your rules is told which saved sign-ins it did not get, and how to pass
+  one. Its start no longer says so each time.
+- `tego approve` and `tego deny` given the first characters of an ask id print the request they answer above the answer.
+  `tego rules import` takes the file `tego rules edit` kept as `<name>.yaml.rejected` under its first name.
+- `tego allow <host> <rules>` works for rules that `tego rules import` saved. It refused them when they let the agent write
+  `./`, because it checked them in the folder the saved copy lies in. For the same reason the setup steps of the dashboard
+  and of `tego setup` called such rules wrong before their first run. Started from a folder that holds them, the home folder
+  for example, saved rules say to go to the agent's project first.
+- **A program that looks for a `.env` file that is not there no longer counts as having read a secret.** The record says that
+  no file had the name (`absent`, record revision 43), and neither the receipt nor the dashboard lists it as a sensitive read.
+- `Watch it live` gives a link only when the dashboard answers, and otherwise the command that starts it: `tego dashboard`.
+- `tego uninstall --everything` also removes the `.tego` folder that `tego claude`, `tego codex`, `tego pi` or a session made in
+  a project. It knew only the one of `tego init`.
+- "Asked you" counts the questions a person was asked. An answer given for always, used again, is counted apart in the receipt.
+- A session started with `sudo` names the commands that reach its questions. `tego allow`, typed with `sudo`, says to type it
+  without, instead of changing root's rules.
+- The start of a command's name, and a slip after `tego rules`, lead to the command that was meant: `tego rules hist` to
+  `tego rules history`.
+- **The setup guide's last lines are no longer written over older ones.** After a program it had started, and after a run that ended
+  by a signal, Ctrl-C included, Tego left the alternate screen even when it was not in use. GNOME's terminals, xterm and the
+  Windows console then put the cursor back to the top of the screen. Its place is now saved first (#216).
 
 ### Removed
 
+- **The versions before v0.2.0 are outdated, and their files are no longer offered.** All of them have security problems
+  that this release repairs. Their notes stay below, so you can see how Tego got here. A copy you have keeps working and
+  keeps its licence.
 - `tego start` is retired: `tego setup` is the guide, with the same questions. Scripts that typed `tego start` now
   type `tego setup`.
 - The inactive business-rules pieces that the release candidates carried (a rule evaluator, its test vectors and its
@@ -1090,7 +1725,7 @@ What this release does not do, or has not proved, in plain words.
   before the command starts. Medians of 12 cold launches were 9 to 15 seconds in earlier test guests, 16 to 18 seconds
   in a four-CPU guest on a busy host (measured for this release), and 18 to 25 seconds in a two-CPU guest on a busy
   host (single launches 14 to 34 seconds), where about 13 seconds was kernel CPU for checking and loading Tego's
-  programs. A measurement on a quiet host is still owed. The part of the kernel check that is about the kernel's hooks is
+  programs. It was not measured on a quiet host. The part of the kernel check that is about the kernel's hooks is
   kept until the next boot for every root process of the same binary that holds every capability, whatever its cgroup; a
   different terminal scope or a service checks only its own place, and the time that takes is not measured on a real
   kernel yet (the change is unit-tested). A run started while another root-tier run is
@@ -1171,13 +1806,14 @@ What this release does not do, or has not proved, in plain words.
 - `tego ask` on a run whose ask socket is gone still exits 1 with `[not-found]` (scripts depend on the code); it now says
   that the run has ended or is ending. It says the same when a live run's socket was removed by hand.
 - The reason channel (the Claude Code hook) is tested without a real Claude Code session.
-- The CI receipt's signing was not tried with real GitHub permission delegation. The Mac uninstall was tested against
-  stand-ins for Lima and SSH, not on a real Mac or in a real Lima VM. The Windows walk-through ran in a Windows 11 guest
+- The CI receipt's signing was not tried with real GitHub permission delegation. On a Mac, this version ran from the
+  install to `tego uninstall` on a hosted Intel Mac (macOS 15). On Apple silicon an earlier version was walked through by
+  hand, and only the installer's own tests ran for this one. The Windows walk-through ran in a Windows 11 guest
   over SSH on the published v0.2.0-rc.1 files, with the install line fetched over HTTPS from the release; the launcher's
   request to keep a command open was seen in that output, not in a real console window. The walk used no real keyboard,
   mouse or desktop session (so no browser was seen opening), no signed executable, no Windows 10 and no ARM64, and the
   Windows changes made after v0.2.0-rc.1 were checked in a Windows guest once, not walked again in full.
-  Windows is unsigned and not fully qualified; the Mac was walked through by hand on Apple silicon only.
+  Windows is unsigned and not fully qualified.
 - On Windows, until you type `tego dashboard --stop`, the dashboard started by `tego dashboard` keeps Tego's Linux
   running (measured for 75 seconds, no longer; `tego setup` starts the same unit the same way and was not measured).
   `--stop` was measured in one guest, with the dashboard and with one detached run. It counts the runs of your own
@@ -1186,12 +1822,12 @@ What this release does not do, or has not proved, in plain words.
   stop it, which ends such a run; keep a `tego` command or a Linux shell open while such work runs, as the sentence at
   the start of `tego setup` says. `--stop` refuses and leaves everything up when `TEGO_CONFIG` is set in Tego's Linux.
   The message of a dashboard that did not start, with the log's last lines, is unit-tested and not yet seen on Windows. A rules path given as `/mnt/c/...` was found in the guest to print the bare refusal, because
-  Tego's distribution has an empty `/mnt/c` folder; that is fixed and unit-tested, and its guest check is owed (the
-  other Windows path forms were run in the guest).
+  Tego's distribution has an empty `/mnt/c` folder; that is fixed and unit-tested, but was not seen on Windows (the
+  other Windows path forms were).
 - Root-only local approval (`local_roles: owner_only`) was qualified in one Ubuntu 25.10 guest.
 - The update from v0.1.3 was tried with the published v0.2.0-rc.1 files, installed over the network on Ubuntu 24.04 (the
   old runs still list and verify, a new run records and verifies), and with release files built from this release's code
-  on Ubuntu 24.04 and Debian 13; not yet with the final v0.2.0 files. What the notes say about v0.1.3 reading this
+  on Ubuntu 24.04 and Debian 13, the last time on 2026-12-26 with the files of v0.2.0 on Ubuntu 24.04. What the notes say about v0.1.3 reading this
   release's records comes from running v0.1.3's ledger and record code, not its command line.
 - A baseline in the machine config is read, compiled and recorded, but an enforcing launch with a nonempty baseline is
   refused. A contract that names `business_rules` is refused at run start.
@@ -1221,17 +1857,20 @@ What this release does not do, or has not proved, in plain words.
   the run ends. A model reached other than through the forwarder (a contract that pins `capture: uprobe`, or a host the
   contract lets the agent reach directly) is not refused: its budget ends the run, and calls made before the kill lands are
   still answered.
-- `limits.tokens` and `limits.cost_usd` count the usage of model answers in the API styles Tego reads: Anthropic's Messages
-  API and, for a `models:` entry with `provider: openai`, OpenAI's Chat Completions and Responses APIs. An answer whose usage
-  Tego cannot read ends the run at that answer, exit 125, with the closing lines saying why: a streamed chat completion whose
-  client did not ask the API for usage in the stream (`stream_options: {"include_usage": true}`; Tego never changes a request;
-  LangChain's `ChatOpenAI` with a custom base URL may not ask for it by default, which was not checked); a stream or answer cut
-  short, as a cancelled or interrupted one is; a Responses answer stopped by `max_output_tokens` (`response.incomplete`); a
-  stream longer than the 8 MiB Tego keeps of a body; a path of the API other than those two; and any API of another provider
-  (Gemini, Mistral, Bedrock, Azure OpenAI's prefixed paths). Leave `tokens` and `cost_usd` out for an agent that calls one, as
-  `tego rules check`'s `[budget-uncounted]` warning says. `limits.repeats` does not count the tool calls of an OpenAI-style
-  answer. No OpenAI model is priced in `examples/prices.example.yaml`: add the model you use, or a cost budget charges its
-  answers at the table's dearest rates. OpenAI-style counting has not been run against a live provider answer.
+- `limits.tokens` and `limits.cost_usd` count model answers only in the API styles Tego reads, named by the `models:`
+  entry's `provider`: Anthropic, OpenAI, Azure OpenAI, Mistral, Gemini, Amazon Bedrock, Ollama and Cohere
+  (`docs/user/model-routes.md`). An answer whose usage Tego cannot read ends the run at that answer, exit 125, with the
+  closing lines saying why: for example a streamed chat completion whose client did not ask for usage in the stream
+  (`stream_options: {"include_usage": true}`; Tego never changes a request; LangChain's `ChatOpenAI` does not ask with a
+  custom base URL, so set `stream_usage=True`), an answer longer than the 8 MiB Tego keeps of a body, or an API of
+  another provider. A cancelled or cut OpenAI-style stream, and a Responses answer that closed incomplete or failed
+  without usage, is charged a bound when its request states a maximum output, and the run goes on; the record marks it
+  (`input_bound`, `output_bound`), and a server that applies no stated maximum may have generated more. With no stated
+  maximum, or where the request names content the server holds, the run still ends. Leave `tokens` and `cost_usd` out for
+  an agent that calls an API Tego does not read, as `tego rules check`'s `[budget-uncounted]` warning says.
+  `examples/prices.example.yaml` prices Claude models only (`examples/prices.providers.example.yaml` has OpenAI's and
+  Gemini's); a model the table does not name is charged at its dearest rates. Counting for the styles other than
+  Anthropic's has not been run with a real client.
 - The receipt counts a refused action as the kernel and Tego saw it, not as the agent meant it. A Python agent that tries
   to start a program that is not allowed shows two refusals (the program is tried under `/usr/bin` and under `/bin`), and
   the agent's Python process makes one bind to `[::1]` port 0 in its first moments, before any tool runs, that a contract
@@ -1245,8 +1884,8 @@ What this release does not do, or has not proved, in plain words.
   so stop and restart the runs you want under this release's fixes, and stop and start the dashboard the same way.
   Before you turn on `local_roles: owner_only`, stop every run that v0.1.3 or an earlier release started.
 - Your records. A ledger says its own revision in `run_start.record_minor`. v0.1.3 writes revision 30. This release
-  writes revision 41 on every launch and every adoption, whether or not a live block comes later. Revision 41 holds
-  everything that revisions 31, 39 and 40 add. Revisions 32 to 35 are declared and validated but no release writes
+  writes revision 43 on every launch and every adoption, whether or not a live block comes later. Revision 43 holds
+  everything that revisions 31 and 39 to 42 add. Revisions 32 to 35 are declared and validated but no release writes
   them, 36 and 38 are reserved and refused, and this build also reads 37. A ledger that v0.1.3 wrote reads and verifies
   in this release unchanged, and no record is rewritten. Guests on Ubuntu 24.04 and Debian 13 showed it: the published
   v0.1.3 was downloaded without an account, its signature checked and installed, two runs were made, and release files
@@ -1261,10 +1900,10 @@ What this release does not do, or has not proved, in plain words.
   block's gap line `live_block.addrs` and `live_block.addrs_more` (the addresses a block by name was enforced on) and
   `live_block.note` (a lift's note).
 - An older build reading a new record. A v0.1.3 reader reads and verifies a revision 41 ledger: a test that runs v0.1.3's
-  ledger and record code on a ledger this release wrote read every line and passed the chain check, and the record
+  ledger and record code on such a ledger read every line and passed the chain check, and the record
   code accepted a lift line with a note. It ignores the fields it does not know, so it shows none of them. A v0.1.3
   launcher refuses `tego lift --note` in words. This build, in turn, refuses a ledger whose `record_minor` it does not
-  list (36, 38 or anything above 41) as an unsupported revision. This was checked at the ledger and record layers
+  list (36, 38 or anything above 43) as an unsupported revision. This was checked at the ledger and record layers
   with test code, not with the v0.1.3 command line on a ledger from this release.
 - Your rules files. The contract schema stays at `version: 0`, and no field is removed or renamed. It gains two optional
   fields: `learn` (the history `tego rules learn` writes, never a grant) and `business_rules`, which is reserved and refused (see Removed). A rules file
@@ -1277,7 +1916,7 @@ What this release does not do, or has not proved, in plain words.
   commands, which still work.
 
 ### Record `v`
-1 (`spec/record/v1`, record minor 42)
+1 (`spec/record/v1`, record minor 43)
 
 ### Contract schema
 0 (`spec/agent/v0`; from v0.2.0 fields are only added, `docs/VERSIONING.md` section 3)
@@ -1293,6 +1932,8 @@ Syscall outcome hooks require readable tracefs event formats with an eight-byte 
 or unverified layouts withhold root tiers. The kernel version minimum is unchanged.
 
 ## v0.2.0-rc.7 - 2026-12-04
+
+*Outdated, as is every version below: use v0.2.0 or newer.*
 
 This is the seventh release candidate for v0.2.0, with the changes listed under v0.2.0 above. Since v0.2.0-rc.6 it brings:
 one guide, `tego setup` (`tego start`, the name the earlier candidates gave it, is retired and says so);
@@ -1668,7 +2309,7 @@ The v0.1.1-rc.1 prerelease is affected too.
   Several top candidates at the same mount point remain unknown before live selection, including mounts with the
   same parent and point, so affected grants and listener-decided denied reads retain their refusals.
   All captured and modelled tables in the compatibility inventory lack such siblings and keep their contract
-  counts under replay; execution of the merged enforcement path remains owed in a guest.
+  counts under replay; the merged enforcement path was not run in a virtual machine.
   At run start, mount lookups are checked against the kernel's own mount ids, and overlay layers with a `..`
   component or an ambiguous `upperdir` or `workdir` spelling are not named there either.
 - Record timestamps now follow the documented RFC 3339 profile. Newly refused forms are a comma fraction,
@@ -1786,7 +2427,7 @@ The v0.1.1-rc.1 prerelease is affected too.
   without the carriage return also existed. The snapshot size bound now counts actual input bytes.
   Binary overlay layers with a parent (`..`) component or ambiguous backslash quoting in `upperdir`/`workdir`
   now refuse write and ask grants, rather than compare a changed path. Use absolute layer paths without those
-  ambiguities or install Tego on a plain filesystem. These kernel layouts are owed in a guest.
+  ambiguities or install Tego on a plain filesystem. These layouts were not tried in a virtual machine.
 
 - Compile's mount analysis now follows the precise [compile-time mount boundary](adr/0059-no-run-writes-what-a-later-run-loads.md#compile-time-mount-boundary).
   Same-point stacks use parent relationships and supported live checks, including when a mount moved onto another
@@ -1794,7 +2435,7 @@ The v0.1.1-rc.1 prerelease is affected too.
   An unreadable mapped overlay layer candidate refuses rather than disappearing. Malformed mount rows refuse the
   table. Unknown protected or grant identity and binary candidate inspection errors also refuse with a named remedy.
   Ordinary host, CI overlay and workspace-volume fixtures each retain 19 accepted contracts, with exactly 11 volume
-  warnings; project-with-chroot retains 17. Privileged moved-mount checks are owed in a guest.
+  warnings; project-with-chroot retains 17. Checks with moved mounts as root were not run in a virtual machine.
 
 - Compile now holds any `tego` or `tego-control` in `~/.local/bin`, `/usr/local/bin`, `/usr/bin` and `/opt/tego/bin`,
   beside the running and PATH binaries. Alias and binary overlay layer coverage is exactly the
@@ -1848,7 +2489,7 @@ The v0.1.1-rc.1 prerelease is affected too.
   this exemption: stored bytes can differ from visible bytes. Nonempty byte-identical protected-file aliases still
   refuse, executable or not. Two empty files prove neither identity nor difference and warn without a byte-alias
   refusal. Agent fixtures keep Docker's `/etc/resolv.conf`, `/etc/hosts` and `/etc/hostname` binds quiet in the overlay
-  classes with replayed `statx` IDs; runtime silence is owed in a guest. Captured Podman FUSE project grants reach
+  classes with replayed `statx` IDs; a real container was not tried. Captured Podman FUSE project grants reach
   no file bind; grants reaching one warn once, including empty `/run/.containerenv`. Unreadable protected files and
   unknown or changed mount points get no file-bind exemption. The warning names the grant, mount and each
   protected file directly on unnamed backing, including a config layer or a contract on sshfs even when Tego
@@ -1860,8 +2501,8 @@ The v0.1.1-rc.1 prerelease is affected too.
   uncorrelated. Runtime fixtures now replay 2026-11-12 captures from Docker 29.1.3, containerd 2.2.1 and rootless
   Podman 4.9.3 with fuse-overlayfs 1.13 on Ubuntu 24.04, kernel 6.8.0-147-generic. They cover mixed relative lowers
   and absolute upper/work, real option tails and `fuse.fuse-overlayfs`. The alternative `fuse.overlayfs` remains
-  synthetic. Capture runs used older head `69541c0706dd39125a004cc60f7ec046898e63be`; this branch's container
-  reruns are owed in a guest.
+  synthetic. The captures were made with an older build, and the containers were not
+  run again after it.
   The dashboard describes historical paused orphan ends as record closure; those ledger lines alone do not prove
   which cleanup method ran. Stop output also reports record closure without claiming a kill, then reads the scope
   again and says what it shows after the sweep. Record closure alone does not make a lost-paused stop successful:

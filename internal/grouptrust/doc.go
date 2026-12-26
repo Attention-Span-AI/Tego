@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package grouptrust checks bounded local account evidence for discovery reads
 // and caller identification. ReadAccountFileAt uses the same two-pass collector

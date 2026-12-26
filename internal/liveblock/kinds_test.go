@@ -1,10 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package liveblock
 
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,8 +54,8 @@ func TestReadWriteKinds(t *testing.T) {
 	if _, err := Decode(b, testRun); err != nil {
 		t.Fatalf("Decode of read and write blocks: %v", err)
 	}
-	// The run page keeps offering the three kinds it words; every kind is parsed.
-	if len(Kinds) != 3 || len(AllKinds) != 5 {
+	// The run page offers every kind that is parsed.
+	if len(Kinds) != 5 || !slices.Equal(Kinds, AllKinds) {
 		t.Errorf("Kinds = %v, AllKinds = %v", Kinds, AllKinds)
 	}
 }
@@ -72,19 +73,28 @@ func TestUnknownKindFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A kind added after this reader: in the blocks, then only in the changes.
-	for _, where := range []string{"blocks", "changes"} {
-		var m map[string]any
-		if err := json.Unmarshal(b, &m); err != nil {
-			t.Fatal(err)
+	// A kind this reader does not know, whatever its word and whatever version the file says: in the blocks, then only
+	// in the changes.
+	for _, kind := range []string{"mmap", "name"} {
+		if k, err := ParseKind(kind); !errors.Is(err, ErrInvalid) {
+			t.Errorf("ParseKind(%q) = %q, %v, want ErrInvalid", kind, k, err)
 		}
-		m[where].([]any)[0].(map[string]any)["kind"] = "mmap"
-		nb, err := json.Marshal(m)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := Decode(nb, testRun); !errors.Is(err, ErrInvalid) {
-			t.Errorf("an unknown kind in %s decoded: %v", where, err)
+		for v := Version; v <= VersionExecReal; v++ {
+			for _, where := range []string{"blocks", "changes"} {
+				var m map[string]any
+				if err := json.Unmarshal(b, &m); err != nil {
+					t.Fatal(err)
+				}
+				m["v"] = v
+				m[where].([]any)[0].(map[string]any)["kind"] = kind
+				nb, err := json.Marshal(m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, err := Decode(nb, testRun); !errors.Is(err, ErrInvalid) || got != nil {
+					t.Errorf("version %d, the unknown kind %s in %s decoded: %+v, %v", v, kind, where, got, err)
+				}
+			}
 		}
 	}
 }

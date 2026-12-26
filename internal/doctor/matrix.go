@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	bpfobj "github.com/attention-span-ai/tego/internal/bpf"
+	"github.com/attention-span-ai/tego/internal/platform/nixos"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 )
 
@@ -89,6 +90,9 @@ func (st probeState) unixDiagNote(m *matrixColumn) {
 	}
 	note := "no sock_diag for AF_UNIX (CONFIG_UNIX_DIAG, the unix_diag module): a socket under an fs.write " +
 		"path is refused unix-origin-unread unless a unix: entry names it"
+	if nixos.Is() {
+		note += " (to load it: " + nixos.UnixDiagHow + ")"
+	}
 	if prev := m.notes[backend.CapUnixSockets]; prev != "" {
 		note = prev + "; " + note
 	}
@@ -193,7 +197,7 @@ func (st probeState) abstractScopeRow(m *matrixColumn) {
 	}
 	m.notes[backend.CapUnixAbstractScope] = fmt.Sprintf("Landlock ABI %d; the abstract-socket scope needs "+
 		"ABI %d (Linux 6.12), so nothing refuses an abstract unix name bound outside a run: a contract "+
-		"with no net: section reaches every abstract socket its uid can", abi, abiScopes)
+		"with net: {mode: open} reaches every abstract socket its uid can", abi, abiScopes)
 }
 
 // networkHookRows turns off the network rows whose cgroup hooks D7 did not confirm, and says what decides unix

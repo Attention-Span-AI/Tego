@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -115,7 +115,7 @@ var mountCompatBaseline = []struct {
 	}},
 	{"non-contract YAML", "load", CodeSchema, []string{
 		"examples__container__compose.yaml", "examples__container__config.yaml", "examples__lima__tego.yaml",
-		"examples__prices.example.yaml", "examples__tests__verdicts.yaml",
+		"examples__prices.example.yaml", "examples__prices.providers.example.yaml", "examples__tests__verdicts.yaml",
 	}},
 	{"unfilled templates", "load", CodeSchema, []string{
 		"examples__demo__contracts__claude-standin.yaml",
@@ -123,13 +123,13 @@ var mountCompatBaseline = []struct {
 	}},
 	{"missing paths", "compile", CodePathMissing, []string{
 		"examples__agents__claude-agent-sdk.yaml", "examples__agents__codex-chatgpt.yaml", "examples__agents__codex.yaml",
-		"examples__agents__langgraph.yaml", "examples__agents__retriever.yaml", "examples__container__hello.yaml",
+		"examples__agents__crewai.yaml", "examples__agents__langgraph.yaml", "examples__agents__retriever.yaml", "examples__container__hello.yaml",
 		"examples__demo__contracts__always-on.yaml", "examples__demo__contracts__codex-chatgpt.yaml",
 		"examples__demo__contracts__codex.yaml", "examples__demo__contracts__guarded.yaml",
 		"testdata__good__aliases.yaml", "testdata__good__warnings-only.yaml",
 	}},
 	{"write grant contains contract", "compile", CodeContradiction, []string{
-		"examples__agents__claude-code-interactive.yaml", "examples__demo__contracts__claude-code.yaml",
+		"examples__agents__claude-code-interactive.yaml", "examples__agents__pi.yaml", "examples__demo__contracts__claude-code.yaml",
 	}},
 }
 
@@ -150,6 +150,7 @@ var mountCompatVariants = map[string]string{
 // TestCompileMountLayoutsCompatibility asserts the repository contracts' probe-off baseline and every layout's
 // exact additional refusals (ADR 0059). The table it logs (go test -v) is the report's compatibility measurement.
 func TestCompileMountLayoutsCompatibility(t *testing.T) {
+	t.Parallel()
 	checkMountLayoutsCompatibility(t, mountLayouts, false)
 }
 
@@ -299,137 +300,162 @@ func checkMountLayoutsCompatibility(t *testing.T, layouts []mountLayout, binaryI
 		t.Errorf("input %s has no expected probe-off outcome", name)
 	}
 	var table strings.Builder
-	fmt.Fprintf(&table, "%d inputs: 20 compile without probing; 5 non-contract YAML files, 3 unfilled templates, 12 missing-path cases, 2 contradictions\n", len(contracts))
+	counts := make([]string, 0, len(mountCompatBaseline))
+	for _, want := range mountCompatBaseline {
+		counts = append(counts, fmt.Sprintf("%s %d", want.class, len(want.names)))
+	}
+	fmt.Fprintf(&table, "%d inputs without probing: %s\n", len(contracts), strings.Join(counts, ", "))
 	fmt.Fprintf(&table, "%-52s %8s %8s %s\n", "layout", "baseline", "probe-on", "refused by the probe")
-	for _, l := range layouts {
-		on := 0
-		totalWarnings := 0
-		allWarnings := 0
-		var refused, reasons, warned []string
-		for _, c := range baseline {
-			mi := filepath.Join(dir, "mountinfo")
-			lines := l.lines(home, filepath.Dir(c.path))
-			for i, row := range lines {
-				fields := strings.Fields(row)
-				for _, j := range []int{3, 4} {
-					fields[j] = remapTemp(fields[j])
-					if fields[j] == "/tmp" || strings.HasPrefix(fields[j], "/tmp/") || fields[j] == "/dev/shm" || strings.HasPrefix(fields[j], "/dev/shm/") {
-						t.Errorf("%s: captured mount input still lies on a shared temporary tree: %s", c.name, fields[j])
-					}
-				}
-				lines[i] = strings.Join(fields, " ")
-			}
+	rows := make([]string, len(layouts))
+	t.Run("layouts", func(t *testing.T) {
+		for i, l := range layouts {
+			t.Run(l.name, func(t *testing.T) {
+				t.Parallel()
+				rows[i] = checkMountLayout(t, dir, home, l, baseline, binaryInHome, compile, remapTemp)
+			})
+		}
+	})
+	table.WriteString(strings.Join(rows, ""))
+	t.Logf("mount-probe compatibility:\n%s", table.String())
+}
 
-			// Moving /dev/shm out of /dev also moves its mount out of that parent.
-			// Retain the closest captured ancestor that still contains the private point.
-			rows := map[string][]string{}
-			for _, row := range lines {
-				fields := strings.Fields(row)
-				rows[fields[0]] = fields
-			}
-			for i, row := range lines {
-				fields := strings.Fields(row)
-				for parent := rows[fields[1]]; parent != nil && !Covers(parent[4], fields[4]); parent = rows[fields[1]] {
-					if fields[1] == parent[1] {
-						t.Fatal("cycle in captured mount parents")
-					}
-					fields[1] = parent[1]
+// checkMountLayout is one layout of checkMountLayoutsCompatibility: every contract of baseline compiled over its mount
+// table, which is written into a folder of its own, so layouts run side by side. It returns the layout's rows of the table.
+func checkMountLayout(t *testing.T, dir, home string, l mountLayout, baseline []goldenContract, binaryInHome bool,
+	compile func(c goldenContract, mi string) mountCompatResult, remapTemp func(string) string) string {
+	t.Helper()
+	own, err := os.MkdirTemp(dir, "layout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table strings.Builder
+	on := 0
+	totalWarnings := 0
+	allWarnings := 0
+	var refused, reasons, warned []string
+	for _, c := range baseline {
+		mi := filepath.Join(own, "mountinfo")
+		lines := l.lines(home, filepath.Dir(c.path))
+		for i, row := range lines {
+			fields := strings.Fields(row)
+			for _, j := range []int{3, 4} {
+				fields[j] = remapTemp(fields[j])
+				if fields[j] == "/tmp" || strings.HasPrefix(fields[j], "/tmp/") || fields[j] == "/dev/shm" || strings.HasPrefix(fields[j], "/dev/shm/") {
+					t.Errorf("%s: captured mount input still lies on a shared temporary tree: %s", c.name, fields[j])
 				}
-				lines[i] = strings.Join(fields, " ")
 			}
+			lines[i] = strings.Join(fields, " ")
+		}
 
-			for _, row := range lines {
-				fields := strings.Fields(row)
-				assertPrivateMountInput(t, l.name, fields[3])
-				assertPrivateMountInput(t, l.name, fields[4])
+		// Moving /dev/shm out of /dev also moves its mount out of that parent.
+		// Retain the closest captured ancestor that still contains the private point.
+		rows := map[string][]string{}
+		for _, row := range lines {
+			fields := strings.Fields(row)
+			rows[fields[0]] = fields
+		}
+		for i, row := range lines {
+			fields := strings.Fields(row)
+			for parent := rows[fields[1]]; parent != nil && !Covers(parent[4], fields[4]); parent = rows[fields[1]] {
+				if fields[1] == parent[1] {
+					t.Fatal("cycle in captured mount parents")
+				}
+				fields[1] = parent[1]
 			}
-			checkNoMountSiblings(t, l.name, lines)
-			if err := os.WriteFile(mi, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-				t.Fatal(err)
+			lines[i] = strings.Join(fields, " ")
+		}
+
+		for _, row := range lines {
+			fields := strings.Fields(row)
+			assertPrivateMountInput(t, l.name, fields[3])
+			assertPrivateMountInput(t, l.name, fields[4])
+		}
+		checkNoMountSiblings(t, l.name, lines)
+		if err := os.WriteFile(mi, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := compile(c, mi); got.stage == "" {
+			on++
+			for _, d := range got.warnings {
+				if d.Severity == SeverityWarning {
+					allWarnings++
+				}
 			}
-			if got := compile(c, mi); got.stage == "" {
-				on++
+			if strings.Contains(l.name, "nspawn") && l.accepted == 20 {
+				// Restoring ordinary compilation must add no warning beyond the
+				// same table with only the unlinked-root rows removed.
+				var warnings, baselineWarnings []string
 				for _, d := range got.warnings {
 					if d.Severity == SeverityWarning {
-						allWarnings++
+						warnings = append(warnings, d.Code+": "+d.Message)
+						t.Logf("%s warning for %s [%s]: %s", l.name, c.name, d.Code, d.Message)
 					}
 				}
-				if strings.Contains(l.name, "nspawn") && l.accepted == 20 {
-					// Restoring ordinary compilation must add no warning beyond the
-					// same table with only the unlinked-root rows removed.
-					var warnings, baselineWarnings []string
-					for _, d := range got.warnings {
-						if d.Severity == SeverityWarning {
-							warnings = append(warnings, d.Code+": "+d.Message)
-							t.Logf("%s warning for %s [%s]: %s", l.name, c.name, d.Code, d.Message)
-						}
-					}
-					var withoutUnlinked []string
-					for _, row := range lines {
-						m, ok := parseMountRecord(row)
-						if ok && !strings.HasSuffix(m.root, "//deleted") {
-							withoutUnlinked = append(withoutUnlinked, row)
-						}
-					}
-					withoutPath := filepath.Join(dir, "without-unlinked")
-					if err := os.WriteFile(withoutPath, []byte(strings.Join(withoutUnlinked, "\n")+"\n"), 0o600); err != nil {
-						t.Fatal(err)
-					}
-					for _, d := range compile(c, withoutPath).warnings {
-						if d.Severity == SeverityWarning {
-							baselineWarnings = append(baselineWarnings, d.Code+": "+d.Message)
-						}
-					}
-					if !slices.Equal(warnings, baselineWarnings) {
-						t.Errorf("%s: %s warning changes: %v; baseline %v", l.name, c.name, warnings, baselineWarnings)
+				var withoutUnlinked []string
+				for _, row := range lines {
+					m, ok := parseMountRecord(row)
+					if ok && !strings.HasSuffix(m.root, "//deleted") {
+						withoutUnlinked = append(withoutUnlinked, row)
 					}
 				}
-				totalWarnings += got.backingWarnings
-				wantCount := 0
-				if slices.Contains(l.warned, c.name) {
-					wantCount = 1
+				withoutPath := filepath.Join(own, "without-unlinked")
+				if err := os.WriteFile(withoutPath, []byte(strings.Join(withoutUnlinked, "\n")+"\n"), 0o600); err != nil {
+					t.Fatal(err)
 				}
-				if binaryInHome && strings.HasPrefix(l.name, "home-") && (c.name == "examples__agents__claude-code.yaml" || c.name == "examples__agents__custom-agent.yaml") {
-					wantCount = 2
+				for _, d := range compile(c, withoutPath).warnings {
+					if d.Severity == SeverityWarning {
+						baselineWarnings = append(baselineWarnings, d.Code+": "+d.Message)
+					}
 				}
-				if got.backingWarnings != wantCount {
-					t.Errorf("%s: %s got %d backing warnings, want exactly %d", l.name, c.name, got.backingWarnings, wantCount)
+				if !slices.Equal(warnings, baselineWarnings) {
+					t.Errorf("%s: %s warning changes: %v; baseline %v", l.name, c.name, warnings, baselineWarnings)
 				}
-				if got.backingWarnings != 0 {
-					warned = append(warned, c.name)
-				}
-			} else {
-				// A table that cannot be read whole refuses every contract (round 5, fail closed), before or beside R10.
-				unread := got.code == CodeMountWarning && strings.Contains(got.why, "the mount table cannot be read whole")
-				if got.stage != "compile" || got.code != CodeContradiction && !unread {
-					t.Errorf("%s: %s failed for %s [%s] %s; want a compile contradiction or the unread table", l.name, c.name, got.stage, got.code, got.why)
-				}
-				refused = append(refused, c.name)
-				reasons = append(reasons, c.name+" ("+shortWhy(got.why)+")")
 			}
-		}
-		sort.Strings(warned)
-		expectedWarnings := slices.Clone(l.warned)
-		sort.Strings(expectedWarnings)
-		if !slices.Equal(warned, expectedWarnings) {
-			t.Errorf("%s: backing warnings for %v; want exactly %v", l.name, warned, expectedWarnings)
-		}
-		sort.Strings(refused)
-		sort.Strings(reasons)
-		want := slices.Clone(l.refused)
-		sort.Strings(want)
-		fmt.Fprintf(&table, "%-52s %8d %8d %s\n", l.name, len(baseline), on, strings.Join(reasons, "; "))
-		fmt.Fprintf(&table, "  backing warnings (%d entries, %d contracts): %s\n", totalWarnings, len(warned), strings.Join(warned, ", "))
-		fmt.Fprintf(&table, "  all warnings: %d\n", allWarnings)
-		fmt.Fprintln(&table, "  ambiguous sibling groups: 0")
-		if !slices.Equal(refused, want) {
-			t.Errorf("%s: mount probe refused %v; want exactly %v", l.name, refused, want)
-		}
-		if on != l.accepted {
-			t.Errorf("%s: %d compile; want exactly %d", l.name, on, l.accepted)
+			totalWarnings += got.backingWarnings
+			wantCount := 0
+			if slices.Contains(l.warned, c.name) {
+				wantCount = 1
+			}
+			if binaryInHome && strings.HasPrefix(l.name, "home-") && (c.name == "examples__agents__claude-code.yaml" || c.name == "examples__agents__custom-agent.yaml") {
+				wantCount = 2
+			}
+			if got.backingWarnings != wantCount {
+				t.Errorf("%s: %s got %d backing warnings, want exactly %d", l.name, c.name, got.backingWarnings, wantCount)
+			}
+			if got.backingWarnings != 0 {
+				warned = append(warned, c.name)
+			}
+		} else {
+			// A table that cannot be read whole refuses every contract (round 5, fail closed), before or beside R10.
+			unread := got.code == CodeMountWarning && strings.Contains(got.why, "the mount table cannot be read whole")
+			if got.stage != "compile" || got.code != CodeContradiction && !unread {
+				t.Errorf("%s: %s failed for %s [%s] %s; want a compile contradiction or the unread table", l.name, c.name, got.stage, got.code, got.why)
+			}
+			refused = append(refused, c.name)
+			reasons = append(reasons, c.name+" ("+shortWhy(got.why)+")")
 		}
 	}
-	t.Logf("mount-probe compatibility:\n%s", table.String())
+	sort.Strings(warned)
+	expectedWarnings := slices.Clone(l.warned)
+	sort.Strings(expectedWarnings)
+	if !slices.Equal(warned, expectedWarnings) {
+		t.Errorf("%s: backing warnings for %v; want exactly %v", l.name, warned, expectedWarnings)
+	}
+	sort.Strings(refused)
+	sort.Strings(reasons)
+	want := slices.Clone(l.refused)
+	sort.Strings(want)
+	fmt.Fprintf(&table, "%-52s %8d %8d %s\n", l.name, len(baseline), on, strings.Join(reasons, "; "))
+	fmt.Fprintf(&table, "  backing warnings (%d entries, %d contracts): %s\n", totalWarnings, len(warned), strings.Join(warned, ", "))
+	fmt.Fprintf(&table, "  all warnings: %d\n", allWarnings)
+	fmt.Fprintln(&table, "  ambiguous sibling groups: 0")
+	if !slices.Equal(refused, want) {
+		t.Errorf("%s: mount probe refused %v; want exactly %v", l.name, refused, want)
+	}
+	if on != l.accepted {
+		t.Errorf("%s: %d compile; want exactly %d", l.name, on, l.accepted)
+	}
+	return table.String()
 }
 
 // shortWhy is the part of a refusal that names what it reaches.
@@ -447,6 +473,7 @@ func shortWhy(why string) string {
 }
 
 func TestCompileRuntimeMountLayoutsCompatibility(t *testing.T) {
+	t.Parallel()
 	var layouts []mountLayout
 	for _, name := range []string{"docker-small", "docker-many-layers", "podman-rootless-native", "containerd-ctr", "docker-containerd-store", "docker-containerd-store-many-layers", "podman-fuse-overlayfs", "home-gocryptfs", "home-ecryptfs"} {
 		for _, volume := range []bool{false, true} {

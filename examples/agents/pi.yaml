@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Pi (the terminal agent `pi`, https://pi.dev) under tego, with an Anthropic key or a Claude subscription token, its
+# model calls going through tego's forwarder so that every request and response is recorded and counted. As written
+# it is a person at a terminal (Pi's full-screen interface); for one task and no terminal run it as
+#
+#   tego run ~/contracts/pi.yaml -- pi -p "Summarize the files in ./in"
+#
+# Run it from the project (the directory Pi works in), with the contract kept OUTSIDE it (a contract the agent could
+# rewrite is refused): copy it to a folder of your own such as ~/contracts/, change the lines marked CHANGE, and check
+# it from the project (`tego rules check ~/contracts/pi.yaml`) before the first run. docs/user/pi.md is the guide;
+# what was run, on which Pi version, is in its last section.
+#
+# Why it matters more for Pi than for other agents: Pi has no permission prompts and no limits of its own, by design.
+# Every tool call runs at once with your account's rights. Nothing but the rules below decides what the run may write,
+# which of your secret files it may not read, which hosts it reaches and which programs it starts, whatever Pi, an
+# extension or the model does. They do not decide the rest: every other file your account can read stays readable,
+# the model key is in the environment of every tool call, and what the run may read can leave through any endpoint
+# the rules allow, the model's included (docs/user/pi.md says more).
+#
+# Why `harness: pi` (ADR 0181): Pi has no hooks file and reads no base-URL variable. For a command named pi, tego
+# writes one extension file for this run only, <runtime dir>/tego-pi.js, and starts pi -e <that file> followed by
+# the arguments below; ~/.pi/agent, PI_CODING_AGENT_DIR and .pi/ are not written. The file does two things: it adds
+# tego's reason for a refusal to what the model reads after a tool call (`tego hook pi`), and it points Pi's
+# anthropic provider at the forwarder's listener, which is the one route to api.anthropic.com here: `net.allow` names
+# no model host, so a direct connect around the forwarder is refused. A wrapper script in place of pi gets
+# TEGO_PI_EXTENSION instead: have it pass -e "$TEGO_PI_EXTENSION".
+#
+# Why Pi's own folder is in the project: Pi keeps its settings, sessions and saved sign-ins in ~/.pi/agent. The
+# built-in rules refuse a run its saved sign-ins there (auth.json, mcp-auth.json), so the sign-in comes from the
+# environment, passed below, and PI_CODING_AGENT_DIR moves the rest under one project directory that the contract
+# grants. PI_OFFLINE turns off Pi's version check, its model catalog refresh and its download of search tools (fd,
+# ripgrep) from GitHub: each would be a connection this contract refuses. Install ripgrep and fd yourself when you
+# want Pi's grep and find tools.
+#
+# What stays protected inside the writable project (the built-in set): .pi/ (Pi loads the extensions, MCP servers
+# and settings of a project from there at its next start), .agents/ (skills) and AGENTS.override.md, .git/hooks and
+# .git/config, the other agents' and editors' settings. A write there is refused and the model is told why.
+#
+# What stays writable and loads in a later session (docs/user/pi.md lists it with the entries that hold each):
+# AGENTS.md and CLAUDE.md, which Pi reads as instructions at every start; a .pi/ or .agents/ in a subfolder; and
+# Pi's own folder below, .pi-state/, which loads at the next start of a session under this contract, with that
+# session's keys: extensions/, skills/, prompts/, themes/, bin/, npm/ and git/; settings.json, models.json, auth.json,
+# mcp.json, mcp-auth.json, trust.json and keybindings.json; AGENTS.override.md, AGENTS.md or CLAUDE.md, SYSTEM.md and
+# APPEND_SYSTEM.md; and sessions/ and models-store.json, which Pi writes itself. The guide's recipe for .tego/pi/
+# holds all but the last two and mcp-auth.json; here the entries start with ./.pi-state/.
+version: 0
+name: pi
+command: ["pi"]
+harness: pi
+models:
+  - { provider: anthropic, host: api.anthropic.com, port: 443 }
+capture: forwarder
+record: full
+fs:
+  write:
+    # CHANGE: the directories the task may write. Pi edits in place (its edit and write tools) and through the shell.
+    - "./"
+    # Its shell tool redirects into /dev/null, and the full-screen interface draws on the terminal, which Node opens
+    # again by its /dev/pts name (another terminal of yours stays refused: the built-in rules hold it).
+    - "/dev/null"
+    - "/dev/tty"
+    - "/dev/pts/"
+exec:
+  # CHANGE: what the task needs. `bash` runs every command of Pi's shell tool; git answers repository questions.
+  # Anything else is refused, recorded and told to the model. The rest is Pi itself, a Node.js program started as
+  # `env node`. Installed by Pi's own installer, `pi` is a launcher that `sh` runs: it follows its own link with
+  # `readlink` and then starts the Pi it finds under ~/.pi/agent/install/, the last entry.
+  # CHANGE: where Pi itself is installed. An npm install (`npm install -g`) has no such folder: drop that entry,
+  # `sh` and `readlink`. The nixpkgs package on NixOS: drop them too and name `pi` itself (docs/user/pi.md).
+  allow: ["bash", "git", "node", "env", "sh", "readlink", "~/.pi/agent/install/"]
+net:
+  # Nothing is reached directly: the model is reached through the forwarder's listener, which the run admits itself.
+  allow: []
+env:
+  # One of the two sign-ins is enough: an API key, or the token `claude setup-token` prints. Pi's own pages say a
+  # subscription used through Pi may be billed as paid extra usage, per token, not from your Claude plan.
+  pass: ["PATH", "HOME", "LANG", "TERM", "COLORTERM", "ANTHROPIC_API_KEY", "ANTHROPIC_OAUTH_TOKEN"]
+  set:
+    PI_CODING_AGENT_DIR: "${TEGO_PROJECT_DIR}/.pi-state"
+    PI_OFFLINE: "1"
+    TMPDIR: "${TEGO_PROJECT_DIR}/.pi-state/tmp"
+limits:
+  pids: 512
+  memory: 4GiB
+  # stall_after, not wall: a person typing at the terminal counts as activity, so a working session is not ended.
+  stall_after: 1h
+ask:
+  timeout: 5m

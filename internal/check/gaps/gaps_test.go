@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package gaps
 
@@ -163,6 +163,13 @@ func TestClassify(t *testing.T) {
 	}
 }
 
+// reasonUnavailableSentence is the one sentence for a run whose agent got no reason file, spelt out here so a change of
+// the words is a change of this test.
+const reasonUnavailableLead = "the agent was not given the reasons for its refusals: no reason file could be made " +
+	"(the run had no runtime folder for one, which a run started as root never has)"
+
+const reasonUnavailableSentence = reasonUnavailableLead + "; no action went unrecorded"
+
 func TestWordsSayWhatHappened(t *testing.T) {
 	cases := []struct {
 		name string
@@ -198,6 +205,16 @@ func TestWordsSayWhatHappened(t *testing.T) {
 			{What: record.GapRecord, Why: "channel-full", Events: 1},
 			{What: record.GapRecord, Why: record.GapOwnStateModeRestored, Events: 1},
 		}, "1 gap in the record (counts are a minimum); tego restored the mode of one of its own files"},
+		// A run started with no reason file for its agent lost no action: every root-level run writes this line.
+		{"no reason file is no missing action", []Count{{What: record.GapRecord, Why: "reason-unavailable", Events: 1}},
+			"no action known to be missing; " + reasonUnavailableSentence},
+		{"no reason file in three runs", []Count{{What: record.GapRecord, Why: "reason-unavailable", Events: 3}},
+			"no action known to be missing; " + reasonUnavailableLead + " (3 runs); no action went unrecorded"},
+		// Beside a real loss the missed-actions words and count are exactly what they were; the new line is named after them.
+		{"no reason file beside a missed gap", []Count{
+			{What: record.GapRecord, Why: "channel-full", Events: 2, Lost: 5},
+			{What: record.GapRecord, Why: "reason-unavailable", Events: 1},
+		}, "2 gaps in the record (counts are a minimum, 5 events lost); " + reasonUnavailableSentence},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

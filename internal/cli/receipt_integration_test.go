@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -180,15 +180,11 @@ func TestIntegrationReceiptOfAScriptedRunAtTierLandlock(t *testing.T) {
 			t.Logf("the agent printed:\n%s\ntego run said:\n%s", met.String(), said.String())
 		}
 	})
-	runID, askID := heldAsk(t, tego, ended)
+	runID, askID := heldAsk(t, tego, ended, said)
 	if ans, err := tego("approve", askID).CombinedOutput(); err != nil || !strings.Contains(string(ans), askID+": approved") {
 		t.Fatalf("tego approve %s: %v\n%s", askID, err, ans)
 	}
-	select {
-	case <-ended:
-	case <-time.After(time.Minute):
-		t.Fatal("tego run did not end within a minute of the approval")
-	}
+	testutil.Await(t, ended, "tego run ends after the approval")
 	if runErr != nil {
 		t.Fatalf("tego run: %v", runErr)
 	}
@@ -389,14 +385,15 @@ func buildActorBinary(t *testing.T) string {
 }
 
 // heldAsk waits for the one request the run holds, found as a person finds it: `tego ask --json` with no run lists
-// every running run's pending asks. It returns the run's id and the ask's, and fails at once when tego run ends first.
-func heldAsk(t *testing.T, tego func(...string) *exec.Cmd, ended <-chan struct{}) (runID, askID string) {
+// every running run's pending asks, until the test's own deadline. It returns the run's id and the ask's, and fails at
+// once when tego run ends first, with what the run said (said) so the end is explained.
+func heldAsk(t *testing.T, tego func(...string) *exec.Cmd, ended <-chan struct{}, said *lockedBuffer) (runID, askID string) {
 	t.Helper()
 	var last string
-	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(testutil.TimeLeft(t)); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		select {
 		case <-ended:
-			t.Fatalf("tego run ended before its agent's write into held/ was held (tego ask said %s)", last)
+			t.Fatalf("tego run ended before its agent's write into held/ was held (tego ask said %s)\ntego run said:\n%s", last, said.String())
 		default:
 		}
 		out, err := tego("ask", "--json").Output()
@@ -421,6 +418,6 @@ func heldAsk(t *testing.T, tego func(...string) *exec.Cmd, ended <-chan struct{}
 		}
 		return all.Runs[0].Run, p.AskID
 	}
-	t.Fatalf("no request was held within a minute (tego ask said %s)", last)
+	t.Fatalf("no request was held before the test's deadline (tego ask said %s)\ntego run said:\n%s", last, said.String())
 	return "", ""
 }

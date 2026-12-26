@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -116,6 +116,7 @@ func newServer(t *testing.T, root string) *Server {
 		t.Fatal(err)
 	}
 	trustPeer(s)
+	noWriteDeadline(t, s)
 	// A fixed host name longer than the header's 20-character cut, so every page renders the same on every machine:
 	// a short real host name (a guest's) hides the "Whole name" control and its marked element.
 	s.host = "fixture-workstation-01.example.internal"
@@ -160,6 +161,7 @@ func login(t *testing.T, s *Server) *http.Cookie {
 }
 
 func TestPagesRender(t *testing.T) {
+	t.Parallel()
 	s := newServer(t, fixture(t))
 	c := login(t, s)
 	for path, want := range map[string][]string{
@@ -312,6 +314,9 @@ func TestLogsRefusalsNameTheList(t *testing.T) {
 		"live.fence[net:api.stripe.com:443]": "Fence: api.stripe.com:443",
 		"live.fence[exec:/usr/bin/psql]":     "Fence: /usr/bin/psql",
 		"live.fence[]":                       "Fence: ",
+		// A lift refused for an entry the fence does not hold is written under the request's rule.
+		"live.lift[exec:/usr/bin/psql]": "Lift refused: /usr/bin/psql",
+		"live.lift[read:/srv/exports]":  "Lift refused: /srv/exports",
 	} {
 		if got := ruleName(rule); got != want {
 			t.Errorf("ruleName(%s) = %q, want %q", rule, got, want)
@@ -325,6 +330,7 @@ var navHref = regexp.MustCompile(`<nav class="side phone-nav"[\s\S]*?</nav>`)
 // the Preview pages are left out of it by default. The commands the empty states give are
 // TestEmptyStatesStartAnInteractiveAgent's.
 func TestShellWording(t *testing.T) {
+	t.Parallel()
 	s := newServer(t, fixture(t))
 	c := login(t, s)
 	for _, p := range []string{"/", "/runs", "/runs/" + harmRun, "/logs", "/approvals", "/rules", "/machine", "/nope"} {
@@ -352,7 +358,7 @@ func TestShellWording(t *testing.T) {
 	}
 	s.cfg.Preview = true
 	nav = navHref.FindString(do(s, "GET", "/", "127.0.0.1:8484", c).Body.String())
-	for _, link := range []string{"/mcp", "/routes"} {
+	for _, link := range presentPages("/mcp", "/routes") {
 		if !strings.Contains(nav, `href="`+link+`"`) {
 			t.Errorf("%s is not a link in the Preview nav", link)
 		}

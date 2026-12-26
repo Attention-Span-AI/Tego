@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -365,6 +365,7 @@ func TestBaselineCrossOwnerEffectiveBytes(t *testing.T) {
 }
 
 func TestBaselineOwnerUIDContexts(t *testing.T) {
+	rootsPlacesAreNotTheAgents(t)
 	f := newFixture(t)
 	c := f.load("version: 0\nname: owner-uids\ncommand: [python]\n")
 	m := baselineMachine(t, f, "  env: {deny: [TOKEN]}\n")
@@ -380,7 +381,26 @@ func TestBaselineOwnerUIDContexts(t *testing.T) {
 	}
 }
 
+// TestBaselineOwnerIsTheAgents: the baseline's owner is the uid the compile names the agent by (access.agent, the one
+// the built-in refusals and the walks' classifier read), so a compile made for a caller (the dashboard's, a delegated
+// check) owns the baseline as that caller, not as the process that compiles.
+func TestBaselineOwnerIsTheAgents(t *testing.T) {
+	f := newFixture(t)
+	c := f.load("version: 0\nname: owner-caller\ncommand: [python]\n")
+	m := baselineMachine(t, f, "  env: {deny: [TOKEN]}\n")
+	uid := os.Getuid() + 7
+	rt, ds, err := Compile(c, m, f.opts(WithCallerContext(config.CallerContext{UID: uid, Username: "agent"}))...)
+	if err != nil || rt.Baseline == nil || rt.Baseline.Owner.UID != uid {
+		var got any = "no baseline"
+		if rt != nil && rt.Baseline != nil {
+			got = rt.Baseline.Owner.UID
+		}
+		t.Fatalf("a compile for a caller of uid %d owns its baseline as %v: %v\n%s", uid, got, err, render(ds))
+	}
+}
+
 func TestBaselineCommandAllowAndOwnConflicts(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, body string
 		argv       []string

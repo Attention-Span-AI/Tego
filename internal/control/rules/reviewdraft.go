@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -9,13 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/attention-span-ai/tego/internal/control/pathcheck"
 	"github.com/attention-span-ai/tego/internal/control/rulesview"
+	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"github.com/attention-span-ai/tego/internal/registry"
 	"github.com/attention-span-ai/tego/internal/rulefile"
 	"github.com/attention-span-ai/tego/internal/setup"
@@ -172,32 +172,41 @@ func directoryOpenFailure(err error) error {
 	return fmt.Errorf("%w: %v", ErrRefused, err)
 }
 
-func (s *Service) savedNew(ctx context.Context, req NewReq, ack string) (*NewPlan, *setup.Result, error) {
+// savedNew loads the review ack names for req and checks it still holds, then opens the project folder once and checks
+// it is the one reviewed (holdProject); the review is consumed only after that, so a folder that could not be opened
+// leaves it for a retry. The descriptor returned is the caller's to close.
+func (s *Service) savedNew(ctx context.Context, req NewReq, ack string) (p *NewPlan, res *setup.Result, root *sys.FD, err error) {
+	defer func() {
+		if err != nil && root != nil {
+			_ = root.Close() // a path descriptor: nothing to flush
+			root = nil
+		}
+	}()
 	r, err := s.reviewedDraft(req.Session, ack)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	p := r.New
+	p = r.New
 	if p == nil || r.Setup == nil {
-		return nil, nil, ErrStale
+		return nil, nil, nil, ErrStale
 	}
 	dir, problem, unfinished := s.projectDir(ctx, req.Dir)
 	if unfinished != nil {
 		// The folder was not checked, so it is not known to differ from the one reviewed: say why, never "changed".
-		return nil, nil, unfinished
+		return nil, nil, nil, unfinished
 	}
 	name, _ := newName(req.Name, dir)
 	if problem != "" || dir != p.Dir || name != p.Name || req.Registry != p.Registry {
-		return nil, nil, ErrStale
+		return nil, nil, nil, ErrStale
 	}
 	if req.Draft != r.Request.Draft && req.Draft != p.Draft {
-		return nil, nil, ErrStale
+		return nil, nil, nil, ErrStale
 	}
 	if req.Text != nil {
 		// A native Save posts the redacted final text; direct callers may return the
 		// original input. Neither becomes the proposal at this point.
 		if len(req.Text) == 0 || !(bytes.Equal(req.Text, r.Request.Text) || string(req.Text) == rulesview.RedactEnvText(string(p.Text))) {
-			return nil, nil, ErrStale
+			return nil, nil, nil, ErrStale
 		}
 	} else {
 		original := r.Request
@@ -206,51 +215,52 @@ func (s *Service) savedNew(ctx context.Context, req NewReq, ack string) (*NewPla
 		a, errA := json.Marshal(original)
 		b, errB := json.Marshal(req)
 		if errA != nil || errB != nil || !bytes.Equal(a, b) {
-			return nil, nil, ErrStale
+			return nil, nil, nil, ErrStale
 		}
 	}
-	p.dependencies, p.setup, p.directory = r.Binding.Dependencies, r.Binding.Setup, r.Binding.Directory
+	p.dependencies, p.setup, p.directory, p.project = r.Binding.Dependencies, r.Binding.Setup, r.Binding.Directory, r.Binding.Project
 	p.sources, p.planned = r.Sources, slices.Clone(r.Setup.MakeDirs)
 	// Restore private publication metadata from the retained setup, not the form.
 	p.writeDirs = slices.Clone(r.Writes)
-	identity, err := directoryIdentityContext(ctx, p.File, false)
-	if err != nil {
-		return nil, nil, directoryOpenFailure(err)
+	// The project folder (agent.yaml's folder) is opened once, here, and checked against the review; every later step
+	// works beneath that descriptor. The registry's own folder, where a registry entry goes, is checked as before.
+	if newStep != nil {
+		newStep("before-hold")
 	}
-	if identity != p.directory {
-		return nil, nil, ErrStale
-	}
-	if !p.Registry {
-		if _, err := os.Lstat(p.File); err == nil {
-			return nil, nil, fmt.Errorf("%w: %s already holds %s; review again", ErrStale, p.Dir, NewFile)
-		} else if !os.IsNotExist(err) {
-			return nil, nil, fmt.Errorf("%w: %v", ErrRefused, err)
-		}
+	if root, err = holdProject(p); err != nil {
+		return nil, nil, nil, err
 	}
 	if p.Registry {
+		identity, err := directoryIdentityContext(ctx, p.File, false)
+		if err != nil {
+			return nil, nil, root, directoryOpenFailure(err)
+		}
+		if identity != p.directory {
+			return nil, nil, root, ErrStale
+		}
 		if s.Machine != nil {
 			if err := registryNoLinks(s.Machine.Registry.Value); err != nil {
-				return nil, nil, fmt.Errorf("%w: %v", ErrRefused, err)
+				return nil, nil, root, fmt.Errorf("%w: %v", ErrRefused, err)
 			}
 		}
 		if _, err := s.registrySave(p, p.Text).Check(); err != nil {
 			var se *registry.SaveError
 			if errors.As(err, &se) && (se.Step == registry.SaveExists || se.Step == registry.SaveTaken && se.Entry != nil) {
-				return nil, nil, fmt.Errorf("%w: %s", ErrStale, saveProblem(err, p.Name))
+				return nil, nil, root, fmt.Errorf("%w: %s", ErrStale, saveProblem(err, p.Name))
 			}
-			return nil, nil, fmt.Errorf("%w: %s", ErrRefused, saveProblem(err, p.Name))
+			return nil, nil, root, fmt.Errorf("%w: %s", ErrRefused, saveProblem(err, p.Name))
 		}
 	}
 	digest, err := s.newSnapshot(ctx, p)
 	if err != nil {
-		return nil, nil, refusedUnlessUnfinished(err)
+		return nil, nil, root, refusedUnlessUnfinished(err)
 	}
 	p.dependencies = digest
 	if !s.reviewOK(ack, p.reviewed()) {
-		return nil, nil, ErrStale
+		return nil, nil, root, ErrStale
 	}
 	if _, err := s.takeReview(req.Session, ack); err != nil {
-		return nil, nil, err
+		return nil, nil, root, err
 	}
-	return p, r.Setup, nil
+	return p, r.Setup, root, nil
 }

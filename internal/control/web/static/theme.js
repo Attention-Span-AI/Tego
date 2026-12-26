@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // theme.js: the Auto / Light / Dark switch. Loaded in <head> without defer, so the saved choice is on <html> as
 // data-theme before the first paint (no flash of the wrong theme). Auto removes data-theme and lets the
 // prefers-color-scheme rule in tokens.css decide. The choice is kept in localStorage, which may be blocked or empty

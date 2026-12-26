@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -16,8 +16,9 @@ import (
 // opens is one `unenforced` warning naming its stable id, and RuleTable.BestEffortCells, which run_start's
 // best_effort carries, lists the same ids. A gate kind that cannot score to allow or above opens no cell; a net gate's
 // IP actions are relayed (D6) and open none either, and its unix cells need `net to undeclared host`, with the
-// unix connect cell only under a contract with no net: section.
+// unix connect cell only under net: {mode: open}.
 func TestBestEffortCellsAreDisclosedAtCompile(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, src string
 		want      []string
@@ -30,11 +31,11 @@ func TestBestEffortCellsAreDisclosedAtCompile(t *testing.T) {
 			[]string{BestEffortGateFSWriteOpen, BestEffortGateFSWriteMutation}},
 		{"exec gate", "gate:\n  rules:\n    - 'exec matches \"rm -rf\"': 95\n", []string{BestEffortGateExec}},
 		{"literal net gate", "gate:\n  rules:\n    - 'net to 93.184.216.34:443': 90\n", nil},
-		// With no net: section the run is in the unix-only state (ADR 0070): a unix connect is relayed as the agent on
-		// the copy the gate scored, so it is no cell; host_sockets: true leaves it continued, as before.
-		{"undeclared net gate, no net section", "gate:\n  rules:\n    - net to undeclared host: 90\n",
+		// Under net: {mode: open} the run is in the unix-only state (ADR 0070): a unix connect is relayed as the agent
+		// on the copy the gate scored, so it is no cell; host_sockets: true leaves it continued, as before.
+		{"undeclared net gate, open net", "net: {mode: open}\ngate:\n  rules:\n    - net to undeclared host: 90\n",
 			[]string{BestEffortGateNetUnixDatagram}},
-		{"undeclared net gate, no net section, host sockets opened", "host_sockets: true\ngate:\n  rules:\n    - net to undeclared host: 90\n",
+		{"undeclared net gate, open net, host sockets opened", "net: {mode: open}\nhost_sockets: true\ngate:\n  rules:\n    - net to undeclared host: 90\n",
 			[]string{BestEffortGateNetUnixDatagram, BestEffortGateNetUnixConnect}},
 		{"undeclared net gate, net section", "net:\n  allow: [\"93.184.216.34:443\"]\ngate:\n  rules:\n    - net to undeclared host: 90\n",
 			[]string{BestEffortGateNetUnixDatagram}},
@@ -84,11 +85,11 @@ func TestBestEffortCellsAreDisclosedAtCompile(t *testing.T) {
 // of a secret out of its name under a read gate alone is refused by the source's read scoring, as the run's gateFS
 // refuses it (Step 4), and that refusal rests on the read-move cell (EvaluateGateRow scored a rename with the write
 // predicates only and, with none, answered allow where the run refused); a unix
-// connect under `net to undeclared host` with no net: section rests on the unix-connect cell, an IP one on none (the
+// connect under `net to undeclared host` with net: {mode: open} rests on the unix-connect cell, an IP one on none (the
 // relay completes it); observe enforces nothing.
 func TestBestEffortCellsForARow(t *testing.T) {
 	f := newFixture(t)
-	rt, _ := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\ngate:\n  rules:\n" +
+	rt, _ := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nnet: {mode: open}\ngate:\n  rules:\n" +
 		"    - 'fs.read matches \"*.env\"': 90\n    - net to undeclared host: 90\n"))
 	allow := EvalResult{Verdict: VerdictAllow, Rule: UnmatchedRule}
 	scored := 0
@@ -111,7 +112,7 @@ func TestBestEffortCellsForARow(t *testing.T) {
 		{"a read the floor refuses", Action{Kind: ActionFSRead, Path: "/etc/shadow"}, floor, backend.TierCgroup, nil},
 		{"a rename under a read gate", rename, renamed, backend.TierLandlock, []string{BestEffortGateFSReadMove}},
 		{"a write with no write gate", Action{Kind: ActionFSWrite, Path: "/w/a"}, allow, backend.TierLandlock, nil},
-		// No net: section and no host_sockets: true: the unix-only state's root-tier cell, and no gate cell, since the
+		// net: {mode: open} and no host_sockets: true: the unix-only state's root-tier cell, and no gate cell, since the
 		// connect is relayed on the copy the gate scored (ADR 0070).
 		{"a unix connect", Action{Kind: ActionNetConnect, Path: "/run/x.sock", Proto: ProtoUnix}, allow, backend.TierCgroup,
 			[]string{BestEffortHostSocketsRoot}},

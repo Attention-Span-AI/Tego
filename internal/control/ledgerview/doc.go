@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package ledgerview is the dashboard's read model: a cached, read-only view of a ledger root's run directories
 // (<root>/r-*/events.jsonl, or the segment files of a split run) as run summaries, events, refusal groups and pending
@@ -26,6 +26,7 @@
 // Imports: the standard library, pkg/spec/record, pkg/spec/backend, internal/control/linewords, internal/ledger/runstart,
 // internal/ledger (VerifyRunDir, VerdictOf and AnchorHeads; OpenReader for the receipt; LockHeld for a run's live state
 // and, with OpenRegular, a result's stamp), and the read-side cores internal/check/receipt, measure, livestatus,
-// secretpath and syslookup.
+// secretpath and syslookup, and internal/check/devnames (the Receipt's dev-shell sentences, through internal/shellword: it
+// asks with lstat whether a few dev-shell files of the run's working folder are there, and reads none).
 // Must not import: the engine (internal/runtime, internal/policy, internal/bpf, internal/cli).
 package ledgerview

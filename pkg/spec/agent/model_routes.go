@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -7,7 +7,13 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+
+	"github.com/attention-span-ai/tego/pkg/spec/backend"
 )
+
+// LiveModelRoutes reports whether this edition can send a running session's model requests to a declared route. Its file,
+// model_routes_live.go, says so from init; in an edition without it a contract with routes is refused.
+var LiveModelRoutes bool
 
 // DirectRoute is the name of a models[] entry's own endpoint as a route: the one every run starts on, and the one a
 // person reverts to (ADR 0127). No declared route may take it.
@@ -33,6 +39,9 @@ func (r ModelRoute) UsesTLS() bool { return r.TLS == nil || *r.TLS }
 func (r ModelRoute) Authority() string {
 	return net.JoinHostPort(CanonicalHost(r.Host), strconv.Itoa(r.Port))
 }
+
+// UsesTLS reports whether the forwarder speaks TLS to the entry's own host: every entry but one that says tls: false.
+func (m ModelEndpoint) UsesTLS() bool { return m.TLS == nil || *m.TLS }
 
 // Route is the declared route name, ok false when the entry declares none of that name. DirectRoute is not a declared
 // route: it is the entry itself.
@@ -68,6 +77,28 @@ func loopbackHost(host string) bool {
 	return err == nil && a.Unmap().IsLoopback()
 }
 
+// validateModelTLS checks models[].tls against R32: tls: false only on a loopback host, where the prompts and a key
+// cross no network, and only with an explicit capture: forwarder, since it says how the forwarder reaches the host.
+func validateModelTLS(ds *diags, c *Contract) {
+	for i, m := range c.Models {
+		if m.UsesTLS() {
+			continue
+		}
+		at, ok := c.origins["models."+strconv.Itoa(i)+".tls"]
+		if !ok {
+			at = c.origins["models"]
+		}
+		if !loopbackHost(m.Host) {
+			ds.errorf(at, CodeContradiction, "models entry %d has tls: false to %s, which is not this machine: the prompts and any key would cross the network in the clear", i+1, m.Host).
+				fix("drop tls: false, or name a model server on 127.0.0.1 or localhost")
+		}
+		if c.Capture != CaptureForwarder {
+			ds.errorf(at, CodeContradiction, "models entry %d has tls: false, which says how Tego's forwarder reaches %s, and this contract does not say capture: forwarder", i+1, m.ModelAuthority()).
+				fix("write capture: forwarder")
+		}
+	}
+}
+
 // validateModelRoutes checks models[].routes against R32: a name of the credential name rule, not "direct" and unique
 // in its entry; a backend that is not the entry's own endpoint and not declared twice; tls: false only on a loopback
 // host; one models[] entry per endpoint that declares routes (a person switches an endpoint, not an entry); and an
@@ -88,6 +119,11 @@ func validateModelRoutes(ds *diags, c *Contract) {
 			return p
 		}
 		return c.origins["models"]
+	}
+	if !LiveModelRoutes {
+		ds.errorf(at("models"), CodeNotYetSupported, "models routes: changing the model server of a running session is not in this edition of Tego").
+			fix("remove routes: and name the server you want as the models: entry's host and port; switching it during a run is now part of %s", backend.ForTeams)
+		return
 	}
 	if c.Capture != CaptureForwarder {
 		ds.errorf(at("models"), CodeContradiction, "models routes: need capture: forwarder: only Tego's forwarder carries a model request, so only it can send one to another backend").

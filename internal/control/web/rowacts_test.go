@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -71,6 +71,12 @@ func TestRowActionsOfferBlockOnLiveRuns(t *testing.T) {
 	if a := rowActsOf(ledgerview.Event{Run: harmRun, Kind: "fs", Verdict: "allow", Target: "/p/out/report.txt"}, false, true); a.Block != "" {
 		t.Errorf("a file row of an ended run offers Block: %q", a.Block)
 	}
+	// A live block names a place to connect to: a port or a socket the program opened is none, so its row offers no Block.
+	for _, op := range []string{"bind", "listen"} {
+		if a := rowActsOf(ledgerview.Event{Run: harmRun, Kind: "net", Op: op, Verdict: "observed", Target: "127.0.0.1:8080"}, true, false); a.Block != "" {
+			t.Errorf("the row of a %s on a live run offers Block: %q", op, a.Block)
+		}
+	}
 	// The run names no contract file (as a tego watch run), so no row can become a rule: no Rule link at all.
 	if strings.Contains(body, `class="link row-act" href="/runs/`+harmRun+`/lines/`) {
 		t.Error("a run with no contract file offers Rule links")
@@ -97,7 +103,7 @@ func TestBlockPanelPrefill(t *testing.T) {
 	body := do(s, "GET", "/runs/"+harmRun+"?block=net&value=example.com%3A443", "127.0.0.1:8484", c).Body.String()
 	for _, want := range []string{`<option value="net" selected>`, `value="example.com:443"`,
 		`<form class="row" id="block-form" method="post" action="/runs/` + harmRun + `/block">`, `<script src="/static/twin.js" defer></script>`,
-		`<code data-twin="block-form" data-cmd="tego block ` + harmRun + `">tego block ` + harmRun + ` &lt;exec|net|path&gt; &lt;value&gt;</code>`,
+		`<code data-twin="block-form" data-cmd="tego block ` + harmRun + `">tego block ` + harmRun + ` &lt;exec|net|path|read|write&gt; &lt;value&gt;</code>`,
 		"<code>tego block --list " + harmRun + "</code>"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("prefilled panel lacks %s", want)

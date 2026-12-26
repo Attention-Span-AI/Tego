@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # timing-budgets.sh — the tree's absolute timing budgets, asserted as their specs write them (docs/BENCHMARKS.md,
 # "Timing budgets in the test suites").

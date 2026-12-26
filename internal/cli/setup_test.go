@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -68,13 +68,13 @@ func onFixture(t *testing.T, name string) *guidetest.Fixture {
 		return src, f.Home, diags
 	}
 	useAnchor(t, f.Anchor)
-	prevDemo := guideDemoRun
-	guideDemoRun = func(_ context.Context, dir, agent string) error {
+	prevRun := guideRun
+	guideRun = func(_ context.Context, dir, agent string, _ []string) error {
 		demoRuns = append(demoRuns, dir+" "+agent)
 		return nil
 	}
 	demoRuns = nil
-	t.Cleanup(func() { guideDemoRun = prevDemo })
+	t.Cleanup(func() { guideRun = prevRun })
 	prevProbe, prevNow, prevInputs := setupProbe, setupNow, setupInputs
 	setupProbe = func(context.Context, *config.Machine) (probeAnswer, error) {
 		return probeAnswer{tier: backend.Tier(f.Probe.Tier), fix: f.Probe.FirstFix,

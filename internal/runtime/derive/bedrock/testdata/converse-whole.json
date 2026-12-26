@@ -1,0 +1,21 @@
+{
+  "output": {
+    "message": {
+      "role": "assistant",
+      "content": [
+        {"text": "Let me look."},
+        {"toolUse": {"toolUseId": "tooluse_abc", "name": "read_file", "input": {"path":"a.txt"}}}
+      ]
+    }
+  },
+  "stopReason": "tool_use",
+  "usage": {
+    "inputTokens": 30,
+    "outputTokens": 11,
+    "totalTokens": 141,
+    "cacheReadInputTokens": 70,
+    "cacheWriteInputTokens": 30,
+    "cacheDetails": [{"inputTokens": 10, "ttl": "1h"}, {"inputTokens": 20, "ttl": "5m"}]
+  },
+  "metrics": {"latencyMs": 1275}
+}

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -236,8 +236,12 @@ type planeIndex struct {
 	// dwAt holds the built-in targets alone: the fs.deny_write entries at or above a path are asked of user, by nearest
 	// wins (ADR 0071); beneath a path (dwBelow, dwUnclean) every target counts, since a rename moves what lies inside.
 	dwAt, dwBelow map[string]int
-	dwUnclean     []int
-	user          *userDenyWrite
+	// dwName is the lowest built-in target holding each symlink name on its way (agent.HeldName, not Missing): the name
+	// itself is the target's, nothing beneath it is. A held name not there is a spelling in dwAt; every held name and
+	// its parents are in dwBelow, so a rename of a folder above one is refused (ADR 0177).
+	dwName    map[string]int
+	dwUnclean []int
+	user      *userDenyWrite
 	// execDir is the lowest exec.allow directory entry at each path.
 	execDir map[string]int
 	// writeCanon is every write entry's canonical path (outermostWrite).
@@ -245,8 +249,8 @@ type planeIndex struct {
 }
 
 func newPlaneIndex(rt *agent.RuleTable) *planeIndex {
-	x := &planeIndex{rt: rt, dwAt: map[string]int{}, dwBelow: map[string]int{}, execDir: map[string]int{}, writeCanon: map[string]bool{},
-		user: newUserDenyWrite(rt)}
+	x := &planeIndex{rt: rt, dwAt: map[string]int{}, dwBelow: map[string]int{}, dwName: map[string]int{}, execDir: map[string]int{},
+		writeCanon: map[string]bool{}, user: newUserDenyWrite(rt)}
 	lowest := func(m map[string]int, k string, j int) {
 		if o, ok := m[k]; !ok || j < o {
 			m[k] = j
@@ -267,6 +271,20 @@ func newPlaneIndex(rt *agent.RuleTable) *planeIndex {
 				continue
 			}
 			for cur, ok := t, true; ok; cur, ok = parent(cur) {
+				lowest(x.dwBelow, cur, j)
+			}
+		}
+		for _, n := range r.Names {
+			if n.Path != filepath.Clean(n.Path) || n.Path == "." {
+				unclean = true
+				continue
+			}
+			if n.Missing {
+				lowest(x.dwAt, n.Path, j)
+			} else {
+				lowest(x.dwName, n.Path, j)
+			}
+			for cur, ok := n.Path, true; ok; cur, ok = parent(cur) {
 				lowest(x.dwBelow, cur, j)
 			}
 		}
@@ -311,6 +329,9 @@ func (x *planeIndex) denyWriteIdx(p string, ancestors bool) (int, bool) {
 			take(j)
 		}
 	}
+	if j, hit := x.dwName[p]; hit {
+		take(j)
+	}
 	if x.user != nil {
 		// A rename of the reopening write entry's own name reaches the entry: its row refuses a rename
 		// at depth 0, while its modification question, which decides beneath it too, stays the write entry's.
@@ -329,6 +350,11 @@ func (x *planeIndex) denyWriteIdx(p string, ancestors bool) (int, bool) {
 					take(j)
 				}
 			}
+		}
+	}
+	for _, j := range x.dwUnclean {
+		if slices.ContainsFunc(x.rt.DenyWrite[j].Names, func(n agent.HeldName) bool { return n.Reaches(p, ancestors) }) {
+			take(j)
 		}
 	}
 	return best, best >= 0

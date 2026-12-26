@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package contracts
 
@@ -17,6 +17,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/contractsrc"
 	"github.com/attention-span-ai/tego/internal/ledger/runstart"
+	"github.com/attention-span-ai/tego/internal/offlinecompile"
 	"github.com/attention-span-ai/tego/internal/profilesrc"
 	"github.com/attention-span-ai/tego/internal/registry"
 	"github.com/attention-span-ai/tego/internal/rulefile"
@@ -438,7 +439,7 @@ func (c *Catalog) check(ctx context.Context, e *Entry, o Options) {
 
 func (c *Catalog) checkSource(ctx context.Context, e *Entry, o Options, read sourceReader) {
 	// A check of a local location is given the local bound, and is interrupted in the disk's words (location.go).
-	bound := CheckTimeout
+	bound := locationTimeout
 	if localCheck(ctx) {
 		bound = localCap()
 	}
@@ -476,12 +477,9 @@ func (c *Catalog) checkSource(ctx context.Context, e *Entry, o Options, read sou
 		return
 	}
 	o.CompileContext.Caller = CallerContext(ctx)
-	opts := o.CompileContext.options()
-	opts = append(opts, agent.WithContext(ctx), agent.WithCwd(e.Cwd), agent.WithHome(c.machine.Home), agent.WithPATH(o.PATH), agent.Offline(), agent.WithResolver(noDNS{}))
-	if len(o.Tiers) > 0 {
-		opts = append(opts, agent.WithTiers(o.Tiers...))
-	}
-	rt, ds, err := agent.Compile(contract, c.machine, opts...)
+	in := o.CompileContext.inputs()
+	in.Ctx, in.Resolver, in.Cwd, in.Home, in.Tiers = ctx, noDNS{}, e.Cwd, c.machine.Home, o.Tiers
+	rt, ds, err := agent.Compile(contract, c.machine, offlinecompile.Options(in, o.PATH)...)
 	e.addDiagnostics(ds)
 	if err != nil {
 		if !agent.HasErrors(ds) {

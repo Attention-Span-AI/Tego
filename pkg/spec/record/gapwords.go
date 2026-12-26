@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package record
 
@@ -22,6 +22,9 @@ var liveChangeWords = map[string]string{
 	GapResumeFailed:         "a resume could not be put in force; the run stays paused",
 	GapMCPToolChanged:       "an MCP tool's rule was changed live",
 	GapModelRouteChanged:    "a model endpoint's requests were sent to another approved backend",
+	GapStandingCarried:      "the run began with the answers a person gave \"always\" to this agent's earlier run",
+	GapStandingNotCarried:   "the run began with none of the answers given \"always\" in the agent's earlier run; the line says why",
+	GapStandingForgotten:    "a person took back an answer given \"always\"; it no longer stands",
 }
 
 // LiveChangeWords is what a live change's why did, in words; false for a why that is not one.
@@ -68,3 +71,8 @@ const UnprivilegedTierObserveWords = "reads of protected or watched files are no
 // UnprivilegedTierLineWords is what a single gap line of GapUnprivilegedTier says in a list of lines (the dashboard's
 // Logs row and glossary), where the run's tier is not at hand: the part of the sentence true of both tiers.
 const UnprivilegedTierLineWords = "reads of protected or watched files are not listed one by one at this tier"
+
+// NoReasonFileLineWords is what a gap line of GapReasonUnavailable says, in every view that lists the lines or builds the
+// run's sentence for it (internal/check/gaps.ReasonUnavailableWords): the agent was not given the reasons for its refusals
+// because no reason file could be made. It is no loss: every refusal is a line of the record.
+const NoReasonFileLineWords = "the agent was not given the reasons for its refusals: no reason file could be made"

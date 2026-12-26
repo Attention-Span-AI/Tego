@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command execracer is ADR 0048's tier-1 TOCTOU workload (TestIntegrationExecRuleRaceTier1). Run as
 //

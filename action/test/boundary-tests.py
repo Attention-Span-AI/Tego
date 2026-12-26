@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Offline adversarial checks at the unsigned job boundary."""
 import hashlib
 import importlib.util
@@ -398,6 +398,28 @@ shutil.copyfile(os.environ['LOCAL_BINARY'],sys.argv[sys.argv.index('-o')+1])
         h.check_display(self.root)
         start = json.loads((self.root / 'run_start.json').read_text())
         start['contract_hash'] = 'a' * 64
+        (self.root / 'run_start.json').write_text(json.dumps(start))
+        with self.assertRaisesRegex(ValueError, 'run_start'):
+            h.check_display(self.root)
+
+    def test_display_run_start_leaves_out_the_path_the_ledger_keeps(self):
+        self.verifier_fixture()
+        events = self.root / 'run/events.jsonl'
+        lines = events.read_text().splitlines()
+        first = json.loads(lines[0])
+        first['exec_path'] = ['/home/user/work/client-x/bin', '', '/usr/bin']
+        first['exec_path_from'] = 'inherited'
+        events.write_text('\n'.join([json.dumps(first)] + lines[1:]) + '\n')
+        start = {k: v for k, v in first.items() if k != 'exec_path'}
+        (self.root / 'run_start.json').write_text(json.dumps(start))
+        meta = json.loads((self.root / 'tego-ci.json').read_text())
+        meta['events_sha256'] = h.sha(events.read_bytes())
+        (self.root / 'tego-ci.json').write_text(json.dumps(meta))
+        h.check_display(self.root)
+        (self.root / 'run_start.json').write_text(json.dumps(first))
+        with self.assertRaisesRegex(ValueError, 'PATH'):
+            h.check_display(self.root)
+        start['exec_path_from'] = 'env.set'
         (self.root / 'run_start.json').write_text(json.dumps(start))
         with self.assertRaisesRegex(ValueError, 'run_start'):
             h.check_display(self.root)

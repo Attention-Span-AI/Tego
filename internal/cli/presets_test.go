@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -51,6 +51,9 @@ func TestPresetCombinationsCompile(t *testing.T) {
 		}
 		for _, list := range [][]string{names, pinned} {
 			extends := "[" + strings.Join(list, ", ") + "]"
+			if (slices.Contains(list, "tego/nix-dev-shell") || slices.Contains(list, "tego/nix-dev-shell@1")) && !slices.ContainsFunc(list, func(n string) bool { return strings.HasPrefix(n, "tego/no-secrets") }) {
+				continue // the dev-shell preset is used beside tego/no-secrets: alone it names no PATH (TestNixDevShellAloneNeedsPath)
+			}
 			t.Run(extends, func(t *testing.T) {
 				f := presetContract(t, extends)
 				code, _, errs := run(t, "compile", f, "--offline")
@@ -69,7 +72,7 @@ func TestUnknownPresetListsTheKnownOnes(t *testing.T) {
 	for _, name := range []string{"tego/no-secret", "tego/no-prod@2"} {
 		f := presetContract(t, name)
 		code, _, errs := run(t, "compile", f, "--offline")
-		want := "the built-in profiles are tego/ci, tego/ci@1, tego/no-prod, tego/no-prod@1, tego/no-secrets, tego/no-secrets@1, tego/repo-only-writes, tego/repo-only-writes@1"
+		want := "the built-in profiles are tego/ci, tego/ci@1, tego/nix-dev-shell, tego/nix-dev-shell@1, tego/no-prod, tego/no-prod@1, tego/no-secrets, tego/no-secrets@1, tego/repo-only-writes, tego/repo-only-writes@1"
 		if code != identity.ExitFinding || !strings.Contains(errs, "agent.yaml:3:") || !strings.Contains(errs, "[extends-not-found]") || !strings.Contains(errs, want) {
 			t.Errorf("%s: exit %d\n%s", name, code, errs)
 		}
@@ -200,7 +203,8 @@ func TestCompileMerged(t *testing.T) {
 // TestPresetsAloneRefuse: a contract that writes no net:, fs: or env: of its own gets each preset's whole rule
 // from the preset, so nothing the test contract states can stand in for the preset's. Under tego/no-prod the merged
 // contract carries net: {} and its table refuses a connect and a datagram to any host (a net: section with no
-// entry, SEMANTICS §1; were the section dropped, every IP would be allowed); under tego/repo-only-writes every write
+// entry, SEMANTICS §1; without the preset the default section does the same, ADR 0179, and --json says which of the
+// two it is); under tego/repo-only-writes every write
 // but /dev/null is refused; under tego/no-secrets env.pass is the preset's allow-list alone. Each preset is checked
 // alone and with the other two, by name and by pin.
 func TestPresetsAloneRefuse(t *testing.T) {
@@ -230,14 +234,15 @@ func TestPresetsAloneRefuse(t *testing.T) {
 			if code != identity.ExitOK || json.Unmarshal([]byte(js), &table) != nil {
 				t.Fatalf("exit %d\n%s", code, errs)
 			}
-			if table.NetUnrestricted == tc.net || len(table.Net) != 0 {
-				t.Errorf("net_unrestricted %v with %d entries; tego/no-prod merged: %v", table.NetUnrestricted, len(table.Net), tc.net)
+			// Without tego/no-prod the contract has the default section (ADR 0179), which refuses as the preset's does.
+			if table.NetUnrestricted || len(table.Net) != 0 || table.NetDefault == tc.net {
+				t.Errorf("net_unrestricted %v net_default %v with %d entries; tego/no-prod merged: %v", table.NetUnrestricted, table.NetDefault, len(table.Net), tc.net)
 			}
 			if got := table.EnvPass != nil; got != tc.env || (tc.env && len(table.EnvPass) != 25) {
 				t.Errorf("env_pass %v; tego/no-secrets merged: %v", table.EnvPass, tc.env)
 			}
 			code, merged, errs := run(t, "compile", "agent.yaml", "--offline", "--merged")
-			if code != identity.ExitOK || strings.Contains(merged, "\nnet: {}\n") != tc.net || strings.Contains(merged, "\nnet:\n") {
+			if code != identity.ExitOK || !strings.Contains(merged, "\nnet: {}\n") || strings.Contains(merged, "\nnet:\n") {
 				t.Errorf("--merged, tego/no-prod merged %v: exit %d\n%s%s", tc.net, code, merged, errs)
 			}
 			rows := ""

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -48,7 +48,7 @@ func writeStatusResources(w io.Writer, snaps []*status.Snapshot, list bool) erro
 	return err
 }
 
-// writeStatusLedger prints one run's ledger line: the size of its events.jsonl and blobs and the record.max_run_bytes
+// writeStatusLedger prints one run's ledger line: the size of its record (events.jsonl or its segments) and blobs and the record.max_run_bytes
 // ceiling it runs under, so a run that never stops shows how far it is from the limit that ends it. A listing does
 // not print it, as it prints no resources line.
 func writeStatusLedger(w io.Writer, snaps []*status.Snapshot, list bool) error {

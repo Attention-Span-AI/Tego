@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package compiledview
 
@@ -594,6 +594,16 @@ func buildNetwork(v *View, d Declaration, f *facts, add func(string, Rule), src 
 	for _, it := range d.Lists[kNetListen] {
 		entry(GroupNetwork, kNetListen, it, "Can accept connections on "+NetTarget(it.Entry), it.Entry, EffectAllow, f.connect())
 	}
+	if d.OwnServers {
+		c := claim{true, TextTegoConnect}
+		if f != nil && f.Tier != backend.TierLandlock {
+			c = claim{false, TextOwnServersTier}
+		}
+		r := Rule{Key: kNetOwn, RuleKey: agent.OwnServersRule, Effect: EffectAllow, Source: src(d.OwnServersPos),
+			Sentence: "Can run its own servers on this computer, on any port, and connect to them"}
+		r.Enforced, r.EnforcedText = f.at(c)
+		add(GroupNetwork, r)
+	}
 	// net.http: the requests tego's model proxy sends on to a model service, decided on each request it holds.
 	for i, h := range d.HTTP {
 		r := Rule{Key: kNetHTTP, Entry: h.Host, Sentence: httpSentence(h), Target: h.Host, Effect: EffectAllow, Source: src(h.Pos)}
@@ -626,6 +636,11 @@ func buildNetwork(v *View, d Declaration, f *facts, add func(string, Rule), src 
 		g.Default, g.Open = "Can connect anywhere, other programs' local sockets included.", true
 	default:
 		g.Default, g.Open = "Can connect to any address. Other programs' local sockets stay closed (see Always on).", true
+	}
+	if d.NetDefault && len(d.Lists[kModels]) > 0 {
+		g.Default = "Cannot connect anywhere but its model hosts. The rules have no net: section; net: {mode: open} would allow every destination."
+	} else if d.NetDefault {
+		g.Default += " The rules have no net: section; net: {mode: open} would allow every destination."
 	}
 	if len(d.HTTP) > 0 {
 		g.Default += " Every other request to its model services is refused."
@@ -822,6 +837,9 @@ func buildEnv(v *View, d Declaration, f *facts, entry func(string, string, Item,
 		}
 		entry(GroupEnv, kEnvPass, it, "Gets "+it.Entry+" from your shell", it.Entry, EffectAllow, claim{true, TextEnvRemoved})
 	}
+	for _, it := range d.Lists[kEnvKeep] {
+		entry(GroupEnv, kEnvKeep, it, "Gets "+it.Entry+" from your shell, even if it looks like a credential", it.Entry, EffectAllow, claim{true, TextEnvRemoved})
+	}
 	for _, it := range d.Lists[kEnvSet] {
 		entry(GroupEnv, kEnvSet, it, "Gets "+it.Entry+", set in its rules", it.Entry, EffectAllow, claim{true, ""})
 	}
@@ -829,10 +847,14 @@ func buildEnv(v *View, d Declaration, f *facts, entry func(string, string, Item,
 		entry(GroupEnv, kEnvDeny, it, "Never gets "+it.Entry, it.Entry, EffectDeny, claim{true, TextEnvRemoved})
 	}
 	g := v.Group(GroupEnv)
-	if d.EnvPassKey {
+	switch {
+	case d.EnvPassKey:
 		g.Default = "Every other variable in your shell, secrets included, is removed before it starts."
-	} else {
+	case f != nil && f.rt.EnvWhole:
 		g.Default, g.Open = "Gets every variable in your shell, secrets included.", true
+	default:
+		// Read as text alone, with no table, the contract is one a person wrote, which a run filters (SEMANTICS §9).
+		g.Default = "Gets every variable in your shell except those that look like credentials (keys, tokens, passwords), which are removed before it starts."
 	}
 }
 
@@ -926,7 +948,7 @@ func protectedFileRules(d Declaration, f *facts, add func(string, Rule), src fun
 	if present, keys, c := f.builtInDenyWrite(); present || (f == nil && len(d.Lists[kFSWrite]) > 0) {
 		ok, text := f.at(c)
 		r := Rule{
-			Key: "built-in.deny_write", Sentence: "Can never change files that would run code outside the agent: git hooks, shell startup files and agent settings",
+			Key: "built-in.deny_write", Sentence: "Can never change files that would run code outside the agent: git hooks, shell startup files, agent settings and the user's systemd units",
 			Effect: EffectDeny, Enforced: ok, EnforcedText: text,
 		}
 		if f == nil {
@@ -1044,6 +1066,8 @@ func RuleKey(key, entry string) string {
 		return key + "[" + entry + "]"
 	case kNetAllow, kNetAsk:
 		return "net[" + entry + "]"
+	case kNetListen:
+		return key + "[" + entry + "]" // agent.ListenRule.RuleName
 	}
 	return ""
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -11,6 +11,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/buildinfo"
 	"github.com/attention-span-ai/tego/internal/contracts"
 	"github.com/attention-span-ai/tego/internal/guide"
+	"github.com/attention-span-ai/tego/internal/handoff"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
 
@@ -45,12 +46,21 @@ func guideInputs(m *config.Machine, root, anchor string) func(context.Context) g
 	}
 }
 
-// selfExecutable is os.Executable; a variable for tests.
-var selfExecutable = os.Executable
+// selfExecutable is controlFile; a variable for tests.
+var selfExecutable = controlFile
+
+// controlFile is the file of this tego-control: the one its sealed copy was made from after a handoff, since the copy
+// names no folder; else os.Executable.
+func controlFile() (string, error) {
+	if from := handoff.CopiedFrom(); from != "" {
+		return from, nil
+	}
+	return os.Executable()
+}
 
 // tegoBinary is the tego a person gets by typing tego: the first regular, executable file named tego in an absolute
-// folder of path; else the tego beside this tego-control, when this process runs from its file (after a handoff it
-// runs from a sealed copy, which names no folder); else "". It starts nothing and follows links as exec does.
+// folder of path; else the tego beside this tego-control (controlFile), which the service's PATH may not lead to; else
+// "". It starts nothing and follows links as exec does.
 func tegoBinary(path string, self func() (string, error)) string {
 	for _, dir := range filepath.SplitList(path) {
 		if !filepath.IsAbs(dir) {

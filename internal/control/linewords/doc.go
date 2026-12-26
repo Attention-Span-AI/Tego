@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package linewords is the dashboard's glossary for ledger lines: a label for each record payload key, and plain
 // words for the values a person cannot read as written (reason codes, sources, verdicts, holds, gap whys, the kernel
@@ -15,6 +15,7 @@
 //
 // It is pure: no I/O, no clock, no lookups of users or hosts (Who takes the name lookup from its caller).
 //
-// Imports: the standard library only.
-// Must not import: anything of this module (it sits below internal/control/ledgerview and internal/control/web).
+// Imports: the standard library and pkg/policy/credshape (the token shapes, the one list a run's environment is
+// checked against too).
+// Must not import: anything else of this module (it sits below internal/control/ledgerview and internal/control/web).
 package linewords

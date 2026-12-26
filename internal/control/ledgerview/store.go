@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -45,6 +45,9 @@ type Store struct {
 	anchor         string
 	// bg is set while the background Snapshot a LoadNow handed a big read to runs, so at most one does.
 	bg bool
+	// room is the last count of the disk the runs take, and counting is set while another is made (RunsRoom).
+	room     ledger.RunsRoom
+	counting bool
 
 	// internMu guards intern alone: runs are decoded in parallel outside mu (read), and each line takes it once.
 	internMu sync.Mutex

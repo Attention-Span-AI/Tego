@@ -1,10 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -60,6 +61,15 @@ func TestVerifyAlongIsVerify(t *testing.T) {
 			return bytes.Join(append(lines[:3:3], lines[2:]...), nil)
 		})},
 		{name: "empty record", mutate: edit(func([]byte) []byte { return nil })},
+		{name: "a newer version's line", mutate: func(t *testing.T, dir string) {
+			t.Helper()
+			spliceVersionLine(t, dir, 2, "2", `"run":"`+testRef.ID+`","kind":"hologram","ts":"2031-01-01T00:00:00Z"`)
+		}},
+		{name: "split into segments", mutate: func(t *testing.T, dir string) {
+			t.Helper()
+			b := recordOf(t, dir)
+			writeSegmented(t, dir, b, lineCuts(b)[:2])
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir, anchor := closedRun(t, 3)
@@ -81,8 +91,23 @@ func TestVerifyAlongIsVerify(t *testing.T) {
 			}
 			defer func() { _ = r.Close() }()
 			r.SkipNewerVersions()
-			v := r.VerifyAlong()
-			for range r.Iter() { // a view that reads the whole record, as the receipt does
+			v, b := r.VerifyAlong(), r.Bind()
+			events := iterWords(r) // a view that reads the whole record, as the receipt does
+			// The view and the binder take the event and the check the Verifier made of a line: each must still give what it
+			// gives in a pass of its own.
+			alone, err := OpenReader(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = alone.Close() }()
+			alone.SkipNewerVersions()
+			if want := iterWords(alone); !reflect.DeepEqual(events, want) {
+				t.Errorf("the view beside the checks\n got  %q\n want %q", events, want)
+			}
+			ab := alone.Bind()
+			iterWords(alone)
+			if got, want := b.Bound(), ab.Bound(); fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Errorf("bound beside the Verifier\n got  %+v\n want %+v", got, want)
 			}
 			got, gotErr := v.Finish(context.Background(), a)
 			if !reflect.DeepEqual(got, want) {
@@ -92,6 +117,51 @@ func TestVerifyAlongIsVerify(t *testing.T) {
 				t.Errorf("error\n along  %v\n verify %v", gotErr, wantErr)
 			}
 		})
+	}
+}
+
+// iterWords is what one Iter pass over r yields, event by event and its error, in words.
+func iterWords(r *Reader) []string {
+	var out []string
+	for e, err := range r.Iter() {
+		if err != nil {
+			return append(out, "error: "+err.Error())
+		}
+		line, err := e.MarshalLine()
+		out = append(out, fmt.Sprintf("%s %v", line, err))
+	}
+	return out
+}
+
+// TestOnePassDecodesALineOnce: the chain check, the binding and the view of one pass read each line's JSON once between
+// them, not once each. Decode is nearly all of what a pass allocates, so the count of allocations tells: with both
+// checks a line costs its one decode and the check's few, far from a second decode.
+func TestOnePassDecodesALineOnce(t *testing.T) {
+	const lines = 400
+	dir, _ := closedRun(t, lines)
+	perLine := func(checks bool) float64 {
+		return testing.AllocsPerRun(5, func() {
+			r, err := OpenReader(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = r.Close() }()
+			if checks {
+				r.VerifyAlong()
+				r.Bind()
+			}
+			for _, err := range r.Iter() {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+		}) / lines
+	}
+	view, all := perLine(false), perLine(true)
+	t.Logf("allocations a line: the view alone %.1f, with both checks %.1f", view, all)
+	// Measured: 1.7 times the view (2.0 in a race build), and 3.3 (4.0) when each of the three decodes for itself.
+	if all > view*2.4 {
+		t.Errorf("a pass with both checks allocates %.1f times a line, the view alone %.1f: a line is decoded more than once", all, view)
 	}
 }
 

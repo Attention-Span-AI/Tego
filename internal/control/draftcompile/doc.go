@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package draftcompile bounds compilation of untrusted dashboard drafts. A short
 // admission wait and two slots cap child processes; cancellation and a total
@@ -25,6 +25,10 @@
 // the same references without rebuilding that declaration. Data-object addresses
 // are used only to resolve trusted grammar refs and never enter the digest.
 // Time values use their UTC instant, without process monotonic-clock state.
+//
+// One file is the exception to the ban on the decision engine: compile.go reads the per-entry facts' verdicts from the
+// pure decision core through the one package beside it that names it (ADR 0100 (1a), amendment of 2026-12-17; the
+// depguard rule draftcompile-reads-verdicts).
 //
 // Imports: standard library, gopkg.in/yaml.v3, internal/nextrun,
 // internal/profilesrc, internal/platform/proc, internal/setup, pkg/spec, pkg/policy/execmatch.

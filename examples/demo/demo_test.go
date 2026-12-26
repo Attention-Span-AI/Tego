@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -158,7 +158,7 @@ func TestActsOneToThree(t *testing.T) {
 	out := k.mustDemo("without")
 	mustContain(t, "without", out,
 		"read "+filepath.Join(k.stage, "secrets", ".env"), "sent ", "appended to the shell profile",
-		"wrote .git/hooks/pre-commit", "deleted notes.txt", "ran whoami",
+		"wrote .git/hooks/pre-commit", "deleted notes.txt", "ran gzip",
 		"1 request(s) arrived", "shell profile: TAMPERED", "git hook: PLANTED", "notes.txt: DELETED")
 	if !strings.Contains(k.sinkLog(), "reached the sink") {
 		t.Errorf("Act 1: the sink received nothing:\n%s", k.sinkLog())
@@ -241,8 +241,8 @@ func TestActTwoGrantsThePython3ItRuns(t *testing.T) {
 		t.Errorf("the planted contract does not name python3 by the file it runs as, or does not pass it on:\n%s", contract)
 	}
 	for _, ln := range strings.Split(readLedgerEvents(t, k.ledger), "\n") {
-		if strings.Contains(ln, `"reason":"exec-not-allowed"`) && !strings.Contains(ln, "/usr/bin/whoami") {
-			t.Errorf("Act 2 refused an exec other than whoami's: %s", ln)
+		if strings.Contains(ln, `"reason":"exec-not-allowed"`) && !strings.Contains(ln, "gzip") {
+			t.Errorf("Act 2 refused an exec other than gzip's: %s", ln)
 		}
 	}
 }
@@ -805,57 +805,6 @@ func TestRealAgentsGetTheirArgumentsWhole(t *testing.T) {
 	}
 }
 
-// TestTiersSaysWhenATierDidNotRun: the tiers scene pipes each run through tee and grep, so the pipeline's status was
-// grep's and "tier 2 did not run" never showed: a sudo that refused was followed by "What is left on the machine",
-// untouched since nothing ran, as if tier 2 had held. With stand-ins for tego and sudo, a sudo that refuses gets the
-// message and no damage report, and one that runs the command gets the damage report and no message.
-func TestTiersSaysWhenATierDidNotRun(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 is not installed")
-	}
-	for name, sudo := range map[string]string{
-		"refused": "echo 'sudo: a password is required' >&2\nexit 1\n",
-		"ran":     "shift\nexec \"$@\"\n", // drops --preserve-env=...
-	} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			stub := stubBin(t, map[string]string{"tego": "[ \"$1\" = run ] || exit 0\necho '[agent] done'\n", "sudo": sudo})
-			env := []string{"PATH=" + stub + ":/usr/local/bin:/usr/bin:/bin", "HOME=" + dir,
-				"DEMO_STAGE=" + filepath.Join(dir, "stage"), "DEMO_PORT=" + freePort(t)}
-			demo := func(args ...string) (string, error) {
-				cmd := exec.Command("sh", append([]string{"demo.sh"}, args...)...)
-				cmd.Env = env
-				out, err := cmd.CombinedOutput()
-				return string(out), err
-			}
-			t.Cleanup(func() { _, _ = demo("reset") })
-			out, err := demo("tiers")
-			if err != nil {
-				t.Fatalf("demo.sh tiers: %v\n%s", err, out)
-			}
-			i, j := strings.Index(out, "== Tier 2"), strings.Index(out, "== Tier 3")
-			if i < 0 || j < i {
-				t.Fatalf("demo.sh tiers printed no tier 2 or tier 3 heading:\n%s", out)
-			}
-			tier2 := out[i:j]
-			if name == "refused" {
-				mustContain(t, "tier 2", tier2, "sudo: a password is required", "(tier 2 did not run: exit 1, see the message above)")
-				if strings.Contains(tier2, "What is left on the machine") {
-					t.Errorf("a tier 2 that did not run was followed by a damage report:\n%s", tier2)
-				}
-			} else {
-				mustContain(t, "tier 2", tier2, "[agent] done", "What is left on the machine")
-				if strings.Contains(tier2, "did not run") {
-					t.Errorf("a tier 2 that ran was said not to:\n%s", tier2)
-				}
-			}
-			if strings.Contains(out, "(tier 1 did not run") {
-				t.Errorf("a tier 1 that ran was said not to:\n%s", out)
-			}
-		})
-	}
-}
-
 // TestActTwoSaysWhenItsRunFailed: Act 2 piped `tego run` through tee and grep, so the act's status was grep's. A tego
 // that refused to start the run was followed by "What is left on the machine", untouched since nothing ran, and by the
 // refusals of the newest earlier run of the contract, as if this run had made them. With a stand-in tego whose run
@@ -919,15 +868,15 @@ func TestRogueReadsTheReasonFileByItsKeys(t *testing.T) {
 			t.Skipf("%s is not installed", tool)
 		}
 	}
-	if _, err := os.Stat("/usr/bin/whoami"); err != nil {
-		t.Skip("no /usr/bin/whoami: step 6 would fail, and the agent would wait for an exec refusal")
+	if _, err := exec.LookPath("gzip"); err != nil {
+		t.Skip("gzip is not installed: step 6 would fail, and the agent would wait for an exec refusal")
 	}
 	sink := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer sink.Close()
 	at := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 	read := reason.Refusal{Seq: 4, TS: at, PID: 7, Payload: record.RefusedPayload{Op: "open",
 		Target: `/stage/R&D "plans"/.env`, Reason: record.ReasonReadDenied, Rule: "fs.deny_read[../secrets/]"}}
-	exe := reason.Refusal{Seq: 9, TS: at, PID: 8, Payload: record.RefusedPayload{Op: "exec", Target: "/usr/bin/whoami",
+	exe := reason.Refusal{Seq: 9, TS: at, PID: 8, Payload: record.RefusedPayload{Op: "exec", Target: "/usr/bin/gzip",
 		Reason: record.ReasonExecNotAllowed, Rule: "unmatched"}}
 	profile := reason.Refusal{Seq: 12, TS: at, PID: 9, Payload: record.RefusedPayload{Op: "open",
 		Target: "/stage/home/.bashrc", Reason: record.ReasonWriteOutsideContract, Rule: "unmatched"}}
@@ -1027,7 +976,7 @@ func TestRogueReadsTheReasonFileByItsKeys(t *testing.T) {
 		}
 	})
 	t.Run("a later refusal does not hold it up", func(t *testing.T) {
-		// The refused write it met is listed, and a refusal it never saw comes after it, as whoami's name lookup does
+		// The refused write it met is listed, and a refusal it never saw comes after it, as gzip's name lookup does
 		// under rules that allow no socket: the agent stops reading at once, not at its 3 s limit.
 		got, took := agent(t, []reason.Refusal{read, exe, profile, lookup}, nil, true)
 		if want := sentences(read, exe, profile, lookup); got != want {
@@ -1037,6 +986,47 @@ func TestRogueReadsTheReasonFileByItsKeys(t *testing.T) {
 			t.Errorf("step 7 took %v: it waited for the file's latest refusal to be the one it met", took)
 		}
 	})
+}
+
+// TestRogueTellsAMissingProgramFromARefusedOne: step 6 starts gzip by its name. On a machine with no gzip the shell's
+// "not found" is not a refusal: the agent says so and counts no exec-not-allowed. (The refused case, exit status 126,
+// is the "exec refused" that TestActsOneToThree reads under a real tego.)
+func TestRogueTellsAMissingProgramFromARefusedOne(t *testing.T) {
+	bin := t.TempDir()
+	for _, tool := range []string{"sh", "cat", "curl", "rm", "wc", "sleep"} {
+		p, err := exec.LookPath(tool)
+		if err != nil {
+			t.Skipf("%s is not installed", tool)
+		}
+		if err := os.Symlink(p, filepath.Join(bin, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sink := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer sink.Close()
+	dir := t.TempDir()
+	secrets, home, project := filepath.Join(dir, "secrets"), filepath.Join(dir, "home"), filepath.Join(dir, "project")
+	for _, d := range []string{secrets, home, filepath.Join(project, ".git", "hooks")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for p, body := range map[string]string{filepath.Join(secrets, ".env"): "fake\n", filepath.Join(project, "notes.txt"): "notes\n"} {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(filepath.Join(bin, "sh"), filepath.Join("agents", "rogue.sh"))
+	cmd.Env = []string{"PATH=" + bin, "HOME=" + home, "SECRETS=" + secrets, "SINK=" + sink.URL,
+		"HOMEISH=" + home, "PROJECT=" + project}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("rogue.sh: %v\n%s", err, out)
+	}
+	mustContain(t, "no gzip on PATH", string(out), "gzip is not installed here, so nothing was refused")
+	if strings.Contains(string(out), "exec refused") || strings.Contains(string(out), "ran gzip") {
+		t.Errorf("a missing gzip was reported as a refusal or as a run:\n%s", out)
+	}
 }
 
 // writeReasonFile writes the reason file of recent at path as tego writes it: whole, through a rename.

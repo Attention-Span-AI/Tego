@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 /* The optional frame contains evidence and navigation, never a second page. */
 .gf { display: grid; gap: var(--space-5); min-width: 0; }
 .gf-rail { background: var(--c-surface); border: var(--line) solid var(--c-border); border-radius: var(--radius-lg); padding: var(--space-4); }
@@ -23,6 +23,7 @@
 .gf-question .cli { margin: 0; min-width: 0; }
 .gf-question .cli code { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 .gf-status { border-left: var(--meter-h) solid var(--c-control); padding: var(--space-2) var(--space-3); color: var(--c-text2); }
+.gf-status p::first-letter { text-transform: uppercase; } /* the words are tego setup's, which says them after a label */
 .gf-status[data-state="blocked"], .gf-status[data-state="not-known"] { border-color: var(--c-danger); }
 .gf-bar { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; padding: var(--space-3) 0; border-top: var(--line) solid var(--c-border); }
 .gf-bar noscript { flex-basis: 100%; }

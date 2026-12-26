@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -72,6 +72,9 @@ func cmdStop() Command {
 					"omit it for the machine's stop_grace", codeUsage)
 				return identity.ExitUsage // R25: usage error
 			}
+			if refuseInsideRun("stop", "cannot stop a run, its own included (that one ends when the agent's command ends)", stderr) {
+				return identity.ExitError
+			}
 			if byAgent {
 				return runStopAgent(ctx, agentName, grace, stdout, stderr)
 			}
@@ -121,8 +124,9 @@ func runStopAgent(ctx context.Context, name string, requested time.Duration, std
 	return identity.ExitOK
 }
 
-// runStop is the in-process body of stop. ref is the run's id, whole or abbreviated (runIDUnder); every line
-// it prints names the whole id. requested is --grace, 0 when it was not given.
+// runStop is the in-process body of stop. ref is the run's id, whole or abbreviated (runIDUnder), or the session's
+// name; every line it prints names the whole id, or the name when that was given (saidByName). requested is --grace, 0
+// when it was not given.
 func runStop(ctx context.Context, ref string, requested time.Duration, stdout, stderr io.Writer) (code int) {
 	m, cds, err := loadMachine(config.TrustWarn)
 	writeConfigDiagnostics(stderr, cds)
@@ -147,6 +151,7 @@ func runStop(ctx context.Context, ref string, requested time.Duration, stdout, s
 	if root == "" {
 		return code
 	}
+	stdout = saidByName(stdout, ref, root, runID)
 	// An adoption (ADR 0055) is released, never stopped: its lock is its adopter's, which can be a
 	// guard holding other adoptions that a SIGTERM would end too, and its agent is the operator's own process, which
 	// no stop kills (--grace has nothing to bound). Its record is root's, so a stop by another user goes on below

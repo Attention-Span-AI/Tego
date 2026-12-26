@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -47,7 +47,7 @@ var knownReaders = []struct{ prefix, dir string }{
 // hooksStep is the full gate's tegotesthooks line in scripts/precommit.sh, hooksDir a directory on it and hooksTag a
 // test file behind that tag: the patterns of scripts/precommit_test.sh's item 21e.
 var (
-	hooksStep = regexp.MustCompile(`(?m)^[ \t]*pc_add tests unit "unit tests \(-tags tegotesthooks\)".*$`)
+	hooksStep = regexp.MustCompile(`(?m)^[ \t]*pc_add tests hooks "unit tests \(-tags tegotesthooks\)".*$`)
 	hooksDir  = regexp.MustCompile(`\./[A-Za-z0-9_/.-]+/`)
 	hooksTag  = regexp.MustCompile(`(?m)^//go:build .*tegotesthooks`)
 )

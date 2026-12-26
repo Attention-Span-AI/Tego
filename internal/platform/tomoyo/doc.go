@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package tomoyo checks the calling thread's TOMOYO domain and never-updated
 // policy line afresh. No policy observation is kept between checks or runs.

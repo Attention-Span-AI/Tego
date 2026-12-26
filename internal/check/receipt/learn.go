@@ -1,10 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package receipt
 
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -26,6 +27,23 @@ func (b *builder) learnWithheld(e *record.Event, p *payload) string {
 		return ""
 	}
 	return b.learned.Run
+}
+
+// SocketWords is the sentence beside a refused connect to a socket the built-in list names: what reaching it would
+// have given the run, in the words the line carries. For an IP address it is what the line says of the address (one the
+// lookups of an allowed name did not return) and what to do. "" for any other refusal.
+func (rc *Receipt) SocketWords(r Refusal) string {
+	switch {
+	case r.What == "":
+		return ""
+	case strings.HasPrefix(r.Target, "unix:"):
+		return "That socket is " + r.What + "."
+	case r.What == record.WhatOutsidePort:
+		return "That is " + r.What + ". The agent reaches its own servers only; to let it reach this one too, name the address in net.allow."
+	case r.What == record.WhatCut:
+		return "That is " + r.What + ". Another program took the port at that moment, or this computer sends it elsewhere; start the server on another port."
+	}
+	return "That is " + r.What + ". If the program meant such a name, run it again; if the name's answers keep changing, allow the service's address range."
 }
 
 // LearnWords is the sentence beside a refused destination on the terminal and

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -12,6 +12,7 @@ import (
 // A CI host can run containers beside Tego. Storage of an unrelated container
 // is not backing of a Tego binary on the host's disk.
 func TestCompileContainerHostMountTables(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, storage string
 		rootless      bool

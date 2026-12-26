@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulefile
 
@@ -628,7 +628,11 @@ func (j *journal) runsIn(ctx context.Context, gone []string) (map[string]bool, t
 		}
 		runs[n] = true
 		at, ok := mintTime(n)
-		if ts, read := j.runStart(n); read && (!ok || ts.Before(at)) {
+		ts, read, err := j.runStart(n)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		if read && (!ok || ts.Before(at)) {
 			at, ok = ts, true
 		}
 		if ok && (oldest.IsZero() || at.Before(oldest)) {
@@ -657,28 +661,35 @@ func mintTime(id string) (time.Time, bool) {
 }
 
 // runStart is the time of run_start, the first line of the run directory name's record (the first segment's first line when it is split), as the dashboard reads a
-// run's start (readStart).
-func (j *journal) runStart(name string) (time.Time, bool) {
-	d, err := j.root.Openat2(name, &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC,
-		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_BENEATH})
+// run's start (readStart). known is false when the run has no start yet or none that reads (no record, an empty or
+// unfinished first line, a first line that is no run_start); any other failure to look is an error, so a prune that
+// cannot read a run's start removes nothing.
+func (j *journal) runStart(name string) (at time.Time, known bool, err error) {
+	d, err := openFolder(j.root, name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return time.Time{}, false, nil
+	}
 	if err != nil {
-		return time.Time{}, false
+		return time.Time{}, false, fmt.Errorf("the start of run %s cannot be read: %w", name, err)
 	}
 	defer func() { _ = d.Close() }() // read-only
 	f, err := ledger.OpenStreamAt(d, name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return time.Time{}, false, nil
+	}
 	if err != nil {
-		return time.Time{}, false
+		return time.Time{}, false, fmt.Errorf("the start of run %s cannot be read: %w", name, err)
 	}
 	defer func() { _ = f.Close() }() // read-only
 	first, ok := lineAt(f, 0)
 	if !ok {
-		return time.Time{}, false
+		return time.Time{}, false, nil
 	}
 	e, err := record.Decode(first)
 	if err != nil || e.Kind != record.KindRunStart || e.TS.IsZero() {
-		return time.Time{}, false
+		return time.Time{}, false, nil
 	}
-	return e.TS, true
+	return e.TS, true, nil
 }
 
 // pruneBlobs removes the files in blobs/ that no line left names, once their modification time is before o.Before:

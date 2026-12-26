@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -23,6 +23,7 @@ import (
 // browser; and UNSAFE, which keeps the placeholders in place of a line, matches exactly the characters
 // record.Printable escapes for a terminal. The script is served as JavaScript.
 func TestTwinJSRules(t *testing.T) {
+	t.Parallel()
 	js, err := os.ReadFile("static/twin.js")
 	if err != nil {
 		t.Fatal(err)
@@ -160,7 +161,7 @@ func runTwin(t *testing.T, cmd string, steps []twinStep) []twinState {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in, err := json.Marshal(map[string]any{"src": string(src), "cmd": cmd, "placeholders": cmd + " <exec|net|path> <value>", "steps": steps})
+	in, err := json.Marshal(map[string]any{"src": string(src), "cmd": cmd, "placeholders": cmd + " <exec|net|path|read|write> <value>", "steps": steps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +193,7 @@ func TestTwinJSWritesOnlyChanges(t *testing.T) {
 		{cmd + " exec curl", 1, true},
 		{cmd + " exec curl", 2, false},
 		{cmd + " net curl", 3, true},
-		{cmd + " <exec|net|path> <value>", 4, false},
+		{cmd + " <exec|net|path|read|write> <value>", 4, false},
 	}
 	for i := range want {
 		if got[i] != want[i] {
@@ -219,7 +220,7 @@ func TestTwinJSQuotesAsGo(t *testing.T) {
 	}
 	got := runTwin(t, cmd, steps)
 	for i, v := range values {
-		want := cmd + " <exec|net|path> <value>"
+		want := cmd + " <exec|net|path|read|write> <value>"
 		if strings.TrimSpace(v) != "" && record.Printable(v) == v {
 			want = cmd + " " + changeWords("exec", v, "")
 		}
@@ -236,7 +237,7 @@ func TestTwinJSQuotesAsGo(t *testing.T) {
 // against the terminal's folder and block a file the form never named.
 func TestTwinJSWritesWhatTheFormDoes(t *testing.T) {
 	cmd := "tego block " + harmRun
-	placeholders := cmd + " <exec|net|path> <value>"
+	placeholders := cmd + " <exec|net|path|read|write> <value>"
 	cases := []struct{ kind, value, limit, span, want string }{
 		{"exec", "-x", "run", "", cmd + " exec -- -x"},
 		{"exec", " -bash ", "15m", "", cmd + " exec --for 15m -- -bash"},

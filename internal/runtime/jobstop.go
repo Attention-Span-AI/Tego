@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -14,6 +14,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"github.com/attention-span-ai/tego/internal/runtime/launch"
+	"github.com/attention-span-ai/tego/internal/runtime/supervisor"
 )
 
 // stopPoll is the backstop of followStops: SIGCHLD is coalesced and can be taken by another subscriber, so the
@@ -25,6 +26,9 @@ const stopPoll = 250 * time.Millisecond
 // as if tego had been continued. A stop that did happen freezes this timer with everything else, and a SIGCONT
 // and the timer both ready on waking resume the agent the same way.
 const stopSettle = time.Second
+
+// goOnQuiet is how long goOn does not repeat its line: a person who holds Ctrl-Z down would fill the agent's screen.
+const goOnQuiet = 2 * time.Second
 
 // startStopFollower starts followStops for a run whose agent shares a terminal with tego (term non-nil), as a member
 // of the run's group. A run without one (a pipe, a file, a detached service) is left as it was.
@@ -41,11 +45,12 @@ func (r *runner) startStopFollower(ctx context.Context, term *sharedTerminal) {
 // When the agent's main process stops, answerStop stops tego the same way so the shell sees its job stopped, and
 // resumes the agent once tego is continued (fg or bg).
 //
-// It is terminal plumbing and nothing else: it records nothing, starts no stop_grace and asks the supervisor
-// nothing. A launcher that ignores SIGTSTP never follows: tier 2's, which must not stop because its fanotify
-// listener answers for the host (HoldJobControl, E40), and one started with it ignored, which asked not to stop.
+// It is terminal plumbing and nothing else: it records nothing and starts no stop_grace. A launcher that ignores SIGTSTP
+// never follows. Tier 2's must not stop, because its fanotify listener answers for the host (HoldJobControl, E40): it lets
+// the agent go on instead (goOn). One started with SIGTSTP ignored asked not to stop, and leaves the agent as it is.
 func (r *runner) followStops(ctx context.Context, term *sharedTerminal) {
-	if signal.Ignored(syscall.SIGTSTP) {
+	held := launch.HoldsJobControl()
+	if !held && signal.Ignored(syscall.SIGTSTP) {
 		return
 	}
 	chld := make(chan os.Signal, 1)
@@ -56,12 +61,17 @@ func (r *runner) followStops(ctx context.Context, term *sharedTerminal) {
 	defer signal.Stop(cont)
 	tick := time.NewTicker(stopPoll)
 	defer tick.Stop()
+	var told time.Time // when goOn last wrote its line
 	for {
 		sig, err := r.child.TakeStop()
 		if err != nil {
 			return // the agent has exited (or its pidfd is closed): nothing is left to follow
 		}
-		if sig != 0 {
+		switch {
+		case sig == 0:
+		case held:
+			told = r.goOn(term, sig, told)
+		default:
 			r.answerStop(ctx, term, sig, cont)
 		}
 		select {
@@ -78,10 +88,63 @@ func (r *runner) followStops(ctx context.Context, term *sharedTerminal) {
 // one, are left as they were. It puts back the modes saved before the agent ran (the shell takes over a terminal
 // in the state the stopped job leaves it), keeps the agent's for later, and stops this process with sig (SIGSTOP
 // if it ignores sig). Continued, and in front again, it gives the terminal back to the agent's process group if
-// that was in front at the stop, puts the agent's modes back, and continues the agent's group; continued in the
-// background (bg) it only continues the agent's group, without touching the terminal.
+// that was in front at the stop, puts the agent's modes back, and continues the agent's group (resume); continued in
+// the background (bg) it only continues the agent's group, without touching the terminal.
 func (r *runner) answerStop(ctx context.Context, term *sharedTerminal, sig syscall.Signal, cont <-chan os.Signal) {
-	answerJobStop(ctx, term, r.child.PID, sig, cont, func() { _ = r.child.Signal(syscall.SIGCONT) })
+	hold := r.holdGroupSignals()
+	defer hold.Release()
+	if launch.StillStopped(r.child.PID) { // not continued while this waited for the hold
+		answerJobStop(ctx, term, r.child.PID, sig, cont, func(agent int, stopped time.Time) { r.resume(agent, stopped, hold) })
+	}
+}
+
+// holdGroupSignals holds the supervisor's signals to process groups (HoldGroupSignals), nil without a supervisor. It is
+// taken after a stop of the agent and kept until the agent goes on: the signal that stopped it may still be on its way to
+// its other processes.
+func (r *runner) holdGroupSignals() *supervisor.GroupHold {
+	if r.sup == nil {
+		return nil
+	}
+	return r.sup.HoldGroupSignals()
+}
+
+// resume continues the agent's process group, which this process knew stopped at the time given. All of tego's own group
+// goes on, as at fg: it is the person's job. Any other group is one the agent chose, and may be another job of the same
+// shell: there only the run's processes go on.
+func (r *runner) resume(agent int, stopped time.Time, hold *supervisor.GroupHold) {
+	err := error(syscall.ESRCH)
+	if agent == unix.Getpgrp() {
+		err = unix.Kill(-agent, syscall.SIGCONT)
+	} else if hold != nil {
+		err = hold.Continue(agent)
+	}
+	if err != nil {
+		_ = r.child.Signal(syscall.SIGCONT)
+	}
+	hold.Resumed(agent, stopped)
+}
+
+// goOn continues an agent that Ctrl-Z stopped under a launcher that cannot stop with it: the shell would not get its
+// terminal back, and the person would sit in front of a screen that takes no key. Other stops stay: SIGSTOP is somebody's
+// own, and an agent in the background that uses the terminal would stop again at once. told is when the person last read
+// why, and it returns the new time. The line goes out before the hold: a terminal whose output is stopped (Ctrl-S) keeps the
+// write waiting, and every signal to a process group would wait with it.
+func (r *runner) goOn(term *sharedTerminal, sig syscall.Signal, told time.Time) time.Time {
+	agent, err := unix.Getpgid(r.child.PID)
+	if err != nil || sig != syscall.SIGTSTP {
+		return told
+	}
+	if front, err := term.foreground(); err != nil || front != unix.Getpgrp() && front != agent {
+		return told
+	}
+	if term.out != nil && time.Since(told) >= goOnQuiet {
+		_, _ = term.out.WriteString("\r\ntego: Ctrl-Z cannot pause a run at this level, so the agent goes on.\r\n")
+		told = time.Now()
+	}
+	hold := r.holdGroupSignals()
+	defer hold.Release()
+	r.resume(agent, time.Now(), hold)
+	return told
 }
 
 // JobControl lets a waiting CLI parent follow the launcher's stops with the same terminal protocol as a run.
@@ -108,12 +171,17 @@ func (j *JobControl) Follow(ctx context.Context, pid int, sig syscall.Signal) {
 	if !launch.StillStopped(pid) {
 		return
 	}
-	answerJobStop(ctx, j.term, pid, sig, j.cont, func() { _ = unix.Kill(pid, syscall.SIGCONT) })
+	answerJobStop(ctx, j.term, pid, sig, j.cont, func(launcher int, _ time.Time) {
+		if err := unix.Kill(-launcher, syscall.SIGCONT); err != nil {
+			_ = unix.Kill(pid, syscall.SIGCONT)
+		}
+	})
 }
 
 // answerJobStop is shared by the direct agent follower and the outer scope parent. Without a terminal, an outer
-// parent still follows its child's stop so a supervisor observing the parent sees that the job is stopped.
-func answerJobStop(ctx context.Context, term *sharedTerminal, pid int, sig syscall.Signal, cont <-chan os.Signal, resume func()) {
+// parent still follows its child's stop so a supervisor observing the parent sees that the job is stopped. resume
+// continues the stopped child's process group, which it is given with the time just before this process stopped itself.
+func answerJobStop(ctx context.Context, term *sharedTerminal, pid int, sig syscall.Signal, cont <-chan os.Signal, resume func(group int, stopped time.Time)) {
 	own := unix.Getpgrp()
 	agent, err := unix.Getpgid(pid)
 	if err != nil {
@@ -154,6 +222,7 @@ func answerJobStop(ctx context.Context, term *sharedTerminal, pid int, sig sysca
 	for len(cont) > 0 {
 		<-cont
 	}
+	stopped := time.Now()
 	_ = unix.Kill(os.Getpid(), raise) // a discarded orphan-group stop is bounded by stopSettle
 	settle := time.NewTimer(stopSettle)
 	select {
@@ -179,9 +248,7 @@ func answerJobStop(ctx context.Context, term *sharedTerminal, pid int, sig sysca
 			})
 		}
 	}
-	if err := unix.Kill(-agent, syscall.SIGCONT); err != nil {
-		resume()
-	}
+	resume(agent, stopped)
 }
 
 // jobTerminalChange permits a foreground transfer from the stopped child's group without a background

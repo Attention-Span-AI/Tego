@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package forwarder
 
@@ -65,6 +65,10 @@ type exchange struct {
 	// asked is the request having waited for a person's approval (askExchange): only then is a route moved meanwhile a
 	// reason not to send it (ADR 0127 §4).
 	asked bool
+	// askID is the id of the question a person answered with an approval of this request: its ssl_request line names it
+	// (ask_id, record revision 43), the one line written for an approved request after the answer. Empty for a request
+	// nobody was asked about, and for one that shared the answer of an earlier request (it is never sent).
+	askID string
 }
 
 // event builds the common fields every event of this listener carries. Seq, id and prev belong to the
@@ -125,6 +129,9 @@ func (l *Listener) requestEvent(x *exchange) *record.Event {
 	l.setPayload(ev, &payload, x.body, x.truncated, x.truncated, func() {
 		payload.Truncated, payload.WireSize = true, int(x.sentSize())
 	})
+	if x.askID != "" {
+		_ = ev.SetAskID(x.askID) // the payload is a JSON object made just above
+	}
 	return ev
 }
 

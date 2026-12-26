@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -16,6 +16,7 @@ import (
 	"syscall"
 
 	"github.com/attention-span-ai/tego/internal/ledger"
+	"github.com/attention-span-ai/tego/pkg/spec/record"
 
 	"github.com/attention-span-ai/tego/internal/platform/startphase"
 
@@ -122,7 +123,7 @@ func (r *runner) prepareEnforcement(ctx context.Context) error {
 	h, err := r.deps.Enforce.Prepare(ctx, rows, ref)
 	endEnforce()
 	if err != nil {
-		return fmt.Errorf("runtime: prepare %s: %w", r.deps.Enforce.Tier(), err)
+		return explainPrepare(fmt.Errorf("runtime: prepare %s: %w", r.deps.Enforce.Tier(), err))
 	}
 	r.handle = h
 	if err := validateBaselineLaunch(r.rt, r.deps.Config, recordsOnly(h)); err != nil {
@@ -210,6 +211,33 @@ func (r *runner) runResolvers() []netip.AddrPort {
 	return r.resolvers
 }
 
+// recordedResolvers is the machine's resolvers as run_start records them (run_start.resolvers, record revision 43), as
+// canonical address:port: the list runResolvers took when something has asked for it, else the machine config's, read
+// now. A run whose DNS mode gives the agent no system resolver (net.dns.mode off or broker) has none in runResolvers, and
+// is refused a query to the machine's resolver all the same, so the record names it for a reader to know the refusal for
+// what it was. At most record.MaxResolvers, none twice.
+func (r *runner) recordedResolvers() []string {
+	eps := r.resolvers
+	if !r.resolversRead {
+		if r.deps.Config == nil {
+			return nil // no machine config to name them: the launcher always has one
+		}
+		eps = r.resolverEndpoints()
+	}
+	var out []string
+	for _, ep := range eps {
+		s := netip.AddrPortFrom(ep.Addr().Unmap(), ep.Port()).String()
+		if ep.Port() == 0 || slices.Contains(out, s) {
+			continue
+		}
+		if len(out) == record.MaxResolvers {
+			break
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
 // stageExe is the binary the launcher execs as the child stage: the caller's Launcher.Exe, or "" for the
 // default, /proc/self/exe (launch.Launcher).
 func (r *runner) stageExe() string {
@@ -237,12 +265,11 @@ func splitCgroupPath(abs string) (mount, rel string) {
 	if abs == "" {
 		return "", ""
 	}
-	if strings.HasPrefix(abs, std) {
-		rel = strings.TrimPrefix(abs, std)
-		if rel == "" {
-			rel = "/"
+	if rest, ok := strings.CutPrefix(abs, std); ok && (rest == "" || rest[0] == '/') {
+		if rest == "" {
+			rest = "/"
 		}
-		return std, rel
+		return std, rest
 	}
 	return "", abs
 }

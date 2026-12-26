@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -30,7 +30,7 @@ func TestAFloodedLaneLeavesTheOthersRoom(t *testing.T) {
 }
 
 // TestTheSupervisorLaneWaitsThenDrops: a producer of the supervisor lane waits for room, which slows the
-// agent whose notification it is carrying, and drops only after supervisorBacklogWait.
+// agent whose notification it is carrying, and drops only after backlogWait.
 func TestTheSupervisorLaneWaitsThenDrops(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		q := NewQueue(1)
@@ -52,8 +52,8 @@ func TestTheSupervisorLaneWaitsThenDrops(t *testing.T) {
 		}
 		// The lane holds event 2 again; nobody reads, so the next one waits, then drops.
 		sup.Emit(&record.Event{Seq: 3})
-		if waited := time.Since(start); waited < supervisorBacklogWait {
-			t.Fatalf("dropped after %v, want a wait of %v", waited, supervisorBacklogWait)
+		if waited := time.Since(start); waited < backlogWait {
+			t.Fatalf("dropped after %v, want a wait of %v", waited, backlogWait)
 		}
 		if n := q.Dropped(); n != 1 {
 			t.Fatalf("dropped %d, want 1", n)

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Builds the chain vectors' inputs (spec/record/v1/CHAIN.md, ADR 0017, ADR 0146).
 
 Each case below is an input made from the frozen fixture run `../../fixtures/profiles.jsonl` (run_start, one write,
@@ -478,6 +478,66 @@ case("middle-range-renumbered", "§1a: a range of segments deleted and the later
 case("cut-at-a-line-boundary-in-a-sealed-segment", "§1a: lines cut from the end of a sealed segment at a line boundary: chain-broken at the next segment's first line",
      E("mismatch", "chain-broken", lines=2, head_line=1, line=2),
      files={seg(0): nl([A[0], A[1]]), seg(1): nl([A[3]])}, anchor=anchor_for(id_of(A[3])))
+
+# --- A line written by a later build: ADR 0174's optional run_start fields (2026-12-09) ---
+# link_exemptions and derived_execs are new optional members of run_start; the chain check reads members of no
+# payload, so a run_start that holds them chains and anchors as any other.
+nix0 = sub(sub(L0, b'"kernel":', b'"derived_execs":[{"chain":["/nix/store/z-gh-2.106.1/bin/gh","/nix/store/y-bash-5.3p20/bin/bash"],'
+                   b'"entry":"gh","level":"interpreter","path":"/nix/store/y-bash-5.3p20/bin/bash"}],"kernel":'),
+           b'"parsers":', b'"link_exemptions":[{"dev":"253:1","fs_type":"ext4","ino":42,"mode":"0555","mount":"/nix/store","nlink":2,'
+                          b'"path":"/nix/store/x-glibc-2.44-79/lib/ld-linux-x86-64.so.2","protected_hardlinks":"1","site":"loader","uid":0}],"parsers":')
+NIX = chain([nix0, L1, L2])
+case("good-optional-run-start-fields", "§4, §5: a run_start with members a later build added chains and anchors as any line",
+     E("match", "ok", lines=3, head_line=2, anchored=True), nl(NIX), anchor_for(id_of(NIX[2])))
+
+# --- run_start.builtin_rows and the omitted counts (ADR 0174 D5, D2; 2026-12-09) ---
+# The members' bytes are what the real Writer wrote for this payload, as internal/ledger's
+# TestSharedChainVectorWithBuiltInRowsIsWhatTheWriterWrites holds (nested members in the Go struct's order, which is not
+# the alphabetical order vector 157's hand-written ones are in): builtin_rows ["/run/secrets", "/run/secrets.d",
+# "/run/keys", "/var/lib/sops-nix"], derived_execs and link_exemptions as in 157 with derived_execs_omitted 5 and
+# link_exemptions_omitted 3. No chain rule reads a payload member, so the run_start chains and anchors as any line.
+BUILTIN_ROWS = b'"builtin_rows":["/run/secrets","/run/secrets.d","/run/keys","/var/lib/sops-nix"],'
+DERIVED = (b'"derived_execs":[{"entry":"gh","level":"interpreter","path":"/nix/store/y-bash-5.3p20/bin/bash","chain":'
+           b'["/nix/store/z-gh-2.106.1/bin/gh","/nix/store/y-bash-5.3p20/bin/bash"]}],"derived_execs_omitted":5,')
+LINKS = (b'"link_exemptions":[{"site":"loader","path":"/nix/store/x-glibc-2.44-79/lib/ld-linux-x86-64.so.2","dev":"253:1","ino":42,'
+         b'"nlink":2,"uid":0,"mode":"0555","mount":"/nix/store","fs_type":"ext4","protected_hardlinks":"1"}],"link_exemptions_omitted":3,')
+nix1 = sub(sub(sub(L0, b'"capture":', BUILTIN_ROWS + b'"capture":'), b'"kernel":', DERIVED + b'"kernel":'), b'"parsers":', LINKS + b'"parsers":')
+NIX1 = chain([nix1, L1, L2])
+case("good-builtin-rows-and-omitted-counts", "§4, §5: a run_start with builtin_rows and the omitted counts of the two lists chains and anchors as any line",
+     E("match", "ok", lines=3, head_line=2, anchored=True), nl(NIX1), anchor_for(id_of(NIX1[2])))
+# --- Two more optional run_start members of ADR 0174 (2026-12-09): D16's root_only_places and D12's packages ---
+nix2 = sub(sub(L0, b'"parsers":', b'"packages":[{"entry":"package:gcc","files":25,"files_sha256":"' + b"0f" * 32 + b'",'
+                   b'"name":"gcc","not_granted":[{"path":"/nix/store/v-gcc-16.2.0/libexec/gcc/liblto_plugin.so","why":"a shared object, not a program"}],'
+                   b'"packages":[{"dir":"/nix/store/v-gcc-16.2.0","via":"orig-cc"}],"resolved":"/nix/store/w-gcc-wrapper-16.2.0/bin/gcc"}],"parsers":'),
+           b'"stop_grace":', b'"root_only_places":[{"dir":"/run/credentials/systemd-journald.service","fs_type":"tmpfs","mode":"0500",'
+                          b'"mount":"/run/credentials/systemd-journald.service","path":"/run/credentials/systemd-journald.service/sysroot/nix/.ro-store"}],"stop_grace":')
+NIX2 = chain([nix2, L1, L2])
+case("good-toolchain-and-root-only-run-start-fields", "§4, §5: a run_start with root_only_places and packages chains and anchors as any line",
+     E("match", "ok", lines=3, head_line=2, anchored=True), nl(NIX2), anchor_for(id_of(NIX2[2])))
+
+# --- Revision 43: run_start.resolvers, run_start.exec_path and an action line's ask_id (2026-12-10) ---
+# The members' bytes are what the real Writer writes (internal/ledger, TestSharedChainVectorOfRevision43IsWhatTheWriterWrites, which holds vector 160 only; 162 has its own test; 161's fs line is the fixture's own line 1 with an ask_id put in).
+# No chain rule reads a payload member, so both runs chain and anchor as any line.
+nix3 = sub(sub(L0, b'"kernel":', b'"exec_path":["/nix/store/x-gcc-wrapper-16.2.0/bin","/usr/local/bin","","/usr/bin"],"exec_path_from":"inherited","kernel":'),
+           b'"stop_grace":', b'"resolvers":["192.0.2.53:53","[2001:db8::53]:53"],"stop_grace":')
+nix3 = sub(nix3, b'"record_minor":15', b'"record_minor":43')
+NIX3 = chain([nix3, L1, L2])
+case("good-resolvers-and-exec-path-run-start-fields", "§4, §5: a run_start with resolvers and exec_path chains and anchors as any line",
+     E("match", "ok", lines=3, head_line=2, anchored=True), nl(NIX3), anchor_for(id_of(NIX3[2])))
+ASKED = sub(L1, b'"flags":577,', b'"ask_id":"q-00112233445566778899aabbccddeeff","flags":577,')
+ASKED = sub(ASKED, b'"authority":"rule"', b'"authority":"human"')
+NIX4 = chain([sub(L0, b'"record_minor":15', b'"record_minor":43'), ASKED, L2])
+case("good-fs-line-with-ask-id", "§4, §5: an fs line that records what a held open came to, with the ask's id, chains and anchors as any line",
+     E("match", "ok", lines=3, head_line=2, anchored=True), nl(NIX4), anchor_for(id_of(NIX4[2])))
+# 162: the ssl_request line of a model request a person approved names the ask (revision 43 extended to this kind before any build
+# published it). Its member bytes are what the real Writer writes (internal/ledger, TestSharedChainVectorOfAnAskedModelRequestIsWhatTheWriterWrites).
+SSLASKED = (b'{"v":1,"seq":1,"id":"' + ZERO.encode() + b'","prev":"","ts":"2026-09-22T09:00:00.002Z","mono_ns":812347000000,"run":"' + RUN.encode() +
+            b'","agent":"retriever","pid":48212,"tid":0,"cgroup":44821,"kind":"ssl_request","source":"forwarder",'
+            b'"ask_id":"q-00112233445566778899aabbccddeeff","endpoint":"anthropic","host":"api.anthropic.com","method":"POST","path":"/v1/messages",'
+            b'"request_id":"req-1","size":120}')
+NIX5 = chain([sub(L0, b'"record_minor":15', b'"record_minor":43'), SSLASKED, L2])
+case("good-ssl-request-line-with-ask-id", "§4, §5: an ssl_request line of a model request a person approved, with the ask's id, chains and anchors as any line",
+     E("match", "ok", lines=3, head_line=2, anchored=True), nl(NIX5), anchor_for(id_of(NIX5[2])))
 
 CASES = [c for c in CASES if c]
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"html"
 	"os"
 	"path/filepath"
@@ -29,7 +30,13 @@ func learnText(t *testing.T, root, run string) string {
 		t.Fatal(err)
 	}
 	defer func() { _ = r.Close() }()
-	l := learn.New(learn.Options{StateDirs: []string{filepath.Join(root, run), "/run/tego", root}, LeaveLeaksToCaller: true})
+	// The page's view has the machine config, so its learn has an admission check (learn.CompiledAdmission) and a record with
+	// no PATH says its names could not be checked, as the command does; this fixture's record has none, so the check is
+	// never asked.
+	noCompile := func(entries, execPath []string, cwd string) (learn.ExecAdmission, error) {
+		return nil, errors.New("the fixture's record names no PATH, so nothing is compiled")
+	}
+	l := learn.New(learn.Options{StateDirs: []string{filepath.Join(root, run), "/run/tego", root}, LeaveLeaksToCaller: true, Admission: noCompile})
 	for e, err := range r.Iter() {
 		if err != nil {
 			t.Fatal(err)
@@ -42,7 +49,11 @@ func learnText(t *testing.T, root, run string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return p.Contract()
+	text, err := p.Text()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return text
 }
 
 var preRe = regexp.MustCompile(`(?s)<pre class="mono lp-contract"[^>]*>(.*?)</pre>`)
@@ -50,6 +61,7 @@ var preRe = regexp.MustCompile(`(?s)<pre class="mono lp-contract"[^>]*>(.*?)</pr
 // TestLeastPrivilegeTab: the tab shows learn's proposal escaped, the download is the same text as an attachment,
 // and a live run says it is the run so far.
 func TestLeastPrivilegeTab(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	s := newServer(t, root)
 	c := login(t, s)
@@ -90,6 +102,7 @@ func TestLeastPrivilegeTab(t *testing.T) {
 // TestUnusedPermissionsTab: a compiled contract's entry no action used reads "granted but never used"; one the
 // run used reads its counts.
 func TestUnusedPermissionsTab(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	cwd := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(cwd, "out"), 0o755); err != nil {

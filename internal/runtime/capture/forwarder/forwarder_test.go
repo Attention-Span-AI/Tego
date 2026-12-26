@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package forwarder
 
@@ -58,8 +58,8 @@ func (s *fakeSink) forget() {
 	s.events = nil
 }
 
-// waitFor blocks until at least n events of one kind have been emitted, up to the tree's one wait ceiling
-// (testutil.WaitCeiling). The forwarder records an exchange once its response has been streamed, which is after the
+// waitFor blocks until at least n events of one kind have been emitted, up to the test's deadline
+// (testutil.EventuallyErr). The forwarder records an exchange once its response has been streamed, which is after the
 // client's own last read returns, so every assertion about events waits for them rather than racing them.
 func (s *fakeSink) waitFor(t *testing.T, kind record.Kind, n int) []*record.Event {
 	t.Helper()
@@ -152,17 +152,23 @@ func newProviderHarness(t *testing.T, provider string, handler http.HandlerFunc,
 	up := httptest.NewTLSServer(handler)
 	t.Cleanup(up.Close)
 	host, port := hostPort(t, up.Listener.Addr().String())
+	if opts.Transport == nil {
+		opts.Transport = up.Client().Transport
+	}
+	return newEndpointHarness(t, up, agent.ModelEndpoint{Provider: provider, Host: host, Port: port}, opts)
+}
+
+// newEndpointHarness serves a listener for the models[] entry model, whose upstream is up. With no opts.Transport the
+// upstream leg is the one a run builds.
+func newEndpointHarness(t *testing.T, up *httptest.Server, model agent.ModelEndpoint, opts Options) *harness {
+	t.Helper()
 	if opts.Clock == nil {
 		opts.Clock = newClock()
 	}
 	if opts.Rand == nil {
 		opts.Rand = &countingRand{}
 	}
-	if opts.Transport == nil {
-		opts.Transport = up.Client().Transport
-	}
 	opts.Bodies = true
-	model := agent.ModelEndpoint{Provider: provider, Host: host, Port: port}
 	l, err := NewListener(model, opts)
 	if err != nil {
 		t.Fatalf("new listener: %v", err)

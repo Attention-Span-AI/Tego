@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
@@ -231,7 +231,7 @@ func stepDir(at *sys.FD, dir, name, path string, create bool) (*sys.FD, error) {
 	}
 	if err != nil {
 		if flags&unix.O_NOFOLLOW != 0 && isLink(at, name) {
-			return nil, fmt.Errorf("%w: %s", ErrLinkRefused, path)
+			return nil, linkRefused(path)
 		}
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
@@ -245,7 +245,7 @@ func stepDir(at *sys.FD, dir, name, path string, create bool) (*sys.FD, error) {
 		return d, nil
 	case unix.S_IFLNK: // O_PATH|O_NOFOLLOW can hand back the link itself rather than fail
 		_ = d.Close()
-		return nil, fmt.Errorf("%w: %s", ErrLinkRefused, path)
+		return nil, linkRefused(path)
 	}
 	_ = d.Close()
 	return nil, &os.PathError{Op: "open", Path: path, Err: unix.ENOTDIR}
@@ -318,7 +318,7 @@ func openRunDir(dir string, mustExist bool) (d *sys.FD, handTo owner, ok bool, e
 	d, err = sys.Strict(pd.Openat(name, flags|unix.O_CLOEXEC, 0))
 	if err != nil {
 		if nofollow && isLink(pd, name) {
-			return nil, owner{}, false, fmt.Errorf("%w: %s", ErrLinkRefused, dir)
+			return nil, owner{}, false, linkRefused(dir)
 		}
 		return nil, owner{}, false, &os.PathError{Op: "open", Path: dir, Err: err}
 	}
@@ -370,7 +370,7 @@ func openFileAt(at *sys.FD, dir, name string, flags int, create bool) (f *os.Fil
 // symlink the O_NOFOLLOW open refused.
 func openError(at *sys.FD, name, path string, err error) error {
 	if errors.Is(err, unix.ELOOP) && isLink(at, name) {
-		return fmt.Errorf("%w: %s", ErrLinkRefused, path)
+		return linkRefused(path)
 	}
 	return &os.PathError{Op: "open", Path: path, Err: err}
 }

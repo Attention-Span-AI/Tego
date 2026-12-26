@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -176,7 +176,7 @@ func pythonPaths(t *testing.T) (string, string) {
 
 // otherRun runs run B to its end at tier, in a project of its own but under run A's machine config (one person's
 // ledger root, as on a real machine): its agent, answerProbe, tries to connect
-// to run A's ask.sock under host_sockets: true, the widest unix reach a contract
+// to run A's ask.sock under net: {mode: open} and host_sockets: true, the widest unix reach a contract
 // can give. C40 refuses before the broker. A net.allow entry naming the socket is
 // no longer a way to ask for it: compile refuses that entry as a contradiction
 // (ADR 0113, TestBuiltinRefusedAllowIsAContradiction).
@@ -192,6 +192,7 @@ fs:
   write: ["./out/"]
 exec:
   allow: ["/bin/sh", %q, %q]
+net: {mode: open}
 host_sockets: true
 env:
   pass: ["PATH", "HOME"]

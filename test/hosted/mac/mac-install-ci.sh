@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Hosted Mac only. Every invocation is bounded by the workflow as well as the
 # per-operation deadlines below. Never invoke this on the Linux build host.
 # GitHub documents these runner facts (no workflow override is needed):
@@ -27,53 +27,69 @@ terminal() { python3 "$helper" terminal "$@"; }
 collect() { python3 "$helper" collect "$RUNNER_TEMP/mac-ci-scrubbed"; }
 reject() { if grep -qE "$2" "$1"; then echo "CHECK FAILED: $1 contains $2"; exit 1; fi; }
 need() { grep -qE "$2" "$1" || { echo "CHECK FAILED: $1 lacks $2"; exit 1; }; }
+# The Lima the installer brings, and a copy of the same release that only this test uses, before the installer runs.
+own_limactl="$HOME/.local/share/tego/lima/bin/limactl"
+test_limactl="$MAC_CI_TMP/lima/bin/limactl"
+# pinned_limas: downloads both files of the Lima release scripts/install.sh pins, checks each against the installer's sum
+# and against the list Lima publishes with them, and unpacks this chip's file as test_limactl.
+pinned_limas() {
+  local version from chip file sum
+  version=$(sed -n 's/^lima_version=//p' "$installer")
+  from="https://github.com/lima-vm/lima/releases/download/v$version"
+  mkdir -p "$MAC_CI_TMP/lima"
+  /usr/bin/curl -fsSL --retry 3 --max-time 60 "$from/SHA256SUMS" -o "$MAC_CI_TMP/SHA256SUMS"
+  for chip in arm64 x86_64; do
+    file="lima-$version-Darwin-$chip.tar.gz"
+    sum=$(sed -n "s/^lima_sha256_$chip=//p" "$installer")
+    grep -qxF "$sum  $file" "$MAC_CI_TMP/SHA256SUMS" || { echo "CHECK FAILED: the pin of $file is not in Lima's SHA256SUMS"; exit 1; }
+    /usr/bin/curl -fsSL --retry 3 --max-time 600 "$from/$file" -o "$MAC_CI_TMP/$file"
+    printf '%s  %s\n' "$sum" "$MAC_CI_TMP/$file" | /usr/bin/shasum -a 256 -c -
+    if [ "$(uname -m)" = "$chip" ]; then tar -xzf "$MAC_CI_TMP/$file" -C "$MAC_CI_TMP/lima"; fi
+  done
+  test "$("$test_limactl" --version)" = "limactl version $version"
+}
 case "$1" in
+lima)
+  echo 'CHECK the pinned Lima: both files, both sums, this chip runs it, and it accepts the template (no VM boot here)'
+  pinned_limas
+  "$test_limactl" validate "$here/../../../examples/lima/tego.yaml" 2>&1 | tee "$MAC_CI_LOGS/validate.log"
+  ;;
+homebrew)
+  echo "CHECK Homebrew's Lima: it accepts the template, and the installer uses it as it is"
+  brew install lima
+  limactl --version
+  limactl validate "$here/../../../examples/lima/tego.yaml" 2>&1 | tee "$MAC_CI_LOGS/validate-homebrew.log"
+  # Nobody can be asked here and TEGO_YES is not set, so the installer stops at its next question and changes nothing.
+  bound 120 "$MAC_CI_LOGS/homebrew-installer.log" /bin/sh "$installer" </dev/null
+  need "$MAC_CI_LOGS/homebrew-installer.log" "✓ Lima $(limactl --version | awk '{print $NF}')\$"
+  need "$MAC_CI_LOGS/homebrew-installer.log" "Tego's VM isn't set up yet"
+  test ! -e "$HOME/.local/share/tego/lima"
+  ;;
 probe)
-  echo 'CHECK Intel host hypervisor support and Homebrew Lima version'
+  echo 'CHECK Intel host hypervisor support and the pinned Lima version'
   sw_vers | tee "$MAC_CI_LOGS/host-facts.txt"
   uname -m | tee -a "$MAC_CI_LOGS/host-facts.txt"
   { sysctl kern.hv_support || true; } 2>&1 | tee -a "$MAC_CI_LOGS/host-facts.txt"
-  brew install lima 2>&1 | tee "$MAC_CI_LOGS/brew-lima.log"
-  limactl --version | tee -a "$MAC_CI_LOGS/host-facts.txt"
-  limactl info >"$MAC_CI_LOGS/lima-info.json"
+  pinned_limas
+  limactl=$test_limactl
+  "$limactl" --version | tee -a "$MAC_CI_LOGS/host-facts.txt"
+  "$limactl" info >"$MAC_CI_LOGS/lima-info.json"
   cat "$MAC_CI_LOGS/lima-info.json"
-  limactl start --help >"$MAC_CI_LOGS/start-help.txt"
-  # Query the installed version, never assume the website's list is its list.
-  python3 - "$MAC_CI_LOGS/lima-info.json" >"$MAC_CI_LOGS/drivers.txt" <<'PY'
-import json, re, sys
-info = json.load(open(sys.argv[1]))
-drivers = info['vmTypes']
-assert drivers and all(isinstance(x, str) and re.fullmatch('[a-z0-9_-]+', x) for x in drivers), drivers
-# VZ is the template's documented default on macOS >=13.5; try it first.
-print('\n'.join(sorted(drivers, key=lambda x: (x != 'vz', x))))
-PY
-  if grep -qx qemu "$MAC_CI_LOGS/drivers.txt"; then
-    echo 'CHECK install QEMU dependency so its driver receives a real boot attempt'
-    brew install qemu 2>&1 | tee "$MAC_CI_LOGS/brew-qemu.log"
+  "$limactl" start --help >"$MAC_CI_LOGS/start-help.txt"
+  # vz is the template's driver on a Mac. QEMU is not tried: Homebrew has no ready-made one for an Intel Mac any more, and
+  # building it takes longer than this step may.
+  echo 'CHECK smallest default instance: driver=vz cpus=1 memory=1GiB disk=5GiB plain=true deadline=300s'
+  selected=vz
+  bound 330 "$MAC_CI_LOGS/probe-vz.log" "$limactl" start --tty=false --name=mac-ci-vz \
+    --vm-type=vz --cpus=1 --memory=1 --disk=5 --plain --timeout=5m template:default || selected=''
+  [ -z "$selected" ] || bound 30 "$MAC_CI_LOGS/probe-vz-guest.log" "$limactl" shell mac-ci-vz uname -a || selected=''
+  collect # preserve hostagent/serial evidence before deleting the probe
+  if [ -d "$HOME/.lima/mac-ci-vz" ]; then
+    bound 45 "$MAC_CI_LOGS/delete-vz.log" "$limactl" delete --force mac-ci-vz
   fi
-  : >"$MAC_CI_LOGS/driver-results.txt"
-  selected=''
-  while IFS= read -r driver; do
-    name="mac-ci-$driver"
-    echo "CHECK smallest default instance: driver=$driver cpus=1 memory=1GiB disk=5GiB plain=true deadline=300s"
-    rc=0
-    bound 330 "$MAC_CI_LOGS/probe-$driver.log" limactl start --tty=false --name="$name" \
-      --vm-type="$driver" --cpus=1 --memory=1 --disk=5 --plain --timeout=5m template:default || rc=$?
-    if [ "$rc" = 0 ]; then
-      bound 30 "$MAC_CI_LOGS/probe-$driver-guest.log" limactl shell "$name" uname -a || rc=$?
-    fi
-    printf '%s exit=%s\n' "$driver" "$rc" | tee -a "$MAC_CI_LOGS/driver-results.txt"
-    if [ "$rc" = 0 ] && [ -z "$selected" ]; then selected=$driver; fi
-    collect # preserve hostagent/serial evidence before deleting the probe
-    if [ -d "$HOME/.lima/$name" ]; then
-      bound 45 "$MAC_CI_LOGS/delete-$driver.log" limactl delete --force "$name"
-    else
-      echo "CHECK $name left no instance to delete"
-    fi
-  done <"$MAC_CI_LOGS/drivers.txt"
   printf '%s\n' "$selected" >"$MAC_CI_LOGS/selected-driver.txt"
   if [ -z "$selected" ]; then
-    echo 'MAC_VM_CAPABILITY=none: no offered Lima driver booted a VM; real installer failure assertions will run.'
+    echo 'MAC_VM_CAPABILITY=none: no VM booted; real installer failure assertions will run.'
   else
     echo "MAC_VM_CAPABILITY=$selected: a default Linux VM booted and answered from the guest."
   fi
@@ -92,37 +108,31 @@ json.dump({f: hashlib.sha256((home/f).read_bytes()).hexdigest() if (home/f).exis
            for f in ('.zshrc', '.profile', '.bash_profile', '.bash_login')}, open(sys.argv[1], 'w'))
 PY
   driver=$(cat "$MAC_CI_LOGS/selected-driver.txt")
+  # The machine has no Lima, as a new Mac has none: the installer downloads its own.
+  for place in "$(command -v limactl || true)" "$HOME/.local/bin/limactl" /opt/homebrew/bin/limactl /usr/local/bin/limactl; do
+    test -z "$place" || test ! -e "$place"
+  done
   if [ -n "$driver" ]; then
-    export MAC_CI_LIMACTL
-    MAC_CI_LIMACTL=$(command -v limactl)
-    export MAC_CI_DRIVER=''
-    if [ "$driver" != vz ]; then
-      MAC_CI_DRIVER=$driver
-      echo "CHECK hosted VM requires --vm-type=$driver (qemu also --mount-type=9p)."
-      echo 'CHECK this is a nested hosted-machine workaround; a real Mac should use the unchanged default VZ.'
-    fi
-    export MAC_CI_HELPER="$helper"
-    mkdir -p "$MAC_CI_TMP/bin"
-    cat >"$MAC_CI_TMP/bin/limactl" <<'LAUNCHER'
-#!/bin/sh
-exec python3 "$MAC_CI_HELPER" dispatch "$@"
-LAUNCHER
-    chmod +x "$MAC_CI_TMP/bin/limactl"
-    export PATH="$MAC_CI_TMP/bin:$PATH"
-    echo 'CHECK CI-only read-only fixture mount; template bytes and checksum verification remain intact'
+    # Lima reads this file for every machine it makes: the release folder is there for the VM, read-only, at the same
+    # path as on the Mac. The installer, the template and every check of either stay as a person gets them.
+    mkdir -p "$HOME/.lima/_config"
+    printf 'mounts:\n- location: "%s"\n' "$MAC_CI_ASSETS" >"$HOME/.lima/_config/override.yaml"
+    echo 'CHECK CI-only Lima override:'
+    tee "$MAC_CI_LOGS/lima-override.yaml" <"$HOME/.lima/_config/override.yaml"
   fi
   rc=0
   terminal 900 "$MAC_CI_LOGS/installer.log" install /bin/sh "$installer" || rc=$?
   echo "CHECK real installer status=$rc"
   need "$MAC_CI_LOGS/installer.log" '✓ macOS '
   need "$MAC_CI_LOGS/installer.log" '✓ .*GB free'
-  need "$MAC_CI_LOGS/installer.log" '✓ Lima '
+  need "$MAC_CI_LOGS/installer.log" "✓ Lima .* [(]Tego's own copy"
+  test -x "$own_limactl"
   need "$MAC_CI_LOGS/installer.log" 'terminal restored=True'
   if [ -z "$driver" ]; then
     test "$rc" = 8
     need "$MAC_CI_LOGS/installer.log" 'The full log is in '
     if grep -q 'failed to download .*cloud-images[.]ubuntu[.]com/' "$MAC_CI_TMP"/tego-install.*/install.log; then
-      need "$MAC_CI_LOGS/installer.log" 'First remove the incomplete VM: limactl delete tego'
+      need "$MAC_CI_LOGS/installer.log" 'First remove the incomplete VM: .*/limactl delete tego'
       if grep -q 'failed to download .*cloud-images[.]ubuntu[.]com/.*unexpected HTTP status Not Found' "$MAC_CI_TMP"/tego-install.*/install.log; then
         need "$MAC_CI_LOGS/installer.log" 'The pinned VM image is no longer available'
       else
@@ -175,10 +185,10 @@ exercise)
   # doctor writes its Ready line only for a person at a terminal, so it is run on one.
   terminal 90 "$MAC_CI_LOGS/doctor.log" install tego doctor
   need "$MAC_CI_LOGS/doctor.log" 'Ready: Tego can enforce your rules here at (Basic|Plus|Max) protection'
-  echo 'CHECK all four guide steps with Another program (/bin/sh), no account, test project, Base development'
+  echo 'CHECK the guide and its start screen with Another program (/bin/sh), no account, test project, Base development'
   # A stable prompt identifies the project shell after the guide, without guessing sleeps.
   # shellcheck disable=SC2016 # this code executes only inside the guest
-  limactl shell tego sh -c 'printf "\nexport PS1=\047TEGO_CI_PROJECT_SHELL> \047\n" >> "$HOME/.bashrc"'
+  "$own_limactl" shell tego sh -c 'printf "\nexport PS1=\047TEGO_CI_PROJECT_SHELL> \047\n" >> "$HOME/.bashrc"'
   mkdir -p "$MAC_CI_TMP/browser"
   cat >"$MAC_CI_TMP/browser/open" <<'BROWSER'
 #!/bin/sh
@@ -187,7 +197,7 @@ BROWSER
   chmod +x "$MAC_CI_TMP/browser/open"
   export PATH="$MAC_CI_TMP/browser:$PATH"
   terminal 300 "$MAC_CI_LOGS/guide.log" guide tego setup
-  for step in '1/4  Agent' '2/4  Login' '3/4  Project' '4/4  Rules' 'CHECK_PROJECT_FILES' 'tego-sample'; do
+  for step in 'Which agent do you want to supervise' 'Which project should' 'under these rules:' 'Saved these rules as' 'CHECK_PROJECT_FILES' 'tego-sample'; do
     need "$MAC_CI_LOGS/guide.log" "$step"
   done
   echo 'CHECK page answers on the Mac through the real SSH dashboard tunnel'
@@ -222,30 +232,48 @@ print('CHECK Mac command refresh precedes guest-version judgment')
 PYORDER
   echo 'CHECK supported release repairs a missing VM binary through the same verified mirror'
   # shellcheck disable=SC2016 # fixed guest code, no Mac expansion
-  limactl shell tego sh -c 'mv "$HOME/.local/bin/tego" "$HOME/.local/bin/tego.before-repair"'
+  "$own_limactl" shell tego sh -c 'mv "$HOME/.local/bin/tego" "$HOME/.local/bin/tego.before-repair"'
   terminal 180 "$MAC_CI_LOGS/repair.log" install /bin/sh "$installer"
   need "$MAC_CI_LOGS/repair.log" 'from missing or not working to v0.2.0-macci'
   need "$MAC_CI_LOGS/repair.log" 'Tego v0.2.0-macci inside the VM is ready'
   bound 60 "$MAC_CI_LOGS/repaired-version.log" tego version
   need "$MAC_CI_LOGS/repaired-version.log" '^tego=v0.2.0-macci'
   echo 'CHECK stopped VM restarts through tego dashboard and the Mac can fetch again'
-  bound 60 "$MAC_CI_LOGS/stop.log" limactl stop tego
+  bound 60 "$MAC_CI_LOGS/stop.log" "$own_limactl" stop tego
   terminal 360 "$MAC_CI_LOGS/restart-dashboard.log" dashboard tego dashboard
   need "$MAC_CI_LOGS/restart-dashboard.log" "Starting Tego's VM"
   url=$(tail -n 1 "$MAC_CI_LOGS/browser-links.txt")
   bound 30 "$MAC_CI_LOGS/dashboard-refetch.log" /usr/bin/curl --fail --silent --show-error --max-time 20 --location --cookie-jar "$MAC_CI_LOGS/dashboard-after.cookies" --cookie "$MAC_CI_LOGS/dashboard-after.cookies" "$url" -o "$MAC_CI_LOGS/dashboard-after.html"
   need "$MAC_CI_LOGS/dashboard-after.html" '<!doctype|<!DOCTYPE|<html'
   ;;
+uninstall)
+  driver=$(cat "$MAC_CI_LOGS/selected-driver.txt")
+  if [ -z "$driver" ]; then
+    echo 'CHECK no VM on this machine, so nothing for tego uninstall to remove'
+    exit 0
+  fi
+  collect # the VM's own logs go with it
+  echo 'CHECK tego uninstall takes the VM, the Mac command and the Lima the installer brought away'
+  bound 240 "$MAC_CI_LOGS/uninstall.log" "$HOME/.local/bin/tego" uninstall --yes --delete-records
+  need "$MAC_CI_LOGS/uninstall.log" 'Deleted the VM "tego"'
+  need "$MAC_CI_LOGS/uninstall.log" "Removed Tego's own copy of Lima"
+  reject "$MAC_CI_LOGS/uninstall.log" 'brew uninstall'
+  test ! -e "$HOME/.lima/tego"
+  test ! -e "$HOME/.local/bin/tego"
+  test ! -e "$HOME/.local/share/tego/lima"
+  ;;
 collect) collect ;;
 cleanup)
   echo 'CHECK final VM removal (diagnostics were collected first)'
   # An earlier setup failure might have left no Lima executable or instance.
-  if command -v limactl >/dev/null 2>&1; then
-    limactl list --format '{{.Name}}' >"$MAC_CI_LOGS/final-instances.txt"
+  limactl=$own_limactl
+  [ -x "$limactl" ] || limactl=$test_limactl
+  if [ -x "$limactl" ]; then
+    "$limactl" list --format '{{.Name}}' >"$MAC_CI_LOGS/final-instances.txt"
     while IFS= read -r name; do
       case "$name" in tego|mac-ci-*) ;; *) continue ;; esac
-      bound 60 "$MAC_CI_LOGS/final-delete-$name.log" limactl delete --force "$name"
-      if limactl list --format '{{.Name}}' | grep -qx "$name"; then
+      bound 60 "$MAC_CI_LOGS/final-delete-$name.log" "$limactl" delete --force "$name"
+      if "$limactl" list --format '{{.Name}}' | grep -qx "$name"; then
         echo "CHECK FAILED: instance $name survived deletion"; exit 1
       fi
     done <"$MAC_CI_LOGS/final-instances.txt"

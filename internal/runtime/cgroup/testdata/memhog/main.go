@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command memhog is a standalone helper built and run by the cgroup package's OOM integration test.
 // It grows its own resident memory without bound, one small chunk at a time, writing every byte so the kernel actually commits the page

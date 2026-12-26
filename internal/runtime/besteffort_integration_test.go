@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -28,11 +28,13 @@ func TestIntegrationRunStartBestEffortListsGateCells(t *testing.T) {
 		name, gate string
 		want       []string
 	}{
-		{"gated", "gate:\n  rules:\n    - 'fs.read matches \"*.env\"': 90\n    - 'exec matches \"rm -rf\"': 95\n",
+		// net: {mode: open}: the unix-only state, whose datagram cell is host_sockets/datagram (ADR 0070, ADR 0179).
+		{"gated", "net: {mode: open}\ngate:\n  rules:\n    - 'fs.read matches \"*.env\"': 90\n    - 'exec matches \"rm -rf\"': 95\n",
 			[]string{agent.BestEffortGateFSReadOpen, agent.BestEffortGateFSReadMove, agent.BestEffortGateExec,
 				agent.BestEffortHostSocketsDatagram}},
-		{"ungated", "", []string{agent.BestEffortHostSocketsDatagram}},
-		{"ungated, host_sockets: true", "host_sockets: true\n", []string{agent.BestEffortBuiltinIPC}},
+		{"ungated", "net: {mode: open}\n", []string{agent.BestEffortHostSocketsDatagram}},
+		{"ungated, host_sockets: true", "net: {mode: open}\nhost_sockets: true\n", []string{agent.BestEffortBuiltinIPC}},
+		{"ungated, no net: section", "", []string{agent.BestEffortBuiltinIPC}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, contractFor("ibesteffort", []string{"/bin/true"}, []string{"/bin/true"})+tc.gate)
@@ -124,8 +126,8 @@ func TestIntegrationDenyWriteBestEffortAtLandlock(t *testing.T) {
 	if err := evs[0].DecodePayload(&start); err != nil {
 		t.Fatal(err)
 	}
-	// No net: section: tier landlock's unix-only state lists its datagram cell first (ADR 0070).
-	if want := []string{agent.BestEffortHostSocketsDatagram, agent.BestEffortDenyWrite}; start.Tier != "landlock" ||
+	// No net: section: the default one (ADR 0179), whose datagram cell is C40's immutable refusal's, listed first.
+	if want := []string{agent.BestEffortBuiltinIPC, agent.BestEffortDenyWrite}; start.Tier != "landlock" ||
 		!slices.Equal(start.BestEffort, want) {
 		t.Errorf("run_start tier %s best_effort %v, want landlock and %v", start.Tier, start.BestEffort, want)
 	}

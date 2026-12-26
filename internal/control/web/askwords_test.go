@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/control/ledgerview"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -42,11 +43,30 @@ func TestHeldMutationAskWords(t *testing.T) {
 	for _, c := range []struct{ op, rule, verb, object string }{
 		{"open", "fs.ask[./held/]", "write to", "this file"},
 		{"read", "fs.ask_read[/p/]", "read", "this file"},
-		{"connect", "net.ask[example.com]", "connect to", "this address"},
+		{"connect", "net[tcp://www.example.com:443]", "connect to", "this address"},
 		{"exec", "exec.ask[curl]", "run", "this program"},
 	} {
 		if v, o := askVerb(c.op, c.rule, ""), askObject(c.op, c.rule, ""); v != c.verb || o != c.object {
 			t.Errorf("%s under %s reads %q %q, want %q %q", c.op, c.rule, v, o, c.verb, c.object)
+		}
+	}
+}
+
+// TestAHeldConnectionNamesTheHostItIsAskedFor: the banner's sentence and the line of the rule name the host of the
+// net.ask entry; a held connection carries its address alone.
+func TestAHeldConnectionNamesTheHostItIsAskedFor(t *testing.T) {
+	const rule = "net[tcp://www.example.com:443]"
+	v := requestOf(ledgerview.Ask{Agent: "claude", Op: "connect", Hold: "connect", Rule: rule, Target: "192.0.2.7:443"}, nil)
+	if want := "claude wants to connect to www.example.com:443 (192.0.2.7)"; v.Full != want {
+		t.Errorf("the request reads %q, want %q", v.Full, want)
+	}
+	for _, c := range []struct{ rule, want string }{
+		{rule, "Your rules ask before a connection to tcp://www.example.com:443"},
+		{"fs.ask[./held/]", "Your rules ask before any change under ./held/"},
+		{"fs.ask_read[/p/]", "Your rules ask before any read under /p/"},
+	} {
+		if got := askWhy(c.rule); got != c.want {
+			t.Errorf("askWhy(%s) = %q, want %q", c.rule, got, c.want)
 		}
 	}
 }
@@ -162,6 +182,7 @@ func TestHeldMutationAsksReadInPlainWords(t *testing.T) {
 // the run's folder and never cut where one ends: on the Approvals card, in the banner, under Waiting on you and in the
 // run's Highlights, and once answered in Answered recently and the answer's own line.
 func TestHeldMutationAskShowsBothNames(t *testing.T) {
+	t.Parallel()
 	root := mutationAskFixture(t)
 	t1 := mutNow.Add(-30 * time.Second)
 	names := `"op":"rename","target":"` + mutSrc + `/notes.md.tmp","target2":"` + mutSrc + `/notes.md"`
@@ -206,5 +227,18 @@ func TestHeldMutationAskShowsBothNames(t *testing.T) {
 	logs := do(s, "GET", "/logs?run="+mutRun+"&q=q-6", "127.0.0.1:8484", c).Body.String()
 	if lt := f3Text(section(logs, `data-k="`+mutRun+`-7"`, "</tr>")); !strings.Contains(lt, "/notes.md.tmp → ") || !strings.Contains(lt, "/src/notes.md") {
 		t.Errorf("the answer's line in Logs does not name where the rename went: %s", lt)
+	}
+}
+
+// TestWhoNamesABlockFromInsideARun: a block `tego block` placed from inside the run it names is recorded by
+// "cli inside run <id>", and reads as such, not as placed from a terminal.
+func TestWhoNamesABlockFromInsideARun(t *testing.T) {
+	for by, want := range map[string]string{
+		"uid:4242424 pid:7 cli": "user 4242424, from a terminal",
+		"uid:4242424 pid:7 cli inside run r-aaaaaaaa-0000000000001-inside": "user 4242424, from inside run r-aaaaaaaa-0000000000001-inside",
+	} {
+		if got := who(by); got != want {
+			t.Errorf("who(%q) = %q, want %q", by, got, want)
+		}
 	}
 }

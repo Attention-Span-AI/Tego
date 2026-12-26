@@ -1,12 +1,15 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package conformance
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -69,6 +72,32 @@ type Machine struct {
 	// 6.12.107. It is the kernel runner's, measured as root by fanotifyInChain (a probe, never the version), false
 	// elsewhere. A cell's want_where may name it (fanotify_in_chain), no baseline entry does.
 	FanotifyInChain bool
+	// RustCoreTools says the machine's /usr/bin/ls is Ubuntu's build of the Rust core tools: it leads into
+	// /usr/lib/cargo/bin/coreutils to a root-owned file holding uutils' crate and Ubuntu's check of a start's name
+	// (rustCoreTools, a probe). A fixture may require it (RequireRustCoreTools).
+	RustCoreTools bool
+}
+
+// Has reports whether the machine has the fact a fixture's Requires names.
+func (m Machine) Has(req string) bool { return req == RequireRustCoreTools && m.RustCoreTools }
+
+// rustCoreTools is Machine.RustCoreTools' probe: a stat and one bounded read of the file /usr/bin/ls leads to.
+func rustCoreTools() bool {
+	res, err := filepath.EvalSymlinks("/usr/bin/ls")
+	if err != nil || !strings.HasPrefix(res, "/usr/lib/cargo/bin/coreutils/") {
+		return false
+	}
+	var st unix.Stat_t
+	if unix.Stat(res, &st) != nil || st.Uid != 0 {
+		return false
+	}
+	f, err := os.Open(res)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, 64<<20))
+	return err == nil && bytes.Contains(b, []byte("uucore")) && bytes.Contains(b, []byte("Security violation: Requested utility"))
 }
 
 func (m Machine) String() string {
@@ -95,7 +124,7 @@ func CurrentMachine() (Machine, error) {
 	}
 	return Machine{Kernel: [2]int{major, minor}, ABI: abi, Arch: runtime.GOARCH, BPFLSM: bpfActiveLSM(), Row: os.Getenv(RowEnv),
 		BPFPerfLink: bpfPerfLink(), MemfdNoexecSeal: memfdNoexecSeal(), SupervisorRoot: os.Geteuid() == 0, UnixDiag: supervisor.UnixDiagAvailable(),
-		ExecmodRefused: execmodRefused()}, nil
+		ExecmodRefused: execmodRefused(), RustCoreTools: rustCoreTools()}, nil
 }
 
 // execmodRefused maps a page of a temporary file private and writable, writes to it, and makes the map executable,

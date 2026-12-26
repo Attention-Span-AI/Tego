@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tests that stand a shell script in for wsl.exe or run python3 are for a Linux host: they are skipped on Windows, where the real wsl.exe exists.
 $OnWindowsHost = ($PSVersionTable.PSEdition -eq 'Desktop') -or ($IsWindows -eq $true)
 BeforeAll {
@@ -28,6 +28,8 @@ Describe 'dedicated Windows install state machine (Linux stand-ins)' {
         Mock Get-TegoInstallRoot { return $script:Root }
         Mock Get-TegoLanguageMode { return 'FullLanguage' }
         Mock Test-TegoElevated { return $false }
+        # The last question is asked only at a terminal: the cases about it say they are at one.
+        Mock Test-TegoAtTerminal { return $false }
         Mock Get-TegoDistroVersion { return 2 }
         Mock Set-TegoWslg {}
         Mock Test-TegoRegistration { return Test-Path (Join-Path $script:Root 'installer-owned') }
@@ -42,7 +44,7 @@ Describe 'dedicated Windows install state machine (Linux stand-ins)' {
                 Copy-Item (Join-Path $PSScriptRoot $asset) (Join-Path $Work $asset)
             }
             [IO.File]::WriteAllText((Join-Path $Work 'tego_0.2.0_windows_amd64.exe'),'native fixture')
-            return @{Launcher='tego_0.2.0_windows_amd64.exe';Tag='v0.2.0';Base='https://mirror.invalid';Digest=('a'*64);InstallerHash=('b'*64)}
+            return @{Launcher='tego_0.2.0_windows_amd64.exe';Tag='v0.2.0';Base='https://mirror.invalid';Digest=('a'*64);InstallerHash=('b'*64);From='The latest release'}
         }
         Mock Receive-TegoFile { [IO.File]::WriteAllText($Destination,'image fixture') }
         Mock Get-TegoHash { return 'bb415d824822c4b878125729af451a5d18fb13d1cf5cbed9a7393ad64ac6039e' }
@@ -84,6 +86,15 @@ Describe 'dedicated Windows install state machine (Linux stand-ins)' {
         Invoke-TegoInstall $true | Should -Be 0
         ($script:Calls -join "`n") | Should -Not -Match '--import|Ubuntu-24.04.*--exec'
         Test-Path (Join-Path $script:Root 'bin/tego.exe') | Should -BeTrue
+    }
+    It 'sends the yes on to the installer in Linux, and only a yes: <Word>' -TestCases @(
+        @{All=$true;Yes='';Word='True'}, @{All=$false;Yes='1';Word='True'}, @{All=$false;Yes='';Word='False'}
+    ) {
+        param($All,$Yes,$Word)
+        $env:TEGO_YES=$Yes
+        Invoke-TegoInstall $All | Should -Be 0
+        $call = @($script:Calls | Where-Object { $_ -match 'windows-entry --install' })[0]
+        ($call -split ' ')[-1] | Should -Be ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Word)))
     }
     It 'accepts TEGO_YES as well as the file switch' {
         $env:TEGO_YES='1'
@@ -383,6 +394,82 @@ Describe 'dedicated Windows install state machine (Linux stand-ins)' {
         @($script:Calls | Where-Object { $_ -match '--unregister' }).Count | Should -Be 0
         Test-Path $script:Root | Should -BeTrue
     }
+    It 'says where the projects are before it asks to delete them, and only where there are any: <Name>' -ForEach @(
+        @{Name='installed';Registered=$true;Agreed=$false;Said=$true},
+        @{Name='no Tego Linux left';Registered=$false;Agreed=$false;Said=$false},
+        @{Name='consent given on the command line';Registered=$true;Agreed=$true;Said=$false}
+    ) {
+        [void](New-Item -ItemType Directory -Force $script:Root)
+        Set-Content (Join-Path $script:Root 'installer-owned') 'tego-windows-installer-v1'
+        $script:Registered=$Registered
+        $script:Messages=New-Object 'System.Collections.Generic.List[string]'
+        Mock Test-TegoInteractive { return $true }
+        Mock Test-TegoRegistration { return $script:Registered }
+        Mock Write-Host { $script:Messages.Add([string]$Object) }
+        Mock Confirm-TegoStep { $script:Messages.Add('ASKED ' + $Question); return $false }
+        Mock Invoke-TegoWsl { $script:Calls.Add($Arguments -join ' '); if ($script:Failure) { return @{Code=1;Text='fixture failure'} }; return @{Code=0;Text="app/`n"} }
+        if ($Agreed) { $script:Failure='--list' } # consent is given, so the removal goes on: it stops at its first look at WSL
+        [void](Invoke-TegoInstall $Agreed $true)
+        $text=$script:Messages -join "`n"
+        $at=$text.IndexOf('\\wsl$\tego\home\tego')
+        ($at -ge 0) | Should -Be $Said
+        if ($Said) { $text.IndexOf('ASKED Delete Tego') | Should -BeGreaterThan $at }
+        @($script:Calls | Where-Object { $_ -match '--unregister' }).Count | Should -Be 0
+    }
+    It 'gives a command that copies a project out, not a folder to open, before it asks to delete: <Name>' -ForEach @(
+        @{Name='two projects'; Code=0; Listed="app/`nmy web app/`nnotes.txt`n"; Lines=@('app','my web app'); Others=$false},
+        @{Name='more than three'; Code=0; Listed="a/`nb/`nc/`nd/`n"; Lines=@('a'); Others=$true},
+        @{Name='a name a window would act on'; Code=0; Listed="app/`nx`$(calc)/`ny`"z/`n"; Lines=@('app','<project>'); Others=$false},
+        @{Name='Linux cannot say'; Code=1; Listed='no answer'; Lines=@('<project>'); Others=$false},
+        @{Name='no project'; Code=0; Listed=''; Lines=@(); Others=$false}
+    ) {
+        [void](New-Item -ItemType Directory -Force $script:Root)
+        Set-Content (Join-Path $script:Root 'installer-owned') 'tego-windows-installer-v1'
+        $script:Messages=New-Object 'System.Collections.Generic.List[string]'
+        $script:Listed=$Listed; $script:ListCode=$Code
+        Mock Test-TegoInteractive { return $true }
+        Mock Write-Host { $script:Messages.Add([string]$Object) }
+        Mock Confirm-TegoStep { $script:Messages.Add('ASKED ' + $Question); return $false }
+        Mock Invoke-TegoWsl { $script:Calls.Add($Arguments -join ' '); return @{Code=$script:ListCode;Text=$script:Listed} }
+        Invoke-TegoInstall $false $true | Should -Be 2
+        $text=$script:Messages -join "`n"
+        $text | Should -Not -Match 'File Explorer'
+        $commands=@($script:Messages | Where-Object { $_ -match '^\s*robocopy ' } | ForEach-Object { $_.Trim() })
+        $want=@($Lines | ForEach-Object { 'robocopy "\\wsl$\tego\home\tego\' + $_ + '" "$HOME\' + $_ + '" /E /XJ /R:1 /W:1 /XD .git /XF .git *.lnk *.url desktop.ini' })
+        ($commands -join "`n") | Should -BeExactly ($want -join "`n")
+        ($text -match 'the same for the others') | Should -Be $Others
+        if ($want.Count) {
+            ($text -replace '\s+', ' ') | Should -Match "The project's \.git folder is left out, because git on Windows runs what is written in it\."
+            $text.IndexOf('ASKED Delete Tego') | Should -BeGreaterThan $text.IndexOf($want[0])
+        }
+        @($script:Calls | Where-Object { $_ -match '--unregister' }).Count | Should -Be 0
+    }
+    It 'prints what Linux says without its control characters: <Name>' -ForEach @(
+        @{Name='the install step'; Step='windows-entry --install '; Verbose=''},
+        @{Name='the Linux setup step, with -Verbose'; Step='bash -s'; Verbose='1'}
+    ) {
+        $esc=[string][char]27
+        $script:Spoken="one${esc}[2J red`r`ntwo`tthree$([char]7)`rfour$([char]0x9b)5n$([char]8)`n"
+        $script:Step=$Step
+        Mock Invoke-TegoWsl {
+            $line=$Arguments -join ' '
+            $script:Calls.Add($line)
+            if ($line -eq '--list --quiet') { return @{Code=0;Text='Debian'} }
+            if ($line.Contains($script:Step)) { return @{Code=23;Text=$script:Spoken} }
+            return @{Code=0;Text=''}
+        }
+        $script:Messages=New-Object 'System.Collections.Generic.List[string]'
+        Mock Write-Host { $script:Messages.Add([string]$Object) }
+        Mock Test-TegoInPlace { return $false } # a console window's live line rewrites itself with a carriage return
+        $was=$env:TEGO_VERBOSE
+        try { $env:TEGO_VERBOSE=$Verbose; Invoke-TegoInstall $true | Should -Be 8 }
+        finally { $env:TEGO_VERBOSE=$was }
+        $text=$script:Messages -join "`n"
+        $text | Should -Not -Match '[\x00-\x08\x0B-\x1F\x7F-\x9F]'
+        $text | Should -Match 'one\[2J red'
+        $text | Should -Match 'two\s+three' # the detail line wraps, which turns a tab into a space
+        $text | Should -Match 'four5n'
+    }
     It 'does not inherit removal consent from a caller variable' {
         [void](New-Item -ItemType Directory -Force $script:Root)
         Set-Content (Join-Path $script:Root 'installer-owned') 'tego-windows-installer-v1'
@@ -459,6 +546,74 @@ Describe 'dedicated Windows install state machine (Linux stand-ins)' {
         @($script:Calls | Where-Object { $_ -match '--unregister' }) | Should -Be @('--unregister tego')
         Test-Path (Join-Path $script:Root 'bin/tego.exe') | Should -BeFalse
         Test-Path $script:Root | Should -BeFalse
+    }
+    Context 'a release nobody named is older than the Tego here' {
+        BeforeEach {
+            $script:WasVersion = $env:TEGO_VERSION
+            $env:TEGO_VERSION = ''
+            $script:Existing = $true
+            [void](New-Item -ItemType Directory -Force $script:Root)
+            Set-Content (Join-Path $script:Root 'installer-owned') 'tego-windows-installer-v1'
+            $script:Said = New-Object 'System.Collections.Generic.List[string]'
+            Mock Write-Host { $script:Said.Add(($Object -join ' ')) }
+            Mock Test-TegoInteractive { return $true }
+            $script:InLinux = 'v0.3.0'
+            $script:Over = $false
+            Mock Invoke-TegoWsl {
+                $line = $Arguments -join ' '
+                $script:Calls.Add($line)
+                if ($line -eq '--list --quiet' -or $line -eq '--list --running --quiet') { return @{Code=0;Text='tego'} }
+                if ($line -match '/tego version$') {
+                    if ($script:InLinux) { return @{Code=0;Text="tego=$($script:InLinux)`ncontrol_sha256=abc`n"} }
+                    return @{Code=1;Text='no such file'}
+                }
+                return @{Code=0;Text='fixture'}
+            }
+            Mock Confirm-TegoStep { if ($Question -like 'Install * over it?') { return $script:Over } return $true }
+        }
+        AfterEach { $env:TEGO_VERSION = $script:WasVersion }
+        It 'asks with No as the default, -Yes or not, and installs nothing on a no: -Yes <yes>' -ForEach @(@{yes=$false}, @{yes=$true}) {
+            Invoke-TegoInstall $yes | Should -Be 2
+            Should -Invoke Confirm-TegoStep -Times 1 -ParameterFilter { $Question -eq 'Install v0.2.0 over it?' -and $DefaultNo -and $Explicit }
+            @($script:Calls | Where-Object { $_ -match 'windows-entry --install |bash -s' }).Count | Should -Be 0
+            (($script:Said -join ' ') -replace '\s+', ' ') | Should -Match 'The latest release \(v0\.2\.0\) is older than the Tego you have \(v0\.3\.0\), so nothing was changed\.'
+        }
+        It 'installs the older release on a yes' {
+            $script:Over = $true
+            Invoke-TegoInstall | Should -Be 0
+            @($script:Calls | Where-Object { $_ -match 'windows-entry --install ' }).Count | Should -Be 1
+        }
+        It 'stops and says how to go on when nobody can answer' {
+            Mock Test-TegoInteractive { return $false }
+            Invoke-TegoInstall $true | Should -Be 2
+            Should -Invoke Confirm-TegoStep -Times 0 -ParameterFilter { $Question -like 'Install * over it?' }
+            (($script:Said -join ' ') -replace '\s+', ' ') | Should -Match 'set \$env:TEGO_VERSION to v0\.2\.0 and run the same line again\.'
+            @($script:Calls | Where-Object { $_ -match 'windows-entry --install ' }).Count | Should -Be 0
+        }
+        It 'goes by the version it noted when Linux cannot say' {
+            $script:InLinux = ''
+            Set-Content (Join-Path $script:Root 'installed-version') 'v0.3.0'
+            Invoke-TegoInstall | Should -Be 2
+            Should -Invoke Confirm-TegoStep -Times 1 -ParameterFilter { $Question -eq 'Install v0.2.0 over it?' }
+        }
+        It 'goes by the version it noted when Linux answers with something that is no version' {
+            $script:InLinux = 'v0.1.0' + [char]27 + '[2J'
+            Set-Content (Join-Path $script:Root 'installed-version') 'v0.3.0'
+            Invoke-TegoInstall | Should -Be 2
+            Should -Invoke Confirm-TegoStep -Times 1 -ParameterFilter { $Question -eq 'Install v0.2.0 over it?' }
+            ($script:Said -join ' ').Contains([string][char]27) | Should -BeFalse
+        }
+        It 'does not ask: <why>' -ForEach @(
+            @{why='the release is newer'; linux='v0.1.0'; named=''},
+            @{why='the release is the same'; linux='v0.2.0'; named=''},
+            @{why='no version can be read'; linux=''; named=''},
+            @{why='the person named the release'; linux='v0.3.0'; named='v0.2.0'}
+        ) {
+            $script:InLinux = $linux
+            $env:TEGO_VERSION = $named
+            Invoke-TegoInstall | Should -Be 0
+            Should -Invoke Confirm-TegoStep -Times 0 -ParameterFilter { $Question -like 'Install * over it?' }
+        }
     }
     Context 'removal started by the running launcher (tego uninstall)' {
         BeforeEach {
@@ -651,6 +806,94 @@ Describe 'dedicated Windows install state machine (Linux stand-ins)' {
             Invoke-TegoInstall $true | Should -Be 0
             Should -Invoke Confirm-TegoStep -Times 1 -ParameterFilter { $Question -match 'Add the tego command' }
             ($script:Said -join "`n") | Should -Not -Match 'already on your Windows command path'
+        }
+    }
+    Context 'the question at the end: set up a first agent now' {
+        BeforeEach {
+            $TegoGuide.Setup = ''
+            $script:Said = New-Object 'System.Collections.Generic.List[string]'
+            $script:Asked = New-Object 'System.Collections.Generic.List[string]'
+            $script:Answer = $true
+            # The runners that run these tests set it: no question is asked in a CI job.
+            $script:WasCI = $env:CI
+            $env:CI = ''
+            Mock Write-Host { $script:Said.Add(($Object -join ' ')) }
+            Mock Test-TegoAtTerminal { return $true }
+            Mock Test-TegoWindowKeepsPath { return $true }
+            Mock Get-Command { } -ParameterFilter { $Name -eq 'tego' }
+            Mock Confirm-TegoStep {
+                $script:Asked.Add($Question)
+                if ($Question -like 'Set up your first*') { return $script:Answer }
+                return $true
+            }
+        }
+        AfterEach { $env:CI = $script:WasCI }
+        It 'a yes names the installed tego.exe for the last lines to run, and prints no next step' {
+            Invoke-TegoInstall | Should -Be 0
+            $TegoGuide.Setup | Should -Be (Join-Path $script:Root 'bin/tego.exe')
+            $script:Asked[-1] | Should -Be 'Set up your first agent now?'
+            ($script:Said -join "`n") | Should -Not -Match 'Next:'
+        }
+        It 'a no prints the closing lines and runs nothing' {
+            $script:Answer = $false
+            Invoke-TegoInstall | Should -Be 0
+            $TegoGuide.Setup | Should -Be ''
+            @($script:Asked | Where-Object { $_ -like 'Set up your first*' }).Count | Should -Be 1
+            $script:Said | Should -Contain 'Next: tego setup'
+        }
+        It 'a window that does not know the command yet is told before the question' {
+            Mock Test-TegoWindowKeepsPath { return $false }
+            Mock Confirm-TegoStep {
+                if ($Question -like 'Set up your first*') { $script:Asked.Add($script:Said -join "`n") }
+                return $true
+            }
+            Invoke-TegoInstall | Should -Be 0
+            $script:Asked[0] | Should -Match 'This window does not know the tego command yet\. New windows do\.'
+        }
+        It 'a window that cannot be asked still ends a finished install with its closing lines' {
+            Mock Confirm-TegoStep {
+                if ($Question -like 'Set up your first*') { throw 'PowerShell is in NonInteractive mode' }
+                return $true
+            }
+            Invoke-TegoInstall | Should -Be 0
+            $TegoGuide.Setup | Should -Be ''
+            $script:Said | Should -Contain 'Next: tego setup'
+        }
+        It 'asks when the folder of saved rules is not there yet' {
+            Mock Invoke-TegoWsl { if ($Arguments -contains '/bin/ls') { return @{Code=2;Text='No such file or directory'} } return @{Code=0;Text=''} }
+            Invoke-TegoInstall | Should -Be 0
+            $TegoGuide.Setup | Should -Not -BeNullOrEmpty
+        }
+        It 'does not ask: <why>' -TestCases @(
+            @{ why = 'the file switch -Yes'; set = 'switch' }
+            @{ why = 'TEGO_YES'; set = 'env' }
+            @{ why = 'a CI job'; set = 'ci' }
+            @{ why = 'nobody at a terminal'; set = 'noterminal' }
+            @{ why = 'run as administrator'; set = 'elevated' }
+            @{ why = 'another tego comes first'; set = 'other' }
+            @{ why = 'rules are saved already'; set = 'saved' }
+            @{ why = 'the tego command was not added'; set = 'nocommand' }
+        ) {
+            param($why, $set)
+            if ($set -eq 'env') { $env:TEGO_YES = '1' }
+            if ($set -eq 'ci') { $env:CI = 'true' }
+            if ($set -eq 'noterminal') { Mock Test-TegoAtTerminal { return $false } }
+            if ($set -eq 'elevated') { Mock Test-TegoElevated { return $true } }
+            if ($set -eq 'other') { Mock Get-Command { return @{ Source = (Join-Path $TestDrive 'elsewhere/tego.exe') } } -ParameterFilter { $Name -eq 'tego' } }
+            if ($set -eq 'saved') {
+                Mock Invoke-TegoWsl { if ($Arguments -contains '/bin/ls') { return @{Code=0;Text="codex.yaml`n"} } return @{Code=0;Text=''} }
+            }
+            if ($set -eq 'nocommand') {
+                Mock Test-TegoUserPathHas { return $false }
+                Mock Confirm-TegoStep {
+                    $script:Asked.Add($Question)
+                    return ($Question -notlike 'Add the tego command*')
+                }
+            }
+            Invoke-TegoInstall ($set -eq 'switch') | Should -Be 0
+            $TegoGuide.Setup | Should -Be ''
+            @($script:Asked | Where-Object { $_ -like 'Set up your first*' }).Count | Should -Be 0
+            ($script:Said -join "`n") | Should -Match 'Next: '
         }
     }
 }
@@ -1111,6 +1354,17 @@ Describe 'removing the folder never goes through a link inside it' {
     }
 }
 Describe 'real confirmation and digest functions' {
+    It 'throws away what was typed earlier, before it reads the answer' {
+        $script:TegoYes=$false
+        Mock Test-TegoInteractive { return $true }
+        Mock Write-Host {}
+        $script:Order = New-Object 'System.Collections.Generic.List[string]'
+        Mock Clear-TegoTypedAhead { $script:Order.Add('clear') }
+        Mock Read-Host { $script:Order.Add('read'); return 'y' }
+        Confirm-TegoStep 'go?' 'cmd' | Should -BeTrue
+        $script:Order -join ',' | Should -Be 'clear,read'
+        { Clear-TegoTypedAhead } | Should -Not -Throw
+    }
     It 'asks again for an answer that is not clearly yes or no, and takes the default on Enter' {
         $script:TegoYes=$false
         Mock Test-TegoInteractive { return $true }
@@ -1177,6 +1431,33 @@ Describe 'dashboard relay stop before tego.exe is replaced or removed' {
         }
         $script:Stopped.Count | Should -Be 0
     }
+    It 'keeps the record and says where to stop it when this window cannot end the relay: <Name>' -ForEach @(
+        @{Name='nothing about it can be read'; Path=$false; Start=$false},
+        @{Name='its program cannot be read'; Path=$false; Start=$true},
+        @{Name='Windows refuses to end it'; Path=$true; Start=$true}
+    ) {
+        $script:Seen = @{Path=$null;StartTime=$null}
+        if ($Path) { $script:Seen.Path = Join-Path $script:Root 'bin\tego.exe' }
+        if ($Start) { $script:Seen.StartTime = $script:Started }
+        Mock Get-Process { return [pscustomobject]@{Id=$Id;Path=$script:Seen.Path;StartTime=$script:Seen.StartTime} }
+        Mock Stop-Process { throw 'Access is denied' }
+        $script:Messages = New-Object 'System.Collections.Generic.List[string]'
+        Mock Write-Host { $script:Messages.Add([string]$Object) }
+        [IO.File]::WriteAllText((Join-Path $script:Root 'relay.json'), '{"pid":4242,"start":133000000000000000,"port":8484,"exe":"x"}')
+        { Stop-TegoRelay $script:Root } | Should -Not -Throw
+        Test-Path (Join-Path $script:Root 'relay.json') | Should -BeTrue
+        ($script:Messages -join "`n") | Should -Match "The dashboard's connection was started from an administrator window\. Run tego dashboard --stop there\."
+        ($script:Messages -join "`n") | Should -Not -Match 'Stopped the dashboard connection'
+    }
+    It 'cleans up after an earlier removal that left the relay record' {
+        [IO.File]::WriteAllText((Join-Path $script:Root 'installer-owned'), '')
+        [IO.File]::WriteAllText((Join-Path $script:Root 'relay.json'), '{"pid":4242,"start":1,"port":8484,"exe":"x"}')
+        Mock Get-Process { throw 'Cannot find a process with the process identifier 4242.' }
+        Mock Test-TegoUserPathHas { return $true }
+        Mock Write-Host {}
+        { Clear-TegoLeftover $script:Root } | Should -Not -Throw
+        Test-Path (Join-Path $script:Root 'relay.json') | Should -BeFalse
+    }
     It 'never fails the install when the relay is gone or its record is unreadable' {
         Mock Get-Process { throw 'Cannot find a process with the process identifier 4242.' }
         [IO.File]::WriteAllText((Join-Path $script:Root 'relay.json'), '{"pid":4242,"start":1,"port":8484,"exe":"x"}')
@@ -1212,7 +1493,7 @@ Describe 'release selection and authenticated asset boundary' {
         [IO.File]::WriteAllText((Join-Path $script:Origin 'tego_0.2.0_checksums.txt'),$sums)
         Mock Receive-TegoFile {
             $name=($Url -split '/')[-1]
-            if ($name -eq 'latest') { [IO.File]::WriteAllText($Destination,'{"tag_name":"v0.2.0"}'); return }
+            if ($name -eq 'latest') { [IO.File]::WriteAllText($Destination,"302 https://github.com/$TegoRepository/releases/tag/v0.2.0"); return }
             if ($name.EndsWith('.sigstore.json')) { [IO.File]::WriteAllText($Destination,'bundle'); return }
             Copy-Item -LiteralPath (Join-Path $script:Origin $name) -Destination $Destination
             if ($script:Tamper -and $name -eq 'windows-entry.py') { Add-Content -LiteralPath $Destination 'changed' }
@@ -1262,6 +1543,93 @@ Describe 'release selection and authenticated asset boundary' {
     }
 }
 
+Describe 'a published copy knows its own release' {
+    BeforeEach {
+        $env:TEGO_VERSION = ''; $env:TEGO_BASE_URL = ''; $env:TEGO_API_URL = ''; $env:TEGO_LATEST_URL = ''; $env:TEGO_TEST_HTTP = ''
+        $env:TEGO_VERIFY = 'sha256'; $env:TEGO_CHECKSUMS_SHA256 = ''
+        $script:W = Join-Path $TestDrive ([Guid]::NewGuid().ToString('N')); [void](New-Item -ItemType Directory $script:W)
+        $script:Messages = New-Object 'System.Collections.Generic.List[string]'
+        $script:Got = New-Object 'System.Collections.Generic.List[string]'
+        $script:Latest = 'v0.2.0'
+        Mock Write-Host { $script:Messages.Add([string]$Object) }
+        # The lookup answers as the releases page does; the first download of the chosen release ends the case.
+        Mock Receive-TegoFile {
+            $script:Got.Add($Url)
+            if ($Url.EndsWith('/releases/latest')) {
+                if (!$script:Latest) { Stop-TegoInstall 6 'The site refused the download. Next: try again in a few minutes.' }
+                [IO.File]::WriteAllText($Destination, "302 https://github.com/$TegoRepository/releases/tag/$($script:Latest)"); return
+            }
+            Stop-TegoInstall 9 'the case ends here'
+        }
+        function Get-Picked {
+            try { Get-TegoRelease $script:W } catch { }
+            $asked = @($script:Got | Where-Object { $_ -match '_checksums\.txt$' })
+            if ($asked.Count -ne 1) { return '' }
+            return ($asked[0] -split '/')[-2]
+        }
+    }
+    It 'installs the newer of its own release and the latest: own <Own>, latest <Latest>' -ForEach @(
+        @{Own='v0.3.0';Latest='v0.2.0';Want='v0.3.0'}, @{Own='v0.2.0';Latest='v0.3.0';Want='v0.3.0'}, @{Own='v0.2.0';Latest='v0.2.0';Want='v0.2.0'},
+        @{Own='v0.2.0-rc.8';Latest='v0.1.3';Want='v0.2.0-rc.8'}, @{Own='v0.2.0-rc.8';Latest='v0.2.0';Want='v0.2.0'}
+    ) {
+        $TegoOwnRelease = $Own; $script:Latest = $Latest
+        Get-Picked | Should -Be $Want
+        ($script:Messages -join "`n") | Should -Not -Match 'did not name the latest version'
+    }
+    It 'installs its own release, saying so in one line, when the latest cannot be learned' {
+        $TegoOwnRelease = 'v0.2.0-rc.8'; $script:Latest = ''
+        Get-Picked | Should -Be 'v0.2.0-rc.8'
+        @($script:Messages | Where-Object { $_ -ceq '  GitHub did not name the latest version. Installing v0.2.0-rc.8, the release this installer belongs to.' }).Count | Should -Be 1
+        ($script:Messages -join "`n") | Should -Not -Match 'refused'
+    }
+    It 'installs its own release when the answer names no release' {
+        $TegoOwnRelease = 'v0.2.0'; $script:Latest = 'latest'
+        Get-Picked | Should -Be 'v0.2.0'
+        ($script:Messages -join "`n") | Should -Match 'did not name the latest version'
+    }
+    It 'stops as before when the latest cannot be learned and there is no own release' {
+        $TegoOwnRelease = ''; $script:Latest = ''
+        $failure = $null
+        try { Get-TegoRelease $script:W } catch { $failure = $_ }
+        $failure.Exception.Data['TegoExitCode'] | Should -Be 6
+        $script:Messages[0] | Should -Be '  X The site refused the download.'
+        $script:Got.Count | Should -Be 1
+    }
+    It 'stops on an own release that is not one, before anything is asked of the network: <Own>' -ForEach @(
+        @{Own='v0.2.0;x'}, @{Own='latest'}, @{Own='v0.2.0/../x'}
+    ) {
+        $TegoOwnRelease = $Own
+        $failure = $null
+        try { Get-TegoRelease $script:W } catch { $failure = $_ }
+        $failure.Exception.Data['TegoExitCode'] | Should -Be 5
+        ($script:Messages -join ' ') | Should -Match 'names a release that is not a release version'
+        $script:Got.Count | Should -Be 0
+    }
+    It 'lets TEGO_VERSION win over its own release, with no lookup' {
+        $TegoOwnRelease = 'v0.3.0'; $env:TEGO_VERSION = 'v0.2.0'
+        Get-Picked | Should -Be 'v0.2.0'
+        @($script:Got | Where-Object { $_.EndsWith('/releases/latest') }).Count | Should -Be 0
+    }
+    It 'gives a candidate''s own installer in the line to paste after a restart' {
+        $TegoOwnRelease = 'v0.2.0-rc.8'
+        $env:SystemRoot = $TestDrive
+        Mock Confirm-TegoStep { return $true }
+        Mock Start-Process { return @{ExitCode=10} }
+        Update-TegoWsl $false | Should -BeFalse
+        $script:Messages[-1].Trim() | Should -BeExactly "irm https://github.com/$TegoRepository/releases/download/v0.2.0-rc.8/install.ps1 | iex"
+        $env:SystemRoot = $script:OriginalSystemRoot
+    }
+    It 'orders release names by SemVer precedence: <First> before <Second>' -ForEach @(
+        @{First='v0.2.0-rc.1';Second='v0.2.0'}, @{First='v0.2.0-rc.2';Second='v0.2.0-rc.10'}, @{First='v0.1.3';Second='v0.2.0-rc.1'},
+        @{First='v0.9.0';Second='v0.10.0'}, @{First='v0.2.0-alpha';Second='v0.2.0-beta'}, @{First='v0.2.0-1';Second='v0.2.0-alpha'},
+        @{First='v0.2.0-rc';Second='v0.2.0-rc.1'}, @{First='0.2.0';Second='v0.2.1'}
+    ) {
+        Test-TegoVersionOlder $First $Second | Should -BeTrue
+        Test-TegoVersionOlder $Second $First | Should -BeFalse
+        Test-TegoVersionOlder $First $First | Should -BeFalse
+    }
+}
+
 Describe 'explicit optional global WSLg change' {
     BeforeEach {
         $script:ConfigRoot = Join-Path $TestDrive ([Guid]::NewGuid().ToString('N'))
@@ -1302,12 +1670,58 @@ $before=@(Get-Variable | Select-Object -ExpandProperty Name)
 Get-Content -Raw $env:TEGO_TEST_INSTALLER | Invoke-Expression
 if ($ErrorActionPreference -ne 'Continue') { throw 'caller preference changed' }
 if (Get-Command Stop-TegoInstall -ErrorAction SilentlyContinue) { throw 'installer function escaped' }
-if (Get-Variable TegoRepository,Yes,Uninstall,LoadOnly -ErrorAction SilentlyContinue) { throw 'installer variable escaped' }
+if (Get-Variable TegoRepository,TegoOwnRelease,TegoLive,TegoGuide,Yes,Uninstall,LoadOnly -ErrorAction SilentlyContinue) { throw 'installer variable escaped' }
 'SCOPE_OK'
 '@
         $output = & $script:PsHost -NoLogo -NoProfile -NonInteractive -Command $probe
         $LASTEXITCODE | Should -Be 0
         $output | Should -Contain 'SCOPE_OK'
+    }
+    It 'runs setup of the installed program after the install, and keeps the install result: <how>' -TestCases @(
+        @{ how = 'as a file' }
+        @{ how = 'irm-style' }
+    ) {
+        param($how)
+        # A stand-in program that ends with 3, and a stand-in install that ends well and asks for it to be run.
+        $guide = Join-Path $TestDrive 'stand-in-tego.ps1'
+        [IO.File]::WriteAllText($guide, 'Write-Host "guide ran: $args"; exit 3')
+        $stub = 'function Invoke-TegoInstall { $TegoGuide.Setup = $env:TEGO_TEST_GUIDE; return 0 }; '
+        $source = Get-Content -Raw (Join-Path $PSScriptRoot 'install.ps1')
+        $source = $source.Replace('if (!$LoadOnly) {', $stub + 'if (!$LoadOnly) {')
+        $file = Join-Path $TestDrive 'guide-install.ps1'
+        [IO.File]::WriteAllText($file, $source)
+        $env:TEGO_TEST_GUIDE = $guide
+        $env:TEGO_TEST_OBSERVED_INSTALLER = $file
+        if ($how -eq 'as a file') {
+            $output = & $script:PsHost -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $file
+            $LASTEXITCODE | Should -Be 0
+        } else {
+            $probe = 'Get-Content -Raw $env:TEGO_TEST_OBSERVED_INSTALLER | Invoke-Expression; "after=$LASTEXITCODE"'
+            $output = & $script:PsHost -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $probe
+            $output | Should -Contain 'after=0'
+        }
+        ($output -join "`n") | Should -Match 'guide ran: setup'
+    }
+    It 'says the closing lines and keeps the install result when the installed program cannot start' {
+        $stub = 'function Invoke-TegoInstall { $TegoGuide.Setup = $env:TEGO_TEST_GUIDE; $TegoGuide.Closing = @(''Next: tego setup''); return 0 }; '
+        $source = Get-Content -Raw (Join-Path $PSScriptRoot 'install.ps1')
+        $file = Join-Path $TestDrive 'gone-install.ps1'
+        [IO.File]::WriteAllText($file, $source.Replace('if (!$LoadOnly) {', $stub + 'if (!$LoadOnly) {'))
+        $env:TEGO_TEST_GUIDE = Join-Path $TestDrive 'removed-since/tego.exe'
+        $output = & $script:PsHost -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $file
+        $LASTEXITCODE | Should -Be 0
+        $output | Should -Contain '  X The setup could not start.'
+        $output | Should -Contain 'Next: tego setup'
+    }
+    It 'says the closing lines when Ctrl-C stops the question' {
+        # What Ctrl-C at Read-Host raises: no catch sees it, and the statements after it do not run.
+        $probe = 'function Confirm-TegoStep { throw [System.Management.Automation.PipelineStoppedException]::new() }; [void](Request-TegoSetup @(''Next: tego setup'')); ''not reached''; return; '
+        $source = Get-Content -Raw (Join-Path $PSScriptRoot 'install.ps1')
+        $file = Join-Path $TestDrive 'stopped-install.ps1'
+        [IO.File]::WriteAllText($file, $source.Replace('if (!$LoadOnly) {', $probe + 'if (!$LoadOnly) {'))
+        $output = & $script:PsHost -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $file
+        $output | Should -Contain 'Next: tego setup'
+        $output | Should -Not -Contain 'not reached'
     }
     It 'observes every file switch before any platform action' {
         $source=Get-Content -Raw (Join-Path $PSScriptRoot 'install.ps1')
@@ -1612,7 +2026,7 @@ Describe 'the network tag and the proxy credentials' {
         @{Tag='v0.2.0;calc'}, @{Tag='v0.2.0+x'}, @{Tag='../../evil'}, @{Tag='latest'}
     ) {
         $script:Tag = $Tag
-        Mock Receive-TegoFile { $script:Got.Add($Url); if ($Url -match 'latest') { [IO.File]::WriteAllText($Destination, (@{tag_name=$script:Tag} | ConvertTo-Json)) } }
+        Mock Receive-TegoFile { $script:Got.Add($Url); if ($Url -match 'latest') { [IO.File]::WriteAllText($Destination, "302 https://github.com/$TegoRepository/releases/tag/$($script:Tag)") } }
         $failure = $null
         try { Get-TegoRelease $script:W } catch { $failure = $_ }
         $failure.Exception.Data['TegoExitCode'] | Should -Be 5
@@ -1830,9 +2244,16 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.send_response(503); self.send_header('Content-Length', '4'); self.end_headers(); self.wfile.write(b'busy')
             else:
                 self.send_response(200); self.send_header('Content-Length', '2'); self.end_headers(); self.wfile.write(b'ok')
-        elif self.path == '/forbidden':
+        elif self.path == '/forbidden' or self.path == '/refused/releases/latest':
             body = b'<!DOCTYPE html><html><body>Forbidden: GitHub page</body></html>'
             self.send_response(403); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+        elif self.path == '/new/releases/latest':
+            self.send_response(302); self.send_header('Location', 'http://127.0.0.1:%d/new/releases/tag/v0.9.0' % self.server.server_address[1]); self.send_header('Content-Length', '0'); self.end_headers()
+        elif self.path == '/away/releases/latest':
+            self.send_response(302); self.send_header('Location', 'http://127.0.0.1:%d/other/releases/tag/v0.9.0' % self.server.server_address[1]); self.send_header('Content-Length', '0'); self.end_headers()
+        elif self.path == '/page/releases/latest':
+            body = b'<!DOCTYPE html><html><body>log in</body></html>'
+            self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
         else:
             body = b'<!DOCTYPE html><html><body>Page not found: a whole GitHub page</body></html>'
             self.send_response(404); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
@@ -1840,6 +2261,13 @@ s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
 open(sys.argv[1], 'w').write(str(s.server_address[1]))
 s.serve_forever()
 '@
+        $code = $code.Replace("        elif self.path == '/forbidden'", @'
+        elif self.path == '/ok':
+            self.send_response(200); self.send_header('Content-Length', '2'); self.end_headers(); self.wfile.write(b'ok')
+        elif self.path == '/hop':
+            self.send_response(302); self.send_header('Location', 'http://127.0.0.1:%d/ok' % self.server.server_address[1]); self.send_header('Content-Length', '0'); self.end_headers()
+        elif self.path == '/forbidden'
+'@.TrimEnd())
         $script = Join-Path $script:ServerFolder 'srv.py'
         Set-Content -LiteralPath $script -Value $code
         $portFile = Join-Path $script:ServerFolder 'port'
@@ -1856,6 +2284,22 @@ s.serve_forever()
         Mock Get-TegoWebOptions { return @{} }
         Mock Test-TegoInPlace { return $false }
         $env:TEGO_VERBOSE = ''
+        # The server here speaks http only: the tests' own switch lets its answers be kept.
+        $env:TEGO_TEST_HTTP = '1'
+    }
+    AfterEach { $env:TEGO_TEST_HTTP = '' }
+    It 'keeps nothing that was answered over http, also after a redirect, and says where the answer came from' {
+        $env:TEGO_TEST_HTTP = ''
+        foreach ($path in @('ok', 'hop')) {
+            $failure = $null
+            try { Receive-TegoFile "$script:Base/$path" $script:Dest } catch { $failure = $_ }
+            $failure.Exception.Data['TegoExitCode'] | Should -Be 6
+            (Test-Path -LiteralPath $script:Dest) | Should -BeFalse
+            (($script:Said -join ' ') -replace '\s+', ' ') | Should -Match 'was answered from http://127\.0\.0\.1:\d+, which is not https, so nothing was kept'
+        }
+        $env:TEGO_TEST_HTTP = '1'
+        Receive-TegoFile "$script:Base/hop" $script:Dest
+        Get-Content -Raw $script:Dest | Should -Be 'ok'
     }
     It 'shows percent and megabytes for a download over 20 MB, on a line of its own in a window that cannot rewrite a line' {
         Receive-TegoFile "$script:Base/big" $script:Dest 5 'Downloading Linux'
@@ -1881,6 +2325,18 @@ s.serve_forever()
         try { Receive-TegoFile "$script:Base/$Path" $script:Dest } catch { $failure = $_ }
         $failure.Exception.Data['TegoExitCode'] | Should -Be $Code
         ($script:Said -join "`n") | Should -Not -Match 'Trying again|DOCTYPE|<html|GitHub page'
+    }
+    It 'reads the latest release from where the releases page sends a browser, without going there' {
+        $env:TEGO_API_URL = ''; $env:TEGO_TEST_HTTP = '1'; $env:TEGO_LATEST_URL = "$script:Base/new/releases/latest"
+        try { Get-TegoLatestTag $TestDrive | Should -Be 'v0.9.0' }
+        finally { $env:TEGO_LATEST_URL = ''; $env:TEGO_TEST_HTTP = '' }
+    }
+    It 'takes no release from <Path>' -ForEach @(@{Path='away';Code=5}, @{Path='page';Code=6}, @{Path='missing';Code=5}, @{Path='refused';Code=6}) {
+        $env:TEGO_API_URL = ''; $env:TEGO_TEST_HTTP = '1'; $env:TEGO_LATEST_URL = "$script:Base/$Path/releases/latest"
+        $failure = $null
+        try { Get-TegoLatestTag $TestDrive } catch { $failure = $_ }
+        finally { $env:TEGO_LATEST_URL = ''; $env:TEGO_TEST_HTTP = '' }
+        $failure.Exception.Data['TegoExitCode'] | Should -Be $Code
     }
     It 'keeps the server text and the address for -Verbose only' {
         $env:TEGO_VERBOSE = '1'
@@ -1918,5 +2374,94 @@ Describe 'the live line and the user command path' {
             Set-TegoUserPath $bin $false
             [Environment]::GetEnvironmentVariable('Path', 'User') | Should -Be (('C:\one;C:\two;' -replace ';$', '') + ';' + $bin)
         } finally { [Environment]::SetEnvironmentVariable('Path', $before, 'User') }
+    }
+}
+
+Describe 'the step that runs as administrator takes Windows'' own parts only' {
+    AfterEach { $env:SystemRoot = $script:OriginalSystemRoot }
+    It 'sets the module path first and takes wsl.exe from the system folder, in a command line short enough to start: <Arguments>' -ForEach @(
+        @{Arguments=@('--update')}, @{Arguments=@('--install','--no-distribution')}
+    ) {
+        $text = Get-TegoElevatedScript $Arguments
+        @($text -split '\r?\n')[0] | Should -BeExactly '$env:PSModulePath="$PSHOME\Modules"'
+        $text | Should -Match ([regex]::Escape("Join-Path ([Environment]::SystemDirectory) 'wsl.exe'"))
+        $text | Should -Not -Match 'SystemRoot'
+        [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($text)).Length | Should -BeLessThan 2000
+    }
+    It 'starts Windows PowerShell from the system folder, whatever SystemRoot says' {
+        $env:SystemRoot = $TestDrive
+        $script:Started = ''
+        Mock Write-Host {}
+        Mock Confirm-TegoStep { return $true }
+        Mock Start-Process { $script:Started = $FilePath; return @{ExitCode=0} }
+        [void](Update-TegoWsl $true)
+        $script:Started | Should -Be ([IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell/v1.0/powershell.exe'))
+    }
+}
+
+Describe 'an update over a tego.exe that is open in another window' {
+    BeforeEach {
+        $script:Root = Join-Path $TestDrive ([Guid]::NewGuid().ToString('N'))
+        $script:Work = Join-Path $TestDrive ([Guid]::NewGuid().ToString('N'))
+        $script:Bin = Join-Path $script:Root 'bin'
+        $script:Exe = Join-Path $script:Root 'bin/tego.exe'
+        [void](New-Item -ItemType Directory -Force $script:Bin)
+        [void](New-Item -ItemType Directory -Force $script:Work)
+        [IO.File]::WriteAllText((Join-Path $script:Work 'install.ps1'), 'installer')
+        [IO.File]::WriteAllText((Join-Path $script:Work 'new.exe'), 'new program')
+        [IO.File]::WriteAllText($script:Exe, 'old program')
+        $script:Open = $true
+        $script:Said = New-Object 'System.Collections.Generic.List[string]'
+        Mock Write-Host { $script:Said.Add([string]$Object) }
+        Mock Test-TegoUserPathHas { return $true }
+        Mock Set-TegoUserPath {}
+        # Windows refuses to write over a running program and to delete it, and lets it be renamed.
+        Mock Copy-Item { throw (New-Object IO.IOException('The file is being used by another process.')) } -ParameterFilter { $Destination -eq $script:Exe -and (Test-Path -LiteralPath $script:Exe) }
+        Mock Remove-Item {} -ParameterFilter { $script:Open -and "$LiteralPath" -like '*tego-old-*' }
+        function Get-MovedAside { @(Get-ChildItem -LiteralPath $script:Bin -Force | Where-Object { $_.Name -cmatch '^tego-old-[0-9a-f]{32}\.exe$' }) }
+    }
+    It 'moves the open program aside, puts the new one in its place, and deletes the old one at the next install' {
+        Add-TegoCommand $script:Work $script:Root 'new.exe' | Should -BeTrue
+        [IO.File]::ReadAllText($script:Exe) | Should -Be 'new program'
+        $old = Get-MovedAside
+        $old.Count | Should -Be 1
+        [IO.File]::ReadAllText($old[0].FullName) | Should -Be 'old program'
+        $script:Open = $false
+        Add-TegoCommand $script:Work $script:Root 'new.exe' | Should -BeTrue
+        (Get-MovedAside).Count | Should -Be 0
+        [IO.File]::ReadAllText($script:Exe) | Should -Be 'new program'
+    }
+    It 'leaves what an earlier update moved aside to the removal too' {
+        Add-TegoCommand $script:Work $script:Root 'new.exe' | Should -BeTrue
+        $script:Open = $false
+        @(Remove-TegoFolder $script:Root).Count | Should -Be 0
+        Test-Path -LiteralPath $script:Root | Should -BeFalse
+    }
+    It 'says to close the other window when the program cannot be renamed either, and keeps it' {
+        Mock Move-TegoFile { throw (New-Object IO.IOException('Access is denied.')) }
+        $failure = $null
+        try { Add-TegoCommand $script:Work $script:Root 'new.exe' } catch { $failure = $_ }
+        $failure.Exception.Data['TegoExitCode'] | Should -Be 8
+        (($script:Said -join ' ') -replace '\s+', ' ') | Should -Match 'Tego is open in another window\. Close it, then run the same line again\.'
+        [IO.File]::ReadAllText($script:Exe) | Should -Be 'old program'
+    }
+    It 'puts the old program back when the new one cannot be written even then' {
+        Mock Copy-Item { throw (New-Object IO.IOException('Access is denied.')) } -ParameterFilter { $Destination -eq $script:Exe }
+        { Add-TegoCommand $script:Work $script:Root 'new.exe' } | Should -Throw
+        [IO.File]::ReadAllText($script:Exe) | Should -Be 'old program'
+        (Get-MovedAside).Count | Should -Be 0
+    }
+    It 'replaces a tego.exe that is running (Windows only)' -Skip:(!$OnWindowsHost) {
+        $script:Open = $false
+        Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32/PING.EXE') -Destination $script:Exe -Force
+        Mock Copy-Item { [IO.File]::Copy($LiteralPath, $Destination, $true) } -ParameterFilter { $Destination -eq $script:Exe }
+        $running = Start-Process -FilePath $script:Exe -ArgumentList @('-n','30','127.0.0.1') -PassThru -WindowStyle Hidden
+        try {
+            Add-TegoCommand $script:Work $script:Root 'new.exe' | Should -BeTrue
+            [IO.File]::ReadAllText($script:Exe) | Should -Be 'new program'
+            (Get-MovedAside).Count | Should -Be 1
+        } finally { $running.Kill(); [void]$running.WaitForExit(10000) }
+        Add-TegoCommand $script:Work $script:Root 'new.exe' | Should -BeTrue
+        (Get-MovedAside).Count | Should -Be 0
     }
 }

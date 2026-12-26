@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 /* The event details page (templates/event.tmpl): tokens only, no colour literal. */
 .ev-grid { display: grid; grid-template-columns: minmax(0, 8fr) minmax(0, 4fr); gap: var(--space-5); align-items: start; }
 .ev-grid > section { grid-column: 1; }
@@ -219,7 +219,7 @@
  .event-page .ev-note, .event-page .ev-scope-says, .event-page .ev-eff, .event-page .ev-off, .event-page .ev-n, .event-page .ev-why summary, .event-page .ev-file summary { font-size: 13px; }
  .event-page .ev-act .btn { min-height: 44px; }
  .event-page a.link, .event-page a.n-link, .event-page .ev-chain a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
- .event-page .ev-lede { margin-top: 0; }
+ .event-page .ev-lede { margin-top: var(--space-2); }
  .event-page .ev-search .ev-only { min-height: 44px; }
  .event-page .ev-ctx-row { grid-template-columns: 48px minmax(0,1fr); }
  .event-page .ev-ctx-row .b { grid-column: 2; justify-self: start; }

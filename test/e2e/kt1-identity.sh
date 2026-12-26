@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # kt1-identity.sh — kill test 1 (two concurrent runs, no cross-`Loop` leakage, 100% attribution;
 # docs/FEATURES.md E3 "concurrent runs... 100%

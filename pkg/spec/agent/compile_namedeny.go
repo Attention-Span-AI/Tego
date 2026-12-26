@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -115,7 +114,7 @@ func (b *fsBuilder) nameGlob(p, raw string, pos Pos) {
 		return
 	}
 	base := globBase(p)
-	if fi, err := os.Stat(base); err != nil || !fi.IsDir() {
+	if mode, err := b.k.look(base, true); err != nil || mode != unix.S_IFDIR {
 		b.k.namePredictionUnavailable(base, err)
 		return
 	}
@@ -128,7 +127,7 @@ func (b *fsBuilder) nameGlob(p, raw string, pos Pos) {
 func (b *fsBuilder) envNameScopes(roots []string) []NameScope {
 	var all []NameScope
 	for _, r := range roots {
-		if fi, err := os.Stat(r); err != nil || !fi.IsDir() {
+		if mode, err := b.k.look(r, true); err != nil || mode != unix.S_IFDIR {
 			b.k.namePredictionUnavailable(r, err)
 			continue
 		}
@@ -204,6 +203,14 @@ func (b *fsBuilder) nameEntries() {
 	cands := append(slices.Clone(b.builtInNames), b.declNames...)
 	exempts := b.nameExempts(cands)
 	kept, keptExempt, left := FitNameEntries(cands, exempts)
+	if len(left) > 0 && len(k.envTemplates) > 0 && len(b.builtInNames) > 0 {
+		// The templates' rows never cost another entry its place: without them the names stay refused, which is the
+		// narrower side.
+		k.envTemplates = nil
+		copy(cands, BuiltInEnvEntries(b.builtInNames[0].Scopes))
+		exempts = b.nameExempts(cands)
+		kept, keptExempt, left = FitNameEntries(cands, exempts)
+	}
 	var order []NameDenyRule
 	for _, e := range kept {
 		if !e.BuiltIn {
@@ -323,16 +330,13 @@ const fsCasefoldFlag = 0x40000000
 
 // compactionFacts records ADR 0043 D6 (e)'s fact a covered file's row may be compacted on: whether its directory
 // carries FS_CASEFOLD_FL, on the filesystems that support the flag (ext4, f2fs, tmpfs). It is read only where the
-// plane could compact (more keyed paths than NameCompactAt), per directory, and inside the .env scan's own time
-// limit (I6: the agent chooses how many .env files exist and where); a directory left unread keeps every row under
-// it. xfs and btrfs have no such flag; every other filesystem keeps its rows anyway.
+// plane could compact (more keyed paths than NameCompactAt), once per directory of the rows, whose number the scans'
+// counts already bound (I6: the agent chooses how many .env files exist and where, up to the .env scan's entries). It
+// has no clock: one that stopped it left the rows not yet read with an unknown fact, a table that differed with the
+// machine's speed. xfs and btrfs have no such flag; every other filesystem keeps its rows anyway.
 func (b *fsBuilder) compactionFacts() {
 	if len(b.rules) <= NameCompactAt || len(b.k.rt.NameDeny) == 0 {
 		return
-	}
-	end := b.envEnd
-	if end.IsZero() {
-		end = time.Now().Add(envScanMaxTime)
 	}
 	flags := map[string]bool{}
 	for i := range b.rules {
@@ -348,9 +352,6 @@ func (b *fsBuilder) compactionFacts() {
 		dir := filepath.Dir(r.Canonical())
 		exact, done := flags[dir]
 		if !done {
-			if time.Now().After(end) {
-				return
-			}
 			var err error
 			exact, err = dirCaseExact(dir)
 			b.k.namePredictionUnavailable(dir, err)
@@ -390,7 +391,7 @@ func (k *compiler) nameAskWarnings() {
 			if _, _, covered, _ := NameClimb(e.Scopes, p); covered && e.Matches(name) {
 				k.ds.warnf(r.Pos, CodeUnenforced, "fs.ask %q names a file %s covers, which no approval reopens: an ask of it is refused without a prompt at tiers cgroup and bpflsm",
 					r.Raw, e.RuleName(0)).
-					fix("name the file in fs.write in the top-level contract to let the agent use it")
+					fix("name the file in fs.write in the top-level contract to let the agent use it").ofLevel()
 				break
 			}
 		}

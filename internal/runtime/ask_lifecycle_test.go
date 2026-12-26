@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,7 +58,7 @@ func TestAskLedgerFailureEndsGovernedRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = w.WriteRunStart(record.RunStartPayload{Command: []string{"true"}, Tier: "landlock"}); err != nil {
+	if err = w.WriteRunStart(record.RunStartPayload{Command: []string{"true"}, Tier: "landlock", RecordMinor: record.Minor}); err != nil {
 		t.Fatal(err)
 	}
 	if err = w.Close(record.RunEndPayload{Reason: record.RunEndExit}); err != nil {
@@ -78,7 +79,7 @@ func TestAskLifecyclePrivateLedgerPreservesSchemaRedactionAndRefusal(t *testing.
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = w.WriteRunStart(record.RunStartPayload{Command: []string{"true"}, Tier: "landlock"}); e != nil {
+	if e = w.WriteRunStart(record.RunStartPayload{Command: []string{"true"}, Tier: "landlock", RecordMinor: record.Minor}); e != nil {
 		t.Fatal(e)
 	}
 	r := &runner{writer: w, deps: Deps{Clock: fixedClock{at: time.Now()}}, cg: cgroup.Cgroup{ID: 1}}
@@ -153,7 +154,7 @@ func TestAskLedgerRecordsApprovedTargetsFaithfully(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = w.WriteRunStart(record.RunStartPayload{Command: []string{"true"}, Tier: "landlock"}); e != nil {
+	if e = w.WriteRunStart(record.RunStartPayload{Command: []string{"true"}, Tier: "landlock", RecordMinor: record.Minor}); e != nil {
 		t.Fatal(e)
 	}
 	r := &runner{writer: w, deps: Deps{Clock: fixedClock{at: time.Now()}}, cg: cgroup.Cgroup{ID: 1}}
@@ -321,5 +322,24 @@ func TestAskUDPScopeIsHeldAtTheSyscallOnly(t *testing.T) {
 	}
 	if err := validateAskRequest(table(agent.AskHoldFirstWrite, agent.ProtoTCP, 53), deps); err != nil {
 		t.Fatalf("tcp under first_write: %v", err)
+	}
+}
+
+// TestFirstWriteLinesNameTheirAsk: the refused line of a first delivery that was denied or blocked carries the id of the ask when
+// a question was put, and none when nobody was asked (record revision 43).
+func TestFirstWriteLinesNameTheirAsk(t *testing.T) {
+	r := &runner{deps: Deps{Clock: fixedClock{at: time.Now()}}, cg: cgroup.Cgroup{ID: 1}}
+	req := ask.Request{Op: "connect", Target: "93.184.216.34:443", Rule: "net.ask[x]", Hold: "first_write", PID: 1, TID: 1}
+	for name, mk := range map[string]func(id string) (*record.Event, error){
+		"refusal": func(id string) (*record.Event, error) { return r.firstWriteRefusal(req, ask.ReasonDenied, id) },
+		"blocked": func(id string) (*record.Event, error) { return r.firstWriteBlocked(req, "live.block[net:x]", id) },
+	} {
+		ev, err := mk("q-fw-1")
+		if err != nil || !bytes.Contains(ev.Payload, []byte(`"ask_id":"q-fw-1"`)) {
+			t.Errorf("%s: %s, %v", name, ev.Payload, err)
+		}
+		if ev, err = mk(""); err != nil || bytes.Contains(ev.Payload, []byte("ask_id")) {
+			t.Errorf("%s without a question: %s, %v", name, ev.Payload, err)
+		}
 	}
 }

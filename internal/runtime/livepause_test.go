@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -218,6 +218,32 @@ func TestStopThawsAndStaysThawed(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// TestStopThawWritesAResumeLine: the thaw a stop makes is a line of the record, run-resumed by the stop, so the ledger
+// does not read paused while the agent runs again during stop_grace. A stop that finds the
+// run not paused writes none, and a second stop signal writes no second.
+func TestStopThawWritesAResumeLine(t *testing.T) {
+	f := &fakeFreezer{}
+	f.install(t)
+	r := pauseRunner(t)
+	g, ctx := newGroup(context.Background())
+	r.group = g
+	defer g.Cancel()
+	setPause(t, r.dir, string(r.id), true, "cli")
+	r.pollLiveBlocks(ctx, &liveBlocks{})
+	r.thawForStop(ctx)
+	r.thawForStop(ctx)
+	want := []string{"run-paused pause cli", "run-resumed resume tego stop"}
+	if got := controlLines(t, r); !slices.Equal(got, want) {
+		t.Fatalf("lines %q, want %q", got, want)
+	}
+
+	n := pauseRunner(t)
+	n.thawForStop(ctx)
+	if got := controlLines(t, n); len(got) != 0 {
+		t.Fatalf("a stop of a run that was not paused wrote %q", got)
 	}
 }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Offline tool/transport fixtures. They assert shell boundaries, not Sigstore trust."""
 import hashlib
 import importlib.util

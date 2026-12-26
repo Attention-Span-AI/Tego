@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package contracttest builds real contracts over isolated temporary trees.
 // Only tests import it. Kernel-wire and intentionally malformed tables remain

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/attention-span-ai/tego/internal/liveblock"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
@@ -46,10 +48,19 @@ func fencedTable() *agent.RuleTable {
 		}}}
 }
 
+// stubFenceStat lets every fence program be examined: the tables the tests seed name programs this machine lacks.
+func stubFenceStat(t *testing.T) {
+	t.Helper()
+	prev := fenceStat
+	fenceStat = func(string, *unix.Stat_t) error { return nil }
+	t.Cleanup(func() { fenceStat = prev })
+}
+
 // fenceRunner is a runner of the fenced table with a run directory, a supervisor's listener stand-in and a queue.
 func fenceRunner(t *testing.T) *runner {
 	t.Helper()
 	r := pauseRunner(t)
+	stubFenceStat(t)
 	r.rt = fencedTable()
 	r.rt.FS = []agent.FSRule{{Path: r.dir, Resolved: r.dir, Kind: agent.FSDenyRead, BuiltIn: true}}
 	r.queue = NewQueue(64)
@@ -485,6 +496,14 @@ func TestAdjustableRefusesToStart(t *testing.T) {
 		{"io_uring", func(r *runner) { c := *r.rt.Contract; c.IOUring = true; r.rt.Contract = &c }, "io_uring"},
 		{"dropped notifications", func(r *runner) { r.planeFS = true }, "decision plane"},
 		{"reads not held", func(r *runner) { r.rt.Reads.Mode = agent.ReadsDirect }, "read opens"},
+		{"a fence program that cannot be examined", func(r *runner) {
+			fenceStat = func(p string, _ *unix.Stat_t) error {
+				if p == fenceImage {
+					return unix.ENOENT
+				}
+				return nil
+			}
+		}, "cannot be examined"},
 		{"a fence the overlay cannot name", func(r *runner) { r.rt.Live.Entries[0].Value = "/srv/exports/" }, "form the live overlay"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -519,6 +538,7 @@ func supervisedRunner(t *testing.T, rt *agent.RuleTable) (*runner, *group, conte
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = wr.Close() })
+	stubFenceStat(t)
 	cg := t.TempDir()
 	if err := os.WriteFile(filepath.Join(cg, "cgroup.procs"), []byte("4242\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -960,5 +980,64 @@ func TestFenceOverlayFIFOAndSymlink(t *testing.T) {
 	r.pollLiveBlocks(ctx, b)
 	if got := refusedRules(b.Load()); !slices.Equal(got, allRefused) {
 		t.Fatalf("a lift survived the overlay becoming a symlink: %q", got)
+	}
+}
+
+// TestFenceHeldEntryIsNamedByValueOnly: an exec fence entry written as a program name is held as the file it led to
+// (Value), and the launcher's fence knows it by that file alone: a lift naming the written name is outside the fence.
+func TestFenceHeldEntryIsNamedByValueOnly(t *testing.T) {
+	held := "/nix/store/c6jla31hdxqnyqsjqjaapic672frynyz-jq-1.8.2-bin/bin/jq"
+	live := &agent.LiveTable{Mode: agent.LiveAdjustable, Entries: []agent.LiveEntry{
+		{Kind: agent.LiveKindExec, Value: held, Source: agent.LiveSourceNew, Raw: "jq"}}}
+	f, err := newLiveFence(live, "r1", nil, time.Now(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.RefusedRule(liveblock.KindExec, held); got != liveblock.FenceRule(liveblock.KindExec, held) {
+		t.Errorf("the held file's rule %q", got)
+	}
+	if got := f.RefusedRule(liveblock.KindExec, "jq"); got != liveblock.LiftRule(liveblock.KindExec, "jq") {
+		t.Errorf("the written name's rule %q, want a lift outside the fence", got)
+	}
+}
+
+// TestFenceNameEntryRefusedByIdentity: an exec fence entry written as a program name is held as the file it led to, and
+// until a lift the Set refuses that file by its path, through a descriptor's path and through any other name of the
+// same file, and a program that is another file is not refused by it.
+func TestFenceNameEntryRefusedByIdentity(t *testing.T) {
+	dir := t.TempDir()
+	held := filepath.Join(dir, "jq")
+	other := filepath.Join(dir, "other")
+	for _, p := range []string{held, other} {
+		if err := os.WriteFile(p, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := fenceRunner(t)
+	r.rt.Live = &agent.LiveTable{Mode: agent.LiveAdjustable, SHA256: strings.Repeat("ab", 32), Entries: []agent.LiveEntry{
+		{Kind: agent.LiveKindExec, Value: held, Source: agent.LiveSourceNew, Raw: "jq"}}}
+	b, err := r.startLiveBlocks(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := func(p string) liveblock.FileID {
+		var st unix.Stat_t
+		if err := unix.Stat(p, &st); err != nil {
+			t.Fatal(err)
+		}
+		return liveblock.FileID{Dev: uint64(st.Dev), Ino: uint64(st.Ino)} //nolint:unconvert // the width differs by platform
+	}
+	want := liveblock.FenceRule(liveblock.KindExec, held)
+	for name, names := range map[string][]string{"its path": {held}, "a descriptor's path": {"/proc/self/fd/9"}, "another name": {filepath.Join(dir, "elsewhere", "jq2")}} {
+		e, ok := b.Load().MatchExec(names, id(held), true, nil)
+		if !ok || e.Rule() != want {
+			t.Errorf("%s: refused %v under %q, want %q", name, ok, e.Rule(), want)
+		}
+	}
+	if e, ok := b.Load().MatchExec([]string{other}, id(other), true, nil); ok {
+		t.Errorf("another file is refused under %s", e.Rule())
+	}
+	if _, ok := b.Load().MatchExec([]string{"jq"}, liveblock.FileID{}, false, nil); ok {
+		t.Error("a program called jq is refused by the name as written, not by the file held")
 	}
 }

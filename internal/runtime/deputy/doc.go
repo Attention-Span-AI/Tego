@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package deputy is the run's open deputy (ADR 0041 D2, Stage B): a tego process that belongs to the run, with
 // the run's Landlock domain, cgroup, credentials, namespaces and LSM label, which walks and opens files for the

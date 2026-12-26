@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -69,14 +69,28 @@ type Event struct {
 	// netlink socket and every other line. The Logs query's host: key and its Host facet read it.
 	Host  string
 	AskID string
-	Raw   string
+	// ForAsk is, on an fs, net, exec, mcp, refused or ssl_request line that records what a held operation came to, the id of the ask
+	// it follows (record revision 43); empty on every other line and on every line of an older ledger, which a view
+	// joins to its ask by the old rule, a guess (consequences).
+	ForAsk string
+	Raw    string
 	// askOp and askTarget are what an ask or answer line is about (its payload's op and target), empty on other lines.
 	askOp, askTarget string
 	// askName and askName2 are the ask's target and a held mutation's second name (target2) as recorded, apart: the
 	// Logs query's path: reads each whole, never askTarget's joined words, which a name holding the joiner would split.
 	askName, askName2 string
+	// askCovers is the ask line's covers_create: a yes also covers the write of the name anew.
+	askCovers bool
 	// SystemLookup is a refusal of one of SystemLookupSockets.
 	SystemLookup bool
+	// dnsLookup marks a net or refused line to a resolver the run's start line names (record revision 43,
+	// syslookup.ResolverSet): a DNS query to the run's own resolver, wherever that machine is, which the views count
+	// apart from the run's connects as they do a query to this machine's.
+	dnsLookup bool
+	// lookup marks a refused connect that is a name lookup's address probe for certain (syslookup.LookupAttempt).
+	lookup bool
+	// dst is a net line's destination, or a refused connect's target, as the line wrote it ("ip:port", "unix:<path>").
+	dst string
 	// Step and StepMethod are the line's model step as the record states it (record.Event.ModelStep, the one reader the
 	// CLI's events --step uses too): StepMethod is the attribution's method ("tool_id", "tid", "time" or "none") and ""
 	// on a line that carries no attribution (only exec, fs, net and mcp lines do); Step is meaningful only when
@@ -89,6 +103,11 @@ type Event struct {
 	// Mirror is a kind=refused line that mirrors a refused action of its run (pair.go): the same refusal as that
 	// action's line, so no count counts it again.
 	Mirror bool
+	// SearchTry is, on a refused exec that is a later folder of a program search (a process that tried one program in
+	// one folder after another along PATH), how many places the search has tried so far, this one included; 0 on every
+	// other line. The line stays in the record and in Logs; a count takes it into the search's first line's refusal
+	// (Event.Refusal).
+	SearchTry int
 	// Malformed is askpair's words for an ask line whose ask id was asked before and for an answer line that pairs with
 	// no ask: malformed lines, which the read model shows and no count, page or fold takes as a question or an answer.
 	// askRepeat and answerUnpaired say which; both are false, and Malformed is "", for every other line.
@@ -172,6 +191,15 @@ func WatchedLine(r *Run, e *Event) bool {
 	return r != nil && r.Tier == "observe" && e.Verdict == string(record.VerdictObserved)
 }
 
+// routeFolder folds a run's lines into the facts the Model routes page asks for; newRouteFolder makes one for a run, and
+// is nil in an edition without that page. routes.go sets it from init.
+type routeFolder interface {
+	take(ev *Event)
+	clone() routeFolder // its own copies, for a published Run: later lines do not write to them
+}
+
+var newRouteFolder func() routeFolder
+
 // Run is one run's summary, and its lines when they were loaded.
 type Run struct {
 	// RecordMinor is the revision run_start recorded; local approval attribution is shown only when it and the payload agree (ADR 0154).
@@ -188,11 +216,14 @@ type Run struct {
 	Command string
 	command []string
 	Cwd     string
-	Start   time.Time
-	End     time.Time
-	Last    time.Time // the newest line's time
-	Ended   bool
-	Live    bool // listed in <root>/.live, its lock held (Store.liveRuns), and no run_end read
+	// AskRemember is run_start's ask_remember: how long the run's standing answers stand in the agent's later runs; zero when
+	// they end with the run.
+	AskRemember time.Duration
+	Start       time.Time
+	End         time.Time
+	Last        time.Time // the newest line's time
+	Ended       bool
+	Live        bool // listed in <root>/.live, its lock held (Store.liveRuns), and no run_end read
 	// LiveError is why an unfinished run’s liveness could not be established.
 	LiveError string
 	EndReason string
@@ -227,6 +258,9 @@ type Run struct {
 	// ReadError is a refusal encountered while rereading retained ledger bytes or the last events-file read failure.
 	// Cached counters remain available but cannot claim completeness until a real read succeeds.
 	ReadError string
+	// StopGrace is run_start's stop_grace as written ("10s"), the time the launcher gives a stopped run before it kills
+	// it; "" when the ledger does not say.
+	StopGrace string
 	// Identity and policy, from run_start: who started the run, where, under which exact contract and build.
 	User, Host, Kernel, TegoVersion, ContractHash, Harness, Capture string
 	EffectiveHash, BaselineSHA256                                   string
@@ -243,6 +277,9 @@ type Run struct {
 	// run_start has no reads_notified (a ledger older than it), which cannot say whether a refused read left a line.
 	// All false when run_start does not say.
 	ReadsUnrecorded, RefusedReadsUnseen, RefusedReadsUnknown bool
+	// RecordOff is a run whose run_start capability line says it recorded no exec, write-open or connect (backend.CapRecordExecOpenNet
+	// off, which only record: off sets): it writes no line for what an approval let through.
+	RecordOff bool
 	// ReceiptReadsUnrecorded is what this run's receipt says of its refused reads (receipt.ReadsUnrecordedBy, from
 	// reads_notified alone, with or without the capability line): a read it refused left no line, so "Nothing was
 	// refused." would not hold (ReceiptRefusedWords).
@@ -253,8 +290,11 @@ type Run struct {
 	// state changed); LastSeq is the seq of its newest line read. See the package doc, "Revisions".
 	Rev     uint64
 	LastSeq uint64
-	// routes is the model-route index the read model folds from every line (routes.go): RouteFacts.
-	routes routeIndex
+	// routes is the model-route index the read model folds from every line (routes.go): RouteFacts. Nil before the first
+	// line, and always in an edition without routes.go.
+	routes routeFolder
+	// resolvers is the set run_start names (record revision 43; syslookup.ResolverSet), which markResolver reads lines against.
+	resolvers syslookup.ResolverSet
 	// st is the run's cache entry (nil for a Run built for the line bound); memo its per-version derived views.
 	st   *runState
 	memo *runMemo
@@ -351,6 +391,8 @@ type Ask struct {
 	Op        string
 	Target    string
 	Rule      string
+	// CoversCreate says that a yes also covers the write of the name anew (record.AskPayload).
+	CoversCreate bool `json:"covers_create,omitempty"`
 }
 
 // Snapshot is one bounded scan of a ledger root.
@@ -429,7 +471,12 @@ func (r *Run) add(ev Event) {
 		}
 	}
 	r.Lines++
-	r.routes.take(&ev)
+	if newRouteFolder != nil {
+		if r.routes == nil {
+			r.routes = newRouteFolder()
+		}
+		r.routes.take(&ev)
+	}
 	kind := ev.Kind
 	if !record.Kind(kind).Valid() {
 		kind = "unknown"
@@ -453,6 +500,7 @@ func (r *Run) add(ev Event) {
 			Kernel      string `json:"kernel"`
 			TegoVersion string `json:"tego_version"`
 			Capture     string `json:"capture"`
+			StopGrace   string `json:"stop_grace"`
 			Harness     struct {
 				Name string `json:"name"`
 			} `json:"harness"`
@@ -464,6 +512,7 @@ func (r *Run) add(ev Event) {
 			} `json:"deployment"`
 			Capabilities  map[string]bool       `json:"capabilities"`
 			ReadsNotified *record.ReadsNotified `json:"reads_notified"`
+			AskRemember   string                `json:"ask_remember"`
 		}
 		_ = json.Unmarshal([]byte(ev.Raw), &p)
 		r.LocalApprovalAuthority = record.ValidatedLocalApprovalAuthority(start.Payload)
@@ -480,9 +529,15 @@ func (r *Run) add(ev Event) {
 		r.User, r.UID, r.Host, r.Kernel, r.TegoVersion = p.User, metadata.UID, p.Host, p.Kernel, p.TegoVersion
 		r.EffectiveHash, r.BaselineSHA256 = metadata.EffectiveHash, metadata.BaselineSHA256
 		r.ContractHash, r.Capture, r.Harness = metadata.ContractHash, p.Capture, p.Harness.Name
+		r.StopGrace = p.StopGrace
+		if d, err := time.ParseDuration(p.AskRemember); err == nil && d > 0 {
+			r.AskRemember = d
+		}
 		r.Stdin, r.Deployment = p.Stdio.Stdin, p.Deployment.Name
 		reads, said := p.Capabilities[string(backend.CapRecordReads)]
 		r.ReadsUnrecorded = said && !reads
+		execOpenNet, saidRecord := p.Capabilities[string(backend.CapRecordExecOpenNet)]
+		r.RecordOff = saidRecord && !execOpenNet
 		// A root tier's kernel record carries a refused read, and a run that enforces nothing refuses none.
 		rn := p.ReadsNotified
 		r.RefusedReadsUnseen = r.ReadsUnrecorded && rn != nil && !rn.Notified &&
@@ -526,6 +581,7 @@ type payload struct {
 	Path2      string   `json:"path2"`
 	Flags      int      `json:"flags"`
 	Created    bool     `json:"created"`
+	Absent     bool     `json:"absent"`
 	Errno      int      `json:"errno"`
 	SyscallRet int64    `json:"syscall_ret"`
 	Dst        string   `json:"dst"`
@@ -558,6 +614,8 @@ type payload struct {
 	DecisionLost []string `json:"decision_lost"`
 	// DecisionUnread is its decision_unread: the same line, whose decision may have been a sample the recorder could not decode.
 	DecisionUnread []string `json:"decision_unread"`
+	// CoversCreate is an ask line's covers_create (record revision 43).
+	CoversCreate bool `json:"covers_create"`
 }
 
 // DisplayDst names a destination for people: family(16) is a netlink socket.
@@ -582,9 +640,13 @@ func fromRecord(e *record.Event) Event {
 		_ = json.Unmarshal(e.Payload, &p)
 	}
 	switch e.Kind {
+	case record.KindFS, record.KindNet, record.KindExec, record.KindMCP, record.KindRefused, record.KindSSLRequest:
+		ev.ForAsk = p.AskID
+	}
+	switch e.Kind {
 	case record.KindFS:
 		ev.Op, ev.Target = fsOp(p), p.Path
-		ev.readNothing = p.SyscallRet < 0 || !secretpath.ReadOpen(p.Op, p.Flags, p.Errno, p.Created, record.NamesOnly(e.Rule))
+		ev.readNothing = !secretpath.ReadOpen(p.Op, p.Flags, p.Errno != 0 || p.SyscallRet < 0 || p.Absent, p.Created, record.NamesOnly(e.Rule))
 		if p.Path2 != "" {
 			ev.Target += " → " + p.Path2
 		}
@@ -602,6 +664,7 @@ func fromRecord(e *record.Event) Event {
 			ev.Host = HostOf(p.Dst)
 		}
 		ev.SystemLookup = IsSystemLookup(p.Dst)
+		ev.dst = p.Dst
 	case record.KindExec:
 		ev.argv = p.Argv
 		ev.Op, ev.Target, ev.path = "exec", strings.Join(p.Argv, " "), p.Path
@@ -620,6 +683,7 @@ func fromRecord(e *record.Event) Event {
 			ev.Host = HostOf(p.Target)
 		}
 		ev.SystemLookup = IsSystemLookup(p.Target)
+		ev.dst = p.Target
 	case record.KindAsk:
 		// What it asks about, as a row and the Logs search read it: "read /p/plan.md". An ask line written
 		// without one names its id.
@@ -628,6 +692,7 @@ func fromRecord(e *record.Event) Event {
 			ev.Target = "ask " + p.AskID
 		}
 		ev.askOp, ev.askTarget, ev.askName, ev.askName2 = p.Op, askNames(p.Target, p.Target2), p.Target, p.Target2
+		ev.askCovers = p.CoversCreate
 		if ev.Rule == "" {
 			ev.Rule = p.AskRule
 		}

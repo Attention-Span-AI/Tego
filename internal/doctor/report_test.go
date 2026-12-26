@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -8,6 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"os"
 	"reflect"
@@ -23,6 +26,53 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 )
+
+func TestOptionalTierClassifiesEveryProbe(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "probe.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]struct {
+		id   CheckID
+		tier backend.Tier
+	}{
+		"CheckKernel": {CheckKernel, ""}, "CheckBTF": {CheckBTF, backend.TierCgroup},
+		"CheckCgroupV2": {CheckCgroupV2, ""}, "CheckLandlock": {CheckLandlock, ""},
+		"CheckSeccomp": {CheckSeccomp, ""}, "CheckLSM": {CheckLSM, backend.TierBPFLSM},
+		"CheckPrograms": {CheckPrograms, backend.TierCgroup}, "CheckFanotify": {CheckFanotify, backend.TierCgroup},
+		"CheckSwap": {CheckSwap, ""},
+	}
+	seen := map[string]bool{}
+	for _, decl := range f.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+		for _, raw := range gen.Specs {
+			v, ok := raw.(*ast.ValueSpec)
+			ident, isIdent := v.Type.(*ast.Ident)
+			if !ok || !isIdent || ident.Name != "CheckID" {
+				continue
+			}
+			for _, name := range v.Names {
+				probe, known := want[name.Name]
+				if !known {
+					t.Errorf("probe %s has no tier classification; add it to this test", name.Name)
+					continue
+				}
+				seen[name.Name] = true
+				if got := optionalTier(probe.id); got != probe.tier {
+					t.Errorf("optionalTier(%s) = %q, want %q", probe.id, got, probe.tier)
+				}
+			}
+		}
+	}
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("test classification names unknown probe %s", name)
+		}
+	}
+}
 
 // state builds a probeState with every probe passing, then applies the caller's edits. The tier
 // derivation is a pure function of this struct, so every tier case can be expressed here without a

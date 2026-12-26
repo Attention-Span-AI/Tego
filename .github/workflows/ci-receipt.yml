@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # ADR 0143: receipt collection and reporting request only read permissions.
 # A caller adds ci-receipt-sign.yml as a second job only for a signature.
 name: CI receipt

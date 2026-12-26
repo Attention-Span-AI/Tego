@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -164,8 +164,10 @@ func allSources(deps Deps) []source.Source {
 
 // ref is what sources and backends are told about the run.
 func (r *runner) ref() source.RunRef {
+	tree := r.cg.AgentTree()
 	ref := source.RunRef{ID: string(r.id), Agent: string(r.agentID), Dir: r.dir, RuntimeDir: r.runtimeDir,
-		CgroupID: r.cg.ID, Contract: r.rt}
+		CgroupID: r.cg.ID, CgroupPath: r.cg.Path, AgentCgroupID: tree.ID, AgentCgroupPath: tree.Path,
+		LeafCgroupIDs: r.cg.LeafIDs(), Contract: r.rt}
 	if r.writer != nil {
 		ref.BlobBytes = r.writer.BlobBytes()
 	}

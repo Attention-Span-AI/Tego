@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # run.sh — a safe, self-contained demonstration of 'tego watch' (README.md). It runs one stand-in agent three ways:
 #   A  no boundary: everything is recorded and no rule refuses anything;

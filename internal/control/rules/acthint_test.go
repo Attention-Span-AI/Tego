@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -35,6 +35,7 @@ func hintFor(t *testing.T, ledger, run string, seq int) *LineHint {
 // TestActOnWithAHintPlansTheSame: the event page's view of a line with the read model's hint, with a stale hint and
 // with none plans the same change on the same base, and a write that carries a hint writes as one without does.
 func TestActOnWithAHintPlansTheSame(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ctx := context.Background()
 	sc := Scope{Level: 1}

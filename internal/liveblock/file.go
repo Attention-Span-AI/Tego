@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package liveblock
 
@@ -40,6 +40,11 @@ const (
 	// blocks it last read and ignores every later change, so a real path written to it would undo every later block.
 	// Like ControlName it is a mark of capability, not of authority.
 	RealName = "live-real"
+	// ExecRealName is the launcher's mark that it reads the real path of a folder of programs (VersionExecReal): an
+	// empty file it makes once its live-block poll runs (MarkExecReal). A writer stores such a real path only for a run
+	// whose directory has it (TakesExecReal): a launcher with RealName and not this one refuses a real path on a program
+	// block, and with it every later change. Like ControlName it is a mark of capability, not of authority.
+	ExecRealName = "live-exec-real"
 	// LinkName is the launcher's mark that it reads a block that matches by link (Entry.Match, VersionLink): an empty
 	// file it makes once its live-block poll runs (MarkLink). A writer places such a block only on a run whose
 	// directory has it (TakesLink), and the whole-file block otherwise: a launcher from before it refuses the whole
@@ -75,8 +80,8 @@ const (
 	PlaneClockName = "live-plane-clock"
 )
 
-// lockWait bounds how long a writer waits for another writer's lock.
-const lockWait = 3 * time.Second
+// lockWait bounds how long a writer waits for another writer's lock; a variable so tests can state the bound they mean.
+var lockWait = 3 * time.Second
 
 // ErrUntrusted is an overlay file the launcher does not read: not a regular file, not owned by the launcher's user
 // (or root), or writable by its group or others.
@@ -169,6 +174,14 @@ func MarkReal(dir string) error { return mark(dir, RealName) }
 // TakesReal reports whether the launcher of the run in dir reads a block's real path: dir holds RealName as MarkReal
 // makes it (as TakesControl checks ControlName).
 func TakesReal(dir string) bool { return marked(dir, RealName) }
+
+// MarkExecReal makes dir's ExecRealName, the launcher's mark that it reads the real path of a folder of programs
+// (0600, no symlink followed); one already there is kept.
+func MarkExecReal(dir string) error { return mark(dir, ExecRealName) }
+
+// TakesExecReal reports whether the launcher of the run in dir reads the real path of a folder of programs: dir holds
+// ExecRealName as MarkExecReal makes it (as TakesControl checks ControlName).
+func TakesExecReal(dir string) bool { return marked(dir, ExecRealName) }
 
 // MarkLink makes dir's LinkName, the launcher's mark that it reads a block that matches by link (0600, no symlink
 // followed); one already there is kept.

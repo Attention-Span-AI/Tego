@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -33,6 +33,7 @@ var backgroundAllowed = map[string]string{
 }
 
 func TestNoRequestPathMakesABackgroundContext(t *testing.T) {
+	t.Parallel()
 	for _, dir := range []string{".", "../web"} {
 		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
 		if err != nil {

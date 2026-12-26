@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package receipt
 
@@ -21,6 +21,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/check/gaps"
 	"github.com/attention-span-ai/tego/internal/check/measure"
 	"github.com/attention-span-ai/tego/internal/check/mirror"
+	"github.com/attention-span-ai/tego/internal/check/syslookup"
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/liveblock"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
@@ -30,8 +31,12 @@ import (
 
 // The caps that bound the receipt's memory whatever the run's size.
 const (
-	// MaxPaths is the most paths each file list holds; past it the list says truncated.
+	// MaxPaths is the most paths each file list holds; past it the list says truncated, and a path an agent runs code
+	// from later takes the place of an ordinary one.
 	MaxPaths = 1000
+	// maxFresh is how many names the run itself created the builder remembers, to tell a save from a rename (isSave).
+	// It is far above MaxPaths: a build saves thousands of files, each under a temporary name of its own.
+	maxFresh = 1 << 16
 	// MaxRefusals is the most refused actions the list holds, oldest first (in the order the calls were received, see
 	// builder.refusalMono); the counts keep counting. A run past it keeps the first MaxRefusals lines the ledger holds.
 	MaxRefusals = 1000
@@ -221,6 +226,7 @@ type payload struct {
 	Path2        string   `json:"path2"`
 	Flags        int      `json:"flags"`
 	Created      bool     `json:"created"`
+	Absent       bool     `json:"absent"`
 	Errno        int      `json:"errno"`
 	SyscallRet   int64    `json:"syscall_ret"`
 	Dst          string   `json:"dst"`
@@ -233,7 +239,9 @@ type payload struct {
 	AfterS       float64  `json:"after_s"`
 	Approved     *bool    `json:"approved"`
 	AnswerReason string   `json:"answer_reason"`
+	StandingRun  string   `json:"standing_run"`
 	Alternate    string   `json:"alternate"`
+	Dropped      bool     `json:"dropped"`
 	RequestSeq   *uint64  `json:"request_seq"`
 	Reason       string   `json:"reason"`
 	ExitCode     int      `json:"exit_code"`
@@ -242,10 +250,17 @@ type payload struct {
 	Which        string   `json:"which"`
 	Command      []string `json:"command"`
 	Mechanism    string   `json:"mechanism"`
+	// What is a net line's `what`: what the well-known host socket it names gives (record minor 16). Raw, because a gap
+	// line's `what` is another thing and this struct reads every kind's payload.
+	What json.RawMessage `json:"what"`
 	// DecisionLost is an exec line's decision_lost (record revision 41): the gaps its decision record may be lost to.
 	DecisionLost []string `json:"decision_lost"`
+	// CommandVia is an exec line's command_via (ADR 0048 (8)).
+	CommandVia string `json:"command_via"`
 	// DecisionUnread is its decision_unread: the gaps whose samples it may have been, that the recorder could not decode.
 	DecisionUnread []string `json:"decision_unread"`
+	// CoversCreate is an ask line's covers_create (record revision 43).
+	CoversCreate bool `json:"covers_create"`
 }
 
 // The open flags that make an open a write (Linux values; the ledger records the raw flags).
@@ -269,6 +284,9 @@ type builder struct {
 	// the refused call (R23a). finish puts the list in that order, so the list does not depend on which of two calls a
 	// worker wrote first (byReceipt).
 	refusalMono []uint64
+	// searchEntry is the index in Refusals.List of each listed refused exec, by seq: where a later try of its program
+	// search says how many places were tried. Before finish puts the list in received order.
+	searchEntry map[uint64]int
 	seen        map[string]bool    // path+category already listed
 	asks        *askpair.Book[int] // open asks: ask_id -> display index, -1 beyond the display cap; bounded independently of the display list
 	// stall
@@ -281,6 +299,7 @@ type builder struct {
 	pairs         mirror.Pairs
 	held          askpair.Held // the last action line with verdict ask: what an ask line that names nothing asks about
 	runStart      record.RunStartPayload
+	resolvers     syslookup.ResolverSet // the resolvers run_start names (record revision 43): a lookup to one is routine
 	prices        measure.Prices
 	gapLines      int             // gap lines that may have lost actions: the record's counts are a floor
 	gapLost       int             // the events those lines say their producers dropped (the lines' counts, as gaps.Tally sums them)
@@ -288,9 +307,12 @@ type builder struct {
 	sharedGaps    gaps.Tally      // shared tracing uncertainty, with its own count semantics
 	ruleGaps      gaps.Tally      // skips of shared programs the run's rules rely on (gaps.RulesUncertain)
 	captureGaps   int             // gap what=capture lines: model traffic tego could not read
+	noModelGaps   int             // of captureGaps, those saying the contract declares no models[] (whyNoModels)
+	allGaps       gaps.Tally      // every gap line, by what and why, for the words that name the kinds
 	dropped       droppedMessages // MCP messages the relay dropped for their size (gaps.Dropped)
 	routesKept    int             // gap lines of an unreadable model-route overlay (gaps.RoutesKept): no action lost
 	restored      int             // gap lines of a mode tego gave back to the owner of one of its own files: no action lost
+	noReason      int             // gap lines of an agent given no reason file (gaps.ReasonUnavailable): no action lost
 	noPrice       bool            // a gap said the run had no usable price table
 	devWrite      bool            // an allowed write reached a device, which Files does not list (device)
 	act           activity
@@ -437,10 +459,12 @@ func (b *builder) line(e *record.Event) error {
 		}
 	}
 
-	// A refused action counts once: the action line, or a refused line written on its own; a refused line that
-	// mirrors a refused action before it is that action again (measure R19, internal/check/mirror).
-	mirrored := b.pairs.Take(e)
-	if (e.Kind.IsAction() && e.Verdict == record.VerdictRefused) || (e.Kind == record.KindRefused && !mirrored) {
+	l := b.pairs.TakeLine(e)
+	if anotherTry(e.Kind, e.Verdict, l) {
+		b.searchTry(l)
+		return nil
+	}
+	if refusedAction(e.Kind, e.Verdict, l) {
 		b.refusal(e, &p)
 		if e.Kind == record.KindRefused {
 			b.refusedAlone(e, &p) // a refused line that mirrors no action line: its connection or read too
@@ -463,6 +487,9 @@ func (b *builder) firstRunStart(e *record.Event) error {
 		return fmt.Errorf("receipt run_start: %w", err)
 	}
 	b.runStart.RecordMinor, _ = e.RunStartMinor() // malformed or folded revision grants no attribution
+	if b.runStart.RecordMinor >= record.MinorAskResolverPath {
+		b.resolvers = syslookup.NewResolverSet(b.runStart.Resolvers)
+	}
 	rc.startBy = MadeBy{TegoVersion: b.runStart.TegoVersion, Commit: b.runStart.Commit}
 	rc.startMinor = b.runStart.RecordMinor
 	if src := b.runStart.ContractSource; b.runStart.RecordMinor >= record.MinorLearn && src != nil && src.Learn != nil && src.Learn.Validate() == nil {
@@ -484,6 +511,9 @@ func (b *builder) firstRunStart(e *record.Event) error {
 		}
 	}
 	rc.Tier, rc.Capture, rc.Command, rc.Cwd = b.runStart.Tier, b.runStart.Capture, b.runStart.Command, b.runStart.Cwd
+	if b.runStart.EnvFilter == record.EnvFilterCredentials {
+		rc.EnvDropped = len(b.runStart.EnvDropped) + max(b.runStart.EnvDroppedMore, 0)
+	}
 	if l := b.runStart.Limits; l != nil && l.StallAfter != "" {
 		if d, err := time.ParseDuration(l.StallAfter); err == nil && d > 0 {
 			b.stallAfter = d
@@ -553,6 +583,15 @@ func target(e *record.Event, p *payload) string {
 	return p.Path
 }
 
+// socketWhat is what the line says the unix socket it was refused at gives an agent, for a net line only.
+func socketWhat(e *record.Event, p *payload) string {
+	var s string
+	if e.Kind != record.KindNet || json.Unmarshal(p.What, &s) != nil {
+		return ""
+	}
+	return s
+}
+
 func opOf(e *record.Event, p *payload) string {
 	switch {
 	case e.Kind == record.KindExec:
@@ -588,6 +627,25 @@ func (b *builder) refusal(e *record.Event, p *payload) {
 	} else if ok {
 		b.rc.ulpOther++
 	}
+	if syslookup.IsSocket(target(e, p)) {
+		b.rc.sysLookupRefusals++
+	}
+	if e.Kind == record.KindNet && syslookup.LookupAttempt(syslookup.Connect{Dst: p.Dst, Proto: p.Proto, Rule: e.Rule, Op: p.Op,
+		Minor: b.runStart.RecordMinor}) {
+		b.rc.lookupAttempts++
+	}
+	if e.Kind == record.KindExec && p.Dropped {
+		if b.rc.droppedExecs == nil {
+			b.rc.droppedExecs = map[uint64]bool{}
+		}
+		b.rc.droppedExecs[e.Seq] = true
+	}
+	if e.Kind == record.KindExec && p.CommandVia != "" && strings.HasPrefix(e.Rule, "exec.args[") {
+		if b.rc.commandVia == nil {
+			b.rc.commandVia = map[uint64]string{}
+		}
+		b.rc.commandVia[e.Seq] = p.CommandVia
+	}
 	m := b.minute(e.MonoNS)
 	ot := &b.rc.OverTime
 	if m >= MaxBuckets {
@@ -601,9 +659,26 @@ func (b *builder) refusal(e *record.Event, p *payload) {
 		rf.ListTruncated = true
 		return
 	}
+	if e.Kind == record.KindExec {
+		if b.searchEntry == nil {
+			b.searchEntry = map[uint64]int{}
+		}
+		b.searchEntry[e.Seq] = len(rf.List)
+	}
 	rf.List = append(rf.List, Refusal{Seq: e.Seq, TS: e.TS, Kind: string(e.Kind), Op: opOf(e, p), Target: target(e, p),
-		Rule: e.Rule, Reason: reason, Minute: m, LearnWithheldRun: b.learnWithheld(e, p)})
+		Rule: e.Rule, Reason: reason, Minute: m, LearnWithheldRun: b.learnWithheld(e, p), What: socketWhat(e, p)})
 	b.refusalMono = append(b.refusalMono, e.MonoNS)
+}
+
+// searchTry notes that the refused start l is a later try of a program search: it counts into the refusal of the
+// search's first try, which says how many places were tried. The first try's entry is not there when the list was cut
+// at MaxRefusals, and Folded counts the line all the same.
+func (b *builder) searchTry(l mirror.Line) {
+	rf := &b.rc.Refusals
+	rf.Folded++
+	if i, ok := b.searchEntry[l.Of]; ok {
+		rf.List[i].Tried = l.Tries
+	}
 }
 
 // byReceipt puts a refusal list in the order the refused calls were received: by mono_ns, which the supervisor takes
@@ -638,10 +713,37 @@ func (b *builder) add(list *[]string, cat, path string) {
 	}
 	if len(*list) >= MaxPaths {
 		b.rc.Files.Truncated = true
-		return
+		if !runsLater(path) || !makeRoom(list, func(p string) bool { return !runsLater(p) }) {
+			return
+		}
 	}
 	b.seen[cat+"\x00"+path] = true
 	*list = append(*list, path)
+}
+
+// rename lists a rename, under the same cap as add.
+func (b *builder) rename(from, to string) {
+	f := &b.rc.Files
+	if len(f.Renamed) >= MaxPaths {
+		f.Truncated = true
+		later := func(r Rename) bool { return runsLater(r.From) || runsLater(r.To) }
+		if !later(Rename{From: from, To: to}) || !makeRoom(&f.Renamed, func(r Rename) bool { return !later(r) }) {
+			return
+		}
+	}
+	f.Renamed = append(f.Renamed, Rename{From: from, To: to})
+}
+
+// makeRoom takes the last ordinary element out of a full list, so what an agent runs code from later is listed
+// however many files came before it, and reports whether there was one.
+func makeRoom[T any](list *[]T, ordinary func(T) bool) bool {
+	for i, e := range slices.Backward(*list) {
+		if ordinary(e) {
+			*list = slices.Delete(*list, i, i+1)
+			return true
+		}
+	}
+	return false
 }
 
 func (b *builder) file(e *record.Event, p *payload) {
@@ -654,8 +756,8 @@ func (b *builder) file(e *record.Event, p *payload) {
 		if p.Created {
 			b.add(&f.Created, "c", p.Path)
 		}
-		// O_CREAT|O_EXCL succeeds only on a name that did not exist: the run made this file (foldTempRenames).
-		if (p.Created || p.Flags&(oCreat|oExcl) == oCreat|oExcl) && len(b.act.fresh) < MaxPaths {
+		// O_CREAT|O_EXCL succeeds only on a name that did not exist: the run made this file (isSave).
+		if (p.Created || p.Flags&(oCreat|oExcl) == oCreat|oExcl) && len(b.act.fresh) < maxFresh {
 			b.act.fresh[p.Path] = true
 		}
 		if p.Flags&(oWronly|oRdwr|oTrunc|oAppend) != 0 {
@@ -670,11 +772,12 @@ func (b *builder) file(e *record.Event, p *payload) {
 	case record.FSUnlink, "rmdir":
 		b.add(&f.Deleted, "d", p.Path)
 	case record.FSRename:
-		if len(f.Renamed) >= MaxPaths {
-			f.Truncated = true
-			return
+		// A save is folded as it is read, so its temporary name takes no place in a list another file needs.
+		if b.isSave(p.Path, p.Path2) {
+			b.saved(p.Path, p.Path2)
+		} else {
+			b.rename(p.Path, p.Path2)
 		}
-		f.Renamed = append(f.Renamed, Rename{From: p.Path, To: p.Path2})
 	}
 }
 
@@ -723,7 +826,7 @@ func (b *builder) ask(e *record.Event, p *payload) error {
 		a.Truncated = true
 		return nil
 	}
-	item := Ask{AskID: p.AskID, TS: e.TS, Op: p.Op, Target: p.Target, Rule: p.AskRule}
+	item := Ask{AskID: p.AskID, TS: e.TS, Op: p.Op, Target: p.Target, Rule: p.AskRule, CoversCreate: p.CoversCreate}
 	b.held.Fill(&item.Op, &item.Target, &item.Rule)
 	if item.Rule == "" {
 		item.Rule = e.Rule
@@ -762,6 +865,7 @@ func (b *builder) answer(p *payload) {
 	a.Unanswered--
 	if paired == askpair.Paired && i >= 0 && a.List[i].Answer == "" {
 		a.List[i].Answer, a.List[i].By, a.List[i].AfterS = word, p.By, p.AfterS
+		a.List[i].StandingRun = p.StandingRun
 		a.List[i].AnswerAuthority = p.AnswerAuthority
 		if word == "approved" && p.Actor != nil {
 			a.List[i].DeliveryNote = "Approval records selection only; read the action and refusal lines for delivery and operation completion."
@@ -824,6 +928,13 @@ func (b *builder) finish(opt Options) {
 	if b.restored > 0 {
 		rc.Notes = append(rc.Notes, restoredNote(b.restored))
 	}
+	if b.noReason > 0 {
+		// A note, as for the restored modes: the receipt's fields were all read off the record, so the coverage stays as
+		// the rest of the record leaves it, and the sentence says what the agent lacked.
+		rc.noReason = b.noReason
+		rc.Notes = append(rc.Notes, gaps.ReasonUnavailableWords(b.noReason))
+	}
+	rc.noModels = b.noModelGaps > 0 && b.noModelGaps == b.captureGaps
 	b.coverage()
 }
 
@@ -942,14 +1053,20 @@ func (b *builder) finishTokens() {
 // gap sorts one gap line by what it means (gaps.Classify, tego status's reading too). Only a gap that may have lost
 // actions makes the record's counts a floor: a person's own pause, resume or live block (the timeline shows each)
 // loses nothing, a capture gap only makes the token counts a floor, a price gap only leaves the cost unestimated, and
-// a mode tego gave back to the owner of one of its own files is a note (restoredNote), and the tier's declared blind spot
+// a mode tego gave back to the owner of one of its own files is a note (restoredNote), an agent given no reason file is a
+// note too (gaps.ReasonUnavailableWords), and the tier's declared blind spot
 // is a gap of its own (tierBlind) that no action of the run was lost to. A line whose payload does not
 // decode counts as a lost action, the conservative reading.
 func (b *builder) gap(e *record.Event) {
 	var g record.GapPayload
 	if e.DecodePayload(&g) != nil {
 		b.gapLines++
+		b.allGaps.Add(e)
 		return
+	}
+	b.allGaps.Add(e)
+	if g.Standing != nil && g.What == record.GapEnforce && g.Why == record.GapStandingCarried {
+		b.rc.Asks.Carried = &receiptspec.Carried{Count: g.Standing.Count, FromRun: g.Standing.Run}
 	}
 	if g.LiveBlock != nil && g.What == record.GapEnforce && (g.Why == record.GapLiveBlockAdded || g.Why == record.GapLiveRuleRestored) {
 		b.nameBlock(g.LiveBlock)
@@ -969,8 +1086,13 @@ func (b *builder) gap(e *record.Event) {
 		b.noPrice = b.noPrice || g.Why != record.GapUnpricedModel
 	case gaps.Capture:
 		b.captureGaps++
+		if g.Why == whyNoModels {
+			b.noModelGaps++
+		}
 	case gaps.Restored:
 		b.restored++
+	case gaps.ReasonUnavailable:
+		b.noReason++
 	case gaps.Dropped:
 		b.dropped.add(&g)
 	case gaps.RoutesKept:
@@ -1043,6 +1165,7 @@ func restoredNote(n int) string {
 // what this receipt cannot vouch for.
 func (b *builder) coverage() {
 	rc := b.rc
+	rc.GapKinds = map[string]string{}
 	g := []CoverageGap{}
 	add := func(field, code, why string) {
 		g = append(g, CoverageGap{Field: field, Code: code, Level: receiptspec.LevelOf(code), Why: why})
@@ -1077,6 +1200,7 @@ func (b *builder) coverage() {
 	}
 	if b.captureGaps > 0 && rc.Tokens.Recorded {
 		add("tokens.capture", CodeCaptureGap, gaps.CaptureWords(b.captureGaps))
+		rc.GapKinds[CodeCaptureGap] = gaps.KindsWords(gaps.KindsOf(b.allGaps.Counts(), gaps.Capture))
 	}
 	b.askGaps(add)
 	if rc.Stall.Note != "" {
@@ -1090,6 +1214,7 @@ func (b *builder) coverage() {
 	}
 	if b.gapLines > 0 {
 		add("record", CodeMissedActions, gaps.MissedWords(b.gapLines, b.gapLost))
+		rc.GapKinds[CodeMissedActions] = gaps.KindsWords(gaps.KindsOf(b.allGaps.Counts(), gaps.Missed))
 	}
 	if cs := b.sharedGaps.Counts(); len(cs) > 0 {
 		add("record", CodeRecordUncertain, gaps.Words(cs, false))
@@ -1097,8 +1222,13 @@ func (b *builder) coverage() {
 	if b.tierBlind > 0 {
 		// Last of the record's gaps: the tier's declared limit is the lesser news. It is the code, the level and the
 		// field every reader of a gap line already had; the class and the words tell a person it is no loss of this run.
+		observe := b.runStart.Tier == "observe"
+		why := gaps.TierBlindWordsFor(observe)
+		if places := gaps.TierBlindPlacesWords(b.runStart.BuiltInRows, observe); places != "" {
+			why += "; " + places // the built-in places this machine protects: protection, never a count of refusals
+		}
 		g = append(g, CoverageGap{Field: "record", Code: CodeMissedActions, Level: receiptspec.LevelOf(CodeMissedActions),
-			Class: receiptspec.ClassDeclaredTierLimit, Why: gaps.TierBlindWordsFor(b.runStart.Tier == "observe")})
+			Class: receiptspec.ClassDeclaredTierLimit, Why: why})
 	}
 	if !rc.Ended {
 		add("time_taken", CodeNoRunEnd, "the run has no run_end line yet")
@@ -1174,11 +1304,28 @@ func (rc *Receipt) Summary() string {
 	var parts []string
 	parts = append(parts, "took "+Duration(rc.Time.Seconds))
 	if rc.Files.Recorded {
-		parts = append(parts, fmt.Sprintf("changed %d %s", rc.Files.Changed(), plural(rc.Files.Changed(), "file", "files")))
+		changed := fmt.Sprintf("%d %s", rc.Files.Changed(), plural(rc.Files.Changed(), "file", "files"))
+		if rc.Files.Truncated {
+			changed = "at least " + changed
+		}
+		parts = append(parts, "changed "+changed)
 	}
-	parts = append(parts, fmt.Sprintf("%d refused", rc.Refusals.Total))
-	parts = append(parts, fmt.Sprintf("asked you %d %s", rc.Asks.Asked, plural(rc.Asks.Asked, "time", "times")))
+	parts = append(parts, fmt.Sprintf("%d refused", rc.Refusals.Total-rc.lookupAttempts)+rc.LookupAttemptsAfter())
+	asked := rc.Asks.OfAPerson()
+	parts = append(parts, fmt.Sprintf("asked you %d %s", asked, plural(asked, "time", "times")))
 	return strings.Join(parts, ", ")
+}
+
+// LookupAttempts is how many of Refusals.Total are a name lookup's address probes, which sent nothing: the headline of
+// every layout says them beside the refusals of what the agent tried, never among them.
+func (rc *Receipt) LookupAttempts() int { return rc.lookupAttempts }
+
+// LookupAttemptsAfter is " and 12 address lookups that sent nothing", "" for none.
+func (rc *Receipt) LookupAttemptsAfter() string {
+	if rc.lookupAttempts == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" and %d %s that sent nothing", rc.lookupAttempts, plural(rc.lookupAttempts, "address lookup", "address lookups"))
 }
 
 func plural(n int, one, many string) string {

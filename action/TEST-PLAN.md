@@ -6,8 +6,8 @@ answers from labelled
 fixtures and models check outcomes; it does not perform a real receipt comparison.
 
 The earlier review suite did not establish every trust boundary: independent review found missing tool/startup,
-gate-source, stale-comment, export, interpolation, ended-only and rerun checks. The fix round requires each new
-regression to fail against the unfixed code in a scratch copy; retain logs outside the public tree.
+gate-source, stale-comment, export, interpolation, ended-only and rerun checks. Each new
+regression test must fail against the unfixed code in a scratch copy; retain logs outside the public tree.
 Boundary tests mutate archive bytes, digests, names, types and check results. In particular, `result:match`
 with `ended:false` must fail on its own. Binding 2 without a binding check, unknown or non-integer
 binding versions, and duplicate object keys at every depth must fail; valid product v1/v2 fixtures must pass. Step interpolation checks cover every action YAML, including examples
@@ -29,7 +29,7 @@ per-file out-of-band handoff digests, manifest provenance/release substitutions 
 Tool/root/config pins, clean cosign environment and exact release certificate constraints have separate
 fixtures. The signer fixture runs the production signing loop against a fake token service and fake cosign,
 checking both exact blob inputs, bundles, published inventory, each claim/consent mismatch and signing failures.
-These fixture signatures do not establish cryptographic validity. Root ownership is modeled by stand-ins only; real lifecycle checks remain owed in a guest.
+These fixture signatures do not establish cryptographic validity. Root ownership is modeled by stand-ins only; the real lifecycle has not been checked in a virtual machine.
 The Go verifier tests freeze bytes and compare required certificate fields and authenticated integration
 times. `TestPublicReleaseBundleShape` parses the committed public release certificate and transparency
 shape; boundary fixtures substitute a successful cosign operation. The committed suite does not perform
@@ -43,7 +43,7 @@ including when signing is disabled by default. No job in that workflow may reque
 adds `ci-receipt-sign.yml` as a second job, passes the exact handoff and consent, and delegates OIDC only there.
 Retain hosted copies of both callers: local YAML checks do not prove GitHub's permission delegation behavior.
 
-Hosted acceptance is owed. Use a separately approved lab repository and the fixed-blob workflows in
+Nothing of this has been accepted on GitHub's machines yet. Use a separate lab repository and the fixed-blob workflows in
 [testdata/c0](testdata/c0/README.md) to dump actual certificate extensions first. C0 was required before
 implementation and was not measured; its chronology cannot be repaired by local tests. A prepared lab
 kit does not close that dependency. The fixed-blob workflow does not run the agent or establish receipt
@@ -56,7 +56,7 @@ cgroup recording gaps; fork and privileged triggers;
 private visibility; agent failure 3; doctor refusal 211; evidence failure 125; output/file-command injection;
 proc/fd/token/socket aliases; hosted PATH/tool/startup grant refusal, persistent `GITHUB_PATH` prepending and
 post-step configuration consumption (ADR 0143 T11); descendants and
-actual scope removal; long workloads; and cross-architecture facts. Kernel and ownership checks are owed in a guest.
+actual scope removal; long workloads; and cross-architecture facts. Kernel and ownership checks have not been run in a virtual machine.
 Retain exact run/attempt URLs, runner image/version, expected metadata, artifact IDs/digests, stdout and exit codes.
 A green job alone closes no acceptance row. Repeat on the published release candidate before acceptance.
 

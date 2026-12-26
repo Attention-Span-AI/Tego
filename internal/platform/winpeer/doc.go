@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package winpeer is the Windows counterpart of the dashboard's peer check (internal/control/web/peer.go), for the
 // relay that carries a Windows browser to the dashboard (docs/adr/0123-dashboard-threat-model.md, "A browser on

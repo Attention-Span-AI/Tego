@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # hello-agent.sh: the example agent hello.yaml governs. It writes one file where the contract lets it, then tries one
 # write the contract does not allow and checks that it was refused. Exit 0 when both happened as the contract says.

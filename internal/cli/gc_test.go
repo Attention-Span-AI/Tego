@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -23,7 +23,7 @@ import (
 
 // gcRoot points the machine config at a temp ledger root for one test. The config file has to be 0600
 // and under a 0700 directory or the trust check refuses it, which is the same rule a real operator meets.
-func gcRoot(t *testing.T) string {
+func gcRoot(t testing.TB) string {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o700); err != nil {

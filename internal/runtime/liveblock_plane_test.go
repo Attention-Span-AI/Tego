@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -358,7 +358,7 @@ func TestPlaneBlocksUnblockForAWhileLoosensKeyedRows(t *testing.T) {
 	}
 }
 
-// TestPlaneBlocksRunOutOfIDsRefuseTheClassWhole: a run gives each block an id once (bpf.PlaneBlockIDMax of them, 14 bits
+// TestPlaneBlocksRunOutOfIDsRefuseTheClassWhole: a run gives each block an id once (bpf.PlaneBlockIDMax of them, 13 bits
 // of a rule index), and the block that finds none left cannot be named in a row, so its classes are refused whole,
 // named by the last id, while every block that has an id stays keyed. The blocks it displaced keep their rows and the
 // class is released once the block is removed.

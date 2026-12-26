@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rule
 
@@ -9,6 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
+	"github.com/attention-span-ai/tego/pkg/spec/subpath"
 )
 
 // Direction is which way a change moves what the next run may do. A page confirms a narrowing in one step and asks
@@ -24,17 +25,6 @@ const (
 	// Mixed: more somewhere and less elsewhere, or a change whose direction the core cannot tell for sure.
 	Mixed Direction = "mixed"
 )
-
-// join is the direction of two changes made together.
-func (d Direction) join(o Direction) Direction {
-	switch {
-	case d == "":
-		return o
-	case o == "" || d == o:
-		return d
-	}
-	return Mixed
-}
 
 // actionDirection is the direction of "make this a rule" from an event: a block only refuses, an allow only lets
 // through, and an ask narrows an action the run was allowed and widens one it was refused (a person may now say yes).
@@ -70,11 +60,6 @@ func (r resolver) resolve(entry string) string {
 	return path.Join(r.dir, entry)
 }
 
-// within reports whether p is root or lies beneath it (both clean and absolute).
-func within(p, root string) bool {
-	return root != "" && p != "" && (p == root || root == "/" || strings.HasPrefix(p, root+"/"))
-}
-
 // access is what a contract does with one action at one place, as the next run would decide it.
 type access int
 
@@ -89,29 +74,6 @@ const (
 	// allowed: it goes ahead.
 	allowed
 )
-
-// rank orders accesses by how much they let through: both refusals are one rank.
-func (a access) rank() int {
-	switch a {
-	case asked:
-		return 1
-	case allowed:
-		return 2
-	case refusedNone, refusedDeny:
-	}
-	return 0
-}
-
-// compare is the direction of moving from a to b; "" when both let the same through.
-func compare(a, b access) Direction {
-	switch {
-	case b.rank() < a.rank():
-		return Narrows
-	case b.rank() > a.rank():
-		return Widens
-	}
-	return ""
-}
 
 // model is the lexical reading of one contract's top-level file the edit core decides directions and sentences by:
 // the entries this file spells, resolved, and the built-in deny_read list. It is not the compiler: a profile's
@@ -169,7 +131,7 @@ func present(top *yaml.Node, key string) bool {
 func nearest(es []string, p string) string {
 	best := ""
 	for _, e := range es {
-		if within(p, e) && len(e) > len(best) {
+		if subpath.Within(p, e) && len(e) > len(best) {
 			best = e
 		}
 	}
@@ -290,23 +252,4 @@ func sentence(key string, a access, what string) string {
 		return [...]string{"Cannot run ", "Can never run ", "Cannot run ", "May run "}[a] + what
 	}
 	return [...]string{"Cannot connect to ", "Cannot connect to ", "Asks you before it connects to ", "May connect to "}[a] + what
-}
-
-// staticDirection is the direction of a change when the contract decides the same at its entry before and after
-// (a redundant entry): a deny only refuses, a grant only lets through, and an ask entry added or removed where it
-// changes nothing loosens nothing.
-func staticDirection(c Change) Direction {
-	switch c.Key {
-	case "fs.deny_read", "fs.deny_write":
-		if c.Remove {
-			return Widens
-		}
-		return Narrows
-	case "fs.write", "exec.allow", "net.allow":
-		if c.Remove {
-			return Narrows
-		}
-		return Widens
-	}
-	return Narrows
 }

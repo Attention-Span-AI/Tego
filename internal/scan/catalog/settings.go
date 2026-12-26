@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package catalog
 
@@ -16,5 +16,7 @@ func SettingsFiles() []SettingsFile {
 		{"mcp-codex", "codex", "project", ".codex/config.toml", "toml"},
 		{"mcp-gemini", "gemini", "user", ".gemini/settings.json", "json"},
 		{"mcp-gemini", "gemini", "project", ".gemini/settings.json", "json"},
+		{"mcp-pi", "pi", "user", ".pi/agent/mcp.json", "json"},
+		{"mcp-pi", "pi", "project", ".pi/mcp.json", "json"},
 	}
 }

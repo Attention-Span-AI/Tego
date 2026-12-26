@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Tests kill test 2's pair counter (test/e2e/kt2-pairs.jq) on hand-made ledgers: a duplicated emission or an
 # unrelated event must not make up for exchanges that were never captured. Needs only jq.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 command -v jq >/dev/null 2>&1 || { echo "SKIP kt2_pairs_test.sh: no jq"; exit 0; }
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/tego-kt2pairs.XXXXXX")"
-trap 'rm -rf "$tmp"' EXIT
+# Sourced first, and the scratch folder is inside its KT_ROOT: its own EXIT trap replaces one set here, which so left the folder behind.
+# shellcheck source=test/e2e/lib.sh
+. "$here/lib.sh"
+tmp="$(mktemp -d "$KT_ROOT/pairs.XXXXXX")"
 fail() { echo "FAIL $*" >&2; exit 1; }
 
 req() { printf '{"kind":"ssl_request","seq":%s,"source":"ssl"}\n' "$1"; }
@@ -30,8 +32,6 @@ count() { jq -rs --arg src ssl -f "$here/kt2-pairs.jq" "$tmp/events.jsonl"; }
 
 # 4. kt_forwarded_problem (shared by kt2's and kt7's forwarder gates) judges pairing, not counts: requests
 # whose responses all name request 1 are counted n/n/0 and must still be refused.
-# shellcheck source=test/e2e/lib.sh
-. "$here/lib.sh"
 fq() { sed 's/"ssl"/"forwarder"/'; }
 { req 1; resp 2 1; req 3; resp 4 3; } | fq >"$tmp/events.jsonl"
 [ -z "$(kt_forwarded_problem "$tmp/events.jsonl" 2)" ] || fail "a clean forwarder ledger was refused: $(kt_forwarded_problem "$tmp/events.jsonl" 2)"

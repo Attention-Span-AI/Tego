@@ -1,11 +1,8 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package peer
 
 import (
-	"os"
-	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -75,27 +72,10 @@ func TestWSLDetection(t *testing.T) {
 			t.Errorf("%s: wslHolds = %v; want %v (any one mark holds; two only while this build's switch is off)", c.name, got, wantHold)
 		}
 	}
-	// The same marks as pkg/spec/agent's compile check of WSL's launcher (TestWSLLauncherCannotBeGiven pins them too).
-	if !slices.Equal(wslMarks, []string{"/run/WSL", "/proc/sys/fs/binfmt_misc/WSLInterop", "/proc/sys/fs/binfmt_misc/WSLInterop-late"}) {
-		t.Errorf("wslMarks = %v", wslMarks)
-	}
 	t.Setenv("WSL_DISTRO_NAME", "Ubuntu")
 	t.Setenv("WSL_INTEROP", "/run/WSL/1_interop")
 	if gateHost(notWSL, noMarks).wslMarks() != 0 {
 		t.Error("WSL's environment variables made a machine with none of WSL's marks count as WSL")
-	}
-	if pathExists(filepath.Join(t.TempDir(), "missing")) || !pathExists(t.TempDir()) {
-		t.Error("pathExists is wrong about a missing path or a present one")
-	}
-	if os.Geteuid() != 0 {
-		dir := t.TempDir()
-		if err := os.Chmod(dir, 0); err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = os.Chmod(dir, 0o700) }()
-		if !pathExists(filepath.Join(dir, "x")) {
-			t.Error("a path that cannot be looked at must count as there (the gate fails closed)")
-		}
 	}
 }
 
@@ -145,8 +125,8 @@ func TestGateInThisBuild(t *testing.T) {
 		case want != "" && (d.Verdict != runscope.Unknown || d.Cause != want):
 			t.Errorf("%s: %s; want unknown, %s", c.name, d, want)
 		}
-		if want == runscope.CauseWSLLauncherUnproven && !strings.Contains(runscope.Why(a), "not proven yet") {
-			t.Errorf("%s: the words %q do not say the launcher's refusal is not proven yet", c.name, runscope.Why(a))
+		if want == runscope.CauseWSLLauncherUnproven && !strings.Contains(runscope.WhyWith(a, runscope.Words{}), "not proven yet") {
+			t.Errorf("%s: the words %q do not say the launcher's refusal is not proven yet", c.name, runscope.WhyWith(a, runscope.Words{}))
 		}
 		if c.ino != runscope.InitCgroupNS {
 			continue

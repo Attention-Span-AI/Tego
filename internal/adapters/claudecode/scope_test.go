@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package claudecode
 
@@ -36,7 +36,7 @@ func TestSessionStartReportsPendingRunRefusals(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			text := context(t, out, EventSessionStart)
+			text := additionalContext(t, out, EventSessionStart)
 			assertScopeAccounting(t, text, tc.n)
 			if !strings.Contains(text, "pending when this SessionStart hook read the reason file") {
 				t.Errorf("pending refusals not separated from later tools: %q", text)
@@ -68,7 +68,7 @@ func TestSessionStartPreservesUncertainToolRefusals(t *testing.T) {
 			}
 			want := State{V: StateVersion, Run: testRun, Sessions: 1}
 			if startup > 0 {
-				assertScopeAccounting(t, context(t, out, EventSessionStart), startup)
+				assertScopeAccounting(t, additionalContext(t, out, EventSessionStart), startup)
 				want.Cursor, want.RefusalsDelivered, want.Deliveries = refusalAt(startup-1).Seq, startup, 1
 			}
 			if got := f.state(t); !sameState(got, want) {
@@ -79,7 +79,7 @@ func TestSessionStartPreservesUncertainToolRefusals(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if text := context(t, out, EventSessionStart); text != reason.HookInstructions(f.reasonFile) {
+			if text := additionalContext(t, out, EventSessionStart); text != reason.HookInstructions(f.reasonFile) {
 				t.Errorf("resume replayed claimed startup refusals: %q", text)
 			}
 			want.Sessions++
@@ -110,7 +110,7 @@ func TestSessionStartPreservesUncertainToolRefusals(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				assertScopeAccounting(t, context(t, out, EventSessionStart), pending)
+				assertScopeAccounting(t, additionalContext(t, out, EventSessionStart), pending)
 				want.Sessions++
 				if got := f.state(t); !sameState(got, want) {
 					t.Errorf("%s consumed pending tool refusals: %+v, want %+v", id, got, want)
@@ -122,7 +122,7 @@ func TestSessionStartPreservesUncertainToolRefusals(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			text := context(t, out, EventPostToolUse)
+			text := additionalContext(t, out, EventPostToolUse)
 			assertScopeAccounting(t, text, pending)
 			if !strings.Contains(text, refusalAt(startup+pending-1).Payload.Target) {
 				t.Errorf("owning session missed its tool refusal: %q", text)

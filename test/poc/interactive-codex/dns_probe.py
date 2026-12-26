@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # dns_probe.py — one DNS query for example.com, sent to the machine's resolver (127.0.0.53, systemd-resolved) the two ways
 # a resolver can send it, from inside a contract with `net.dns.mode: off` at tier landlock (run.sh, P4). Not Codex: a

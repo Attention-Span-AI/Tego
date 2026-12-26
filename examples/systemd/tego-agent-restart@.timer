@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # tego-agent-restart@.timer: restarts tego-agent@<name> once a day through tego-agent-restart@.service; the instance
 # name is the agent's (tego-agent-restart@retriever.timer restarts tego-agent@retriever). Not Persistent=true: a

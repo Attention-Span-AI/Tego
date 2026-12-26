@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -48,6 +48,7 @@ var capturedRuntimeCases = []containerRuntimeCase{
 }
 
 func TestCompileContainerRuntimeMountTables(t *testing.T) {
+	t.Parallel()
 	cases := append(slices.Clone(capturedRuntimeCases), containerRuntimeCase{name: "synthetic-fuse-overlayfs", unmapped: "fuse.overlayfs"})
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -225,6 +226,7 @@ func runtimeMountFixture(t *testing.T, name, home, host string) string {
 }
 
 func TestCompileEncryptedHomeMountTables(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"home-gocryptfs", "home-ecryptfs"} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -289,6 +291,7 @@ func TestCompileEncryptedHomeMountTables(t *testing.T) {
 }
 
 func TestCompileMixedRelativeLayers(t *testing.T) {
+	t.Parallel()
 	for _, option := range []string{
 		"lowerdir=relative/lower:@HOST@/visible",
 		"lowerdir=@HOST@/visible:relative/lower",
@@ -330,6 +333,7 @@ func TestCompileMixedRelativeLayers(t *testing.T) {
 }
 
 func TestCompileRelativeLayersKeepMalformedRefusals(t *testing.T) {
+	t.Parallel()
 	for _, option := range []string{
 		"lowerdir=relative/lower:../escape",
 		"lowerdir=relative/lower:/data/link/../lower",
@@ -361,6 +365,7 @@ func TestCompileRelativeLayersKeepMalformedRefusals(t *testing.T) {
 }
 
 func TestCompileUnplacedBackingOnAnotherBinaryFilesystem(t *testing.T) {
+	t.Parallel()
 	for _, fs := range []string{"fuse.bindfs", "fuse.gocryptfs", "ecryptfs", "overlay"} {
 		t.Run(fs, func(t *testing.T) {
 			f := newFixture(t)
@@ -410,6 +415,7 @@ func TestCompileUnplacedBackingOnAnotherBinaryFilesystem(t *testing.T) {
 }
 
 func TestCompileNestedUnplacedBacking(t *testing.T) {
+	t.Parallel()
 	for _, fs := range []string{"overlay", "fuse", "fuseblk", "fuse.sshfs", "fuse.gocryptfs", "ecryptfs", "aufs", "shiftfs"} {
 		t.Run(fs, func(t *testing.T) {
 			f := newFixture(t)
@@ -454,6 +460,7 @@ func TestCompileNestedUnplacedBacking(t *testing.T) {
 }
 
 func TestCompileUnplacedBackingOnMemoryFilesystem(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"docker-many-layers", "podman-fuse-overlayfs"} {
 		for _, memory := range []string{"tmpfs", "ramfs", "hugetlbfs", "devtmpfs"} {
 			t.Run(name+"/"+memory, func(t *testing.T) {
@@ -494,6 +501,7 @@ func TestCompileUnplacedBackingOnMemoryFilesystem(t *testing.T) {
 }
 
 func TestCompileUnplacedBackingDoesNotWarnForNullDevice(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"docker-many-layers", "podman-fuse-overlayfs"} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)

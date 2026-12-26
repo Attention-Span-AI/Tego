@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
-# ADR 0029 (4): report production reachability for the four tag sets on both architectures and apply the
+# SPDX-License-Identifier: AGPL-3.0-only
+# ADR 0029 (4): report production reachability for both tag sets on both architectures and apply the
 # classification ratchet (tools/deadcodereport -gate): an unclassified unreachable function, a stale
 # classification or an unavailable profile fails; the number of classified findings is not gated.
 set -euo pipefail
@@ -33,7 +33,7 @@ if [ "$install_status" -eq 0 ]; then
 fi
 failed=0
 for arch in amd64 arm64; do
-    for mode in plain integration tegobpf integration-tegobpf; do
+    for mode in plain integration; do
         name=linux-$arch-$mode
         args=(-json)
         if [ "$mode" != plain ]; then args+=(-tags "${mode/-/,}"); fi

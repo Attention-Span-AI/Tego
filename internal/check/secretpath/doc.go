@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package secretpath says, by its name alone, whether a path holds a person's secrets: SSH, cloud and GPG
 // credentials, private keys, .env files, an app's login token, and directories named confidential or secrets. It is a

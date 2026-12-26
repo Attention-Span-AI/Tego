@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -1059,8 +1059,9 @@ func TestParseUnixDiagName(t *testing.T) {
 func TestHostSocketRefusalNamesWhatItGives(t *testing.T) {
 	const addr = 0x40000
 	for path, want := range map[string]string{
-		"/run/docker.sock":    "the Docker daemon, root-equivalent",
-		"/run/other/app.sock": "",
+		"/run/docker.sock":                  "the Docker daemon, root-equivalent",
+		"/nix/var/nix/daemon-socket/socket": agent.NixDaemonWhat,
+		"/run/other/app.sock":               "",
 	} {
 		f := newFake()
 		f.sockType, f.sockDomain = unix.SOCK_STREAM, unix.AF_UNIX
@@ -1398,6 +1399,51 @@ func TestUnixOnlyConnectedSends(t *testing.T) {
 			if evs := sink.all(); len(evs) != 0 {
 				t.Errorf("events = %d (first %s %s), want none: the kernel ignores the address, R13a writes no line",
 					len(evs), evs[0].Verdict, evs[0].Rule)
+			}
+		})
+	}
+}
+
+// TestHostSocketWhatIsOnBothRefusalPaths (NixOS row, round twelve, A7): the same refused connect to the name-service
+// socket was described when the contract had no net: section (rule host-sockets) and bare under a net: section (rule
+// unmatched), though the receipt counts it as a routine lookup on both. The decision does not change: refused stays
+// refused; only the line says what the socket is on both paths, and an address that is no listed socket stays bare.
+func TestHostSocketWhatIsOnBothRefusalPaths(t *testing.T) {
+	const addr = 0x40000
+	const nscd = "the name-service cache (nscd), which answers name lookups: a program refused it falls back to its own resolver"
+	for _, tc := range []struct {
+		name string
+		c    *agent.Contract
+		sa   []byte
+		rule string
+		want string
+	}{
+		{"no net section", &agent.Contract{}, sockaddrUn("/var/run/nscd/socket"), ruleHostSockets, nscd},
+		{"a net section", &agent.Contract{Net: &agent.NetSection{}}, sockaddrUn("/var/run/nscd/socket"), ruleUnmatched, nscd},
+		{"a net section, the other nscd name", &agent.Contract{Net: &agent.NetSection{}}, sockaddrUn("/run/nscd/socket"), ruleUnmatched, nscd},
+		{"a net section, a socket the list does not name", &agent.Contract{Net: &agent.NetSection{}}, sockaddrUn("/tmp/not-listed.sock"), ruleUnmatched, ""},
+		{"a net section, an IP destination", &agent.Contract{Net: &agent.NetSection{}}, sockaddrIn4("203.0.113.9", 443), ruleUnmatched, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake()
+			f.sockType = unix.SOCK_STREAM
+			if tc.sa[0] == unix.AF_UNIX {
+				f.sockDomain = unix.AF_UNIX
+			}
+			f.put(addr, tc.sa)
+			l, sink := newTestLoop(t, f, contractPolicy(tc.c, nil, nil))
+			l.runtimeDirs = []string{"/run/user/1777"}
+			l.handle(notifFor(connectNR(), 4242, 5, addr, uint64(len(tc.sa))))
+			if got, _ := f.lastResp(); got.Flags&unix.SECCOMP_USER_NOTIF_FLAG_CONTINUE != 0 || got.Error != -int32(refusalErrno) {
+				t.Fatalf("response = %+v, want a refusal", got)
+			}
+			ev := sink.one(t)
+			var p netPayload
+			if err := ev.DecodePayload(&p); err != nil {
+				t.Fatal(err)
+			}
+			if ev.Verdict != record.VerdictRefused || ev.Rule != tc.rule || p.What != tc.want {
+				t.Errorf("event %s/%s what %q, want refused/%s and %q", ev.Verdict, ev.Rule, p.What, tc.rule, tc.want)
 			}
 		})
 	}

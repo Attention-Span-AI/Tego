@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -61,6 +61,31 @@ func TestTheRefusedMirrorKeepsALongTarget(t *testing.T) {
 	blob, _ := p["target_blob"].(string)
 	if target == "" && blob == "" {
 		t.Fatalf("the refused line names no target: %v", p)
+	}
+}
+
+// TestTheRefusedMirrorSaysWhatAnAddressIs: the refused line, which the agent's sentence is made from, carries what the
+// net line says of an IP address. A unix socket's `what` stays on the action's line, as it always was.
+func TestTheRefusedMirrorSaysWhatAnAddressIs(t *testing.T) {
+	for _, tc := range []struct {
+		in   record.NetPayload
+		what string
+	}{
+		{record.NetPayload{Proto: "tcp", Dst: "203.0.113.9:443", What: "w"}, "w"},
+		{record.NetPayload{Proto: "unix", Dst: "unix:/run/docker.sock", What: "the Docker daemon, root-equivalent"}, ""},
+	} {
+		ev := &record.Event{Kind: record.KindNet}
+		if err := ev.SetPayload(tc.in); err != nil {
+			t.Fatal(err)
+		}
+		m := &record.Event{Payload: refusedPayload(ev)}
+		var p record.RefusedPayload
+		if err := m.DecodePayload(&p); err != nil {
+			t.Fatal(err)
+		}
+		if p.Target != tc.in.Dst || p.What != tc.what {
+			t.Errorf("mirror of %+v = %+v", tc.in, p)
+		}
 	}
 }
 

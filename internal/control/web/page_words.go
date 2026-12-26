@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 
 	"github.com/attention-span-ai/tego/internal/control/ledgerview"
+	"github.com/attention-span-ai/tego/internal/control/linewords"
 )
 
 // eventAction is the phone timeline's action. The linked Event retains the
@@ -42,12 +43,51 @@ func eventAction(e ledgerview.Event) string {
 		}
 		return "Action refused"
 	case "ask":
-		return "Request to " + askVerb(e.Op, e.Rule, "")
+		return "Request to " + requestAction(e.Op, e.Rule)
 	case "answer":
 		return "Request answered"
 	}
 	return shownOp(e)
 }
+
+// requestAction is what a held request asks for, in the timeline's own words: the action of the operation the line
+// names, else of the family that held it. The line's own word for either (net, exec, open) is the record's, not a
+// person's, and is never shown as it is.
+func requestAction(op, rule string) string {
+	switch askVerb(op, rule, "") {
+	case "connect to", "send data to", "send a request to":
+		return "connect to a destination"
+	case "run":
+		return "run a program"
+	case "read", "open":
+		return "open a file"
+	case "write to", "delete", "create a folder at", "rename", "make a symbolic link at", "make a hard link of":
+		return "change a file"
+	case "call the MCP tool":
+		return "call an MCP tool"
+	}
+	return "go on"
+}
+
+// opWords is a recorded operation as a row shows it, given the line's rule. Most of the record's operation words are
+// verbs a person reads (open, write, rename); the two that are a rule family's id are said in words: a refused line of
+// the net family tried to connect, one of the exec family tried to run a program. A refused file watch, recorded by
+// its system call, is "watch".
+func opWords(op, rule string) string {
+	switch op = linewords.RefusedOp(op, rule); op {
+	case "net":
+		return "connect to"
+	case "exec":
+		return "run"
+	case "fs":
+		return "file action on"
+	}
+	return op
+}
+
+// heldWords is the family that held a request, as a noun a person reads (linewords.Held), for a request line that
+// names no operation.
+func heldWords(hold string) string { return linewords.Held(hold) }
 
 // protectedReadChip gives every page the same meaning for a protected read.
 // An allowed read of the agent's own login stays routine; observation alone
@@ -74,6 +114,17 @@ func protectedReadChip(verdict string, own, unread bool) verdictChip {
 type readContext struct {
 	agent string
 	paths map[string]bool
+	// verdict is the run's (ledgerview.RunVerdict), for the lines it marks (leakMark); zero marks none.
+	verdict ledgerview.Verdict
+}
+
+// readContext is r's read context as every view of its lines takes it: the protected touches of its own signal, and
+// its verdict read as the run's page reads it (a watched run against its enforced reference), so that a line says the
+// same word wherever it is shown.
+func (m *sigMemo) readContext(r *ledgerview.Run) *readContext {
+	c := readContextOf(r, m.ownOf(r))
+	c.verdict = ledgerview.RunVerdict(r, m.of(r))
+	return c
 }
 
 func readContextOf(r *ledgerview.Run, sig *ledgerview.RunSignal) *readContext {
@@ -113,9 +164,15 @@ func secretChips(s ledgerview.SecretTouch, r *ledgerview.Run) []verdictChip {
 	return out
 }
 
-// pageVerdict classifies an actual read against the run's contract-aware signal.
-// Missing context leaves the recorded verdict; it cannot infer a protected read.
+// pageVerdict is the chip of line e in its run: a send the run's verdict names reads "Sent out" (leakMark), and an
+// actual read is classified against the run's contract-aware signal. Missing context leaves the recorded verdict; it
+// cannot infer a protected read or a send.
 func pageVerdict(e ledgerview.Event, context ...*readContext) (class, icon, word string) {
+	if len(context) > 0 && context[0] != nil {
+		if mk := leakMark(context[0].verdict, e); mk.Word != "" {
+			return "through", "i-triangle-alert", mk.Word
+		}
+	}
 	if len(context) > 0 && context[0] != nil && context[0].paths[e.Target] && e.Kind == "fs" && (e.Verdict == "allow" || e.Verdict == "observed") {
 		var p struct {
 			Op         string `json:"op"`
@@ -123,8 +180,9 @@ func pageVerdict(e ledgerview.Event, context ...*readContext) (class, icon, word
 			Errno      int    `json:"errno"`
 			SyscallRet int64  `json:"syscall_ret"`
 			Created    bool   `json:"created"`
+			Absent     bool   `json:"absent"`
 		}
-		if json.Unmarshal([]byte(e.Raw), &p) == nil && p.SyscallRet >= 0 && ledgerview.ReadOpen(p.Op, e.Rule, p.Flags, p.Errno, p.Created) {
+		if json.Unmarshal([]byte(e.Raw), &p) == nil && ledgerview.ReadOpen(p.Op, e.Rule, p.Flags, p.Errno != 0 || p.SyscallRet < 0 || p.Absent, p.Created) {
 			c := protectedReadChip(e.Verdict, ledgerview.AgentOwn(context[0].agent, e.Target), false)
 			return c.Class[2:], c.Icon, c.Text
 		}

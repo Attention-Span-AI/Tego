@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package perf holds the tier-3 performance budgets and the arithmetic the guest perf suite (cmd/perfsuite, run
 // by test/vm/perf.sh) judges its measurements with. A Budget has a Limit, which fails the suite when a

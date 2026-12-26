@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -165,7 +165,19 @@ func integrationTable(t *testing.T, root string, ports ...int) *agent.RuleTable 
 			fsRule(agent.FSImplicit, "/sys/fs/cgroup"),
 		},
 	}
-	for _, bin := range []string{"/usr/bin/python3", "/usr/bin/bwrap"} {
+	// A granted program that lies beside a deny_read target is enumerated as a sibling and then held by its own entry:
+	// two rules on one inode, READ_FILE and then EXECUTE|READ_FILE, whose rights the kernel has to union.
+	beside := filepath.Join(root, "true")
+	image, err := os.ReadFile("/usr/bin/true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{beside, filepath.Join(root, "public", "true")} {
+		if err := os.WriteFile(p, image, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bin := range []string{"/usr/bin/python3", "/usr/bin/bwrap", beside} {
 		if _, err := os.Stat(bin); err != nil {
 			continue
 		}
@@ -238,6 +250,11 @@ func TestIntegrationLandlock(t *testing.T) {
 		"python":         {true, ""},
 		"exec_unlisted":  {false, "permission denied"},
 		"connect_denied": {false, "permission denied"},
+
+		// A sibling of a target with an exec grant of its own runs; one with the sibling's rule alone does not.
+		"exec_listed_sibling":   {true, ""},
+		"read_listed_sibling":   {true, ""},
+		"exec_unlisted_sibling": {false, "permission denied"},
 
 		// E32 on the real kernel: a rule keyed on the watched target's inode reads it by both names.
 		"read_watched":       {false, "permission denied"},
@@ -409,6 +426,11 @@ func landlockHelper() report {
 	record(&r, "python", err, string(out))
 	_, err = exec.Command("/usr/bin/true").Output()
 	record(&r, "exec_unlisted", err, "")
+	_, err = exec.Command(filepath.Join(root, "true")).Output()
+	record(&r, "exec_listed_sibling", err, "")
+	record(&r, "read_listed_sibling", openErr(filepath.Join(root, "true"), unix.O_RDONLY), "")
+	_, err = exec.Command(filepath.Join(root, "public", "true")).Output()
+	record(&r, "exec_unlisted_sibling", err, "")
 	if _, err := os.Stat("/usr/bin/bwrap"); err == nil {
 		out, err := exec.Command("/usr/bin/bwrap", "--ro-bind", "/", "/", "/usr/bin/true").CombinedOutput()
 		record(&r, "bwrap", err, string(out))

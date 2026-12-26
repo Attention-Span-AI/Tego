@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package livetime reads and says the time limit of a live change (ADR 0125 decision 4): `tego block`, `tego
 // unblock`, `tego lift` and `tego grant` take one as --for <duration> or --until <time>, and every surface says it the

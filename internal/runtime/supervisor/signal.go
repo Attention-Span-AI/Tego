@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -57,7 +57,7 @@ func handleFcntl(l *Loop, n *notif) {
 type sigTarget struct {
 	pid       int  // a task (a process, or with thread a thread) when > 0
 	thread    bool // pid is a thread id (tkill), not a process
-	group     int  // a process group when > 0; -1 the caller's own, until targetInside resolves it
+	group     int  // a process group when > 0; -1 the caller's own, until targetInside or readSender resolves it
 	broadcast bool // kill(-1): every process the caller may signal
 	user      bool // PRIO_USER, IOPRIO_WHO_USER: every process of uid (the caller's when 0)
 	uid       uint32
@@ -86,7 +86,8 @@ func (t sigTarget) String() string {
 // answerSignal decides a signal below Landlock ABI 6, as LANDLOCK_SCOPE_SIGNAL decides it from ABI 6: a
 // signal to a process inside the run (its cgroup or one beneath it) is continued, and one that would reach
 // any process outside it — the launcher and its supervisor, another run, the user's shell — is refused
-// EPERM, the scope's own errno, and recorded. Signal 0 is decided the same way, as the scope decides it.
+// EPERM, the scope's own errno, and recorded. Signal 0 is decided the same way, as the scope decides it. A kill of
+// a process group is this loop's own to send (signalGroup).
 //
 // A signal to the caller's own process (tgkill and raise's shape, and the Go runtime's preemption
 // signals) is continued with no /proc read once the caller's thread group is cached (tgidOf; the first
@@ -99,6 +100,10 @@ func (l *Loop) answerSignal(n *notif, op string) {
 	t, ok := signalTarget(op, n.args)
 	if !ok || t.clear || l.observing() {
 		l.respond(n, respContinue())
+		return
+	}
+	if op == "kill" && t.group != 0 {
+		l.signalGroup(n, t)
 		return
 	}
 	// R2: every read below is keyed by the bare tid the notification carried (the owner in its memory,
@@ -118,6 +123,11 @@ func (l *Loop) answerSignal(n *notif, op string) {
 	case err != nil:
 		l.log.Warn("supervisor: signal target unreadable, refused", "op", op, "err", err)
 	}
+	l.refuseSignal(n, op, t)
+}
+
+// refuseSignal answers a signal that would reach t, outside the run, and writes its line.
+func (l *Loop) refuseSignal(n *notif, op string, t sigTarget) {
 	l.respond(n, respErrno(unix.EPERM))
 	ev := l.event(n, record.KindRefused, record.SourceSupervisor)
 	ev.Rule, ev.Reason = ruleSignalScope, record.ReasonLandlockTopology
@@ -146,7 +156,7 @@ func signalTarget(op string, args [6]uint64) (sigTarget, bool) {
 		case a0 > 0:
 			return sigTarget{pid: a0}, true
 		case a0 == 0:
-			return sigTarget{group: -1}, true // the caller's own group, resolved by signalInside
+			return sigTarget{group: -1}, true // the caller's own group, resolved by readSender
 		case a0 == -1:
 			return sigTarget{broadcast: true}, true
 		}
@@ -211,7 +221,7 @@ func ioctlNR() int32 {
 // Its reads are keyed by n.pid; the caller brackets them with ID_VALID (R2).
 func (l *Loop) signalInside(n *notif, t sigTarget) (sigTarget, bool, error) {
 	if l.table.Load().pol.Cgroup == "" {
-		return t, false, errors.New("the run's cgroup is unknown")
+		return t, false, errNoRunCgroup
 	}
 	if n.nr == fcntlNR() && int32(n.args[1]) == unix.F_SETOWN_EX {
 		var err error
@@ -342,13 +352,21 @@ func (l *Loop) setownEx(n *notif) (sigTarget, error) {
 	return sigTarget{pid: pid}, nil
 }
 
-// inRun reports whether pid's cgroup is the run's or one beneath it.
+// inRun reports whether pid's cgroup is the run's or one beneath it, but the open deputy's leaf: the deputy is Tego's
+// own helper and not a process the agent may signal, stop or slow down. A policy with no run cgroup holds no process.
 func (l *Loop) inRun(pid int) (bool, error) {
 	cg, err := l.k.ProcCgroup(pid)
 	if err != nil {
 		return false, err
 	}
-	run := strings.TrimSuffix(l.table.Load().pol.Cgroup, "/")
+	pol := l.table.Load().pol
+	if d := strings.TrimSuffix(pol.DeputyCgroup, "/"); d != "" && (cg == d || strings.HasPrefix(cg, d+"/")) {
+		return false, nil
+	}
+	run := strings.TrimSuffix(pol.Cgroup, "/")
+	if run == "" {
+		return false, nil
+	}
 	return cg == run || strings.HasPrefix(cg, run+"/"), nil
 }
 

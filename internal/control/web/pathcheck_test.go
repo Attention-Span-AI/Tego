@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -36,22 +35,9 @@ func TestRecordedLocationsHangReturnsAndLeavesNoHandler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	marker := executable + ".hang"
-	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+	if err := os.WriteFile(helperHangMarker(t), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cleanup := func() {
-		_ = os.Remove(marker)
-		paths, _ := filepath.Glob(executable + ".pid.*")
-		for _, path := range paths {
-			pid, err := strconv.Atoi(strings.TrimPrefix(path, executable+".pid."))
-			if err == nil {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
-			}
-			_ = os.Remove(path)
-		}
-	}
-	defer cleanup()
 	before := handlerGoroutines()
 	for _, route := range []string{"/rules?c=" + rules.RefLexical(f.source), "/rules/change", "/rules/change?c=" + rules.RefLexical(f.source)} {
 		ctx, cancel := requestEndingWithAStoppedWorker(t)
@@ -87,7 +73,6 @@ func TestRecordedLocationsHangReturnsAndLeavesNoHandler(t *testing.T) {
 	if len(paths) == 0 {
 		t.Error("no helper was stopped; regression did not exercise the process boundary")
 	}
-	cleanup()
 	runtime.Gosched()
 	if after := handlerGoroutines(); after != before {
 		t.Errorf("HTTP handler goroutines before=%d after=%d", before, after)
@@ -101,25 +86,9 @@ func TestRecordedLocationsWhoseCheckerNeverStartsAreBusyNotStuck(t *testing.T) {
 	svc := &rules.Service{Ledger: f.root, Home: f.home, Machine: &config.Machine{Home: f.home}}
 	f.s.cfg.Rules = svc
 	f.s.cfg.Setup = svc
-	executable, err := os.Executable()
-	if err != nil {
+	if err := os.WriteFile(helperMarker(t, ".nostart"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	marker := executable + ".nostart"
-	if err := os.WriteFile(marker, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cleanup := func() {
-		_ = os.Remove(marker)
-		paths, _ := filepath.Glob(executable + ".pid.*")
-		for _, path := range paths {
-			if pid, err := strconv.Atoi(strings.TrimPrefix(path, executable+".pid.")); err == nil {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
-			}
-			_ = os.Remove(path)
-		}
-	}
-	defer cleanup()
 	for _, route := range []string{"/rules?c=" + rules.RefLexical(f.source), "/rules/change", "/rules/change?c=" + rules.RefLexical(f.source)} {
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+route, nil).WithContext(ctx)
@@ -230,27 +199,6 @@ func (c *deadlineAtWill) Err() error {
 	default:
 		return nil
 	}
-}
-
-func helperHangMarker(t *testing.T) string {
-	t.Helper()
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	marker := executable + ".hang"
-	t.Cleanup(func() {
-		_ = os.Remove(marker)
-		paths, _ := filepath.Glob(executable + ".pid.*")
-		for _, path := range paths {
-			pid, err := strconv.Atoi(strings.TrimPrefix(path, executable+".pid."))
-			if err == nil {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
-			}
-			_ = os.Remove(path)
-		}
-	})
-	return marker
 }
 
 func TestUnavailableCanonicalBookmarkKeepsCatalogue(t *testing.T) {

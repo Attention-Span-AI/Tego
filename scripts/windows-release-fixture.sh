@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Release-shaped local/CI mirror, never executed on the build host. The source
 # checkout must contain the output so the real staging boundary can validate it.
 set -euo pipefail
@@ -9,6 +9,8 @@ cd "$root"
 export TEGO_FIXTURE_VERSION=${TEGO_FIXTURE_VERSION:-v0.2.0}
 export TEGO_FIXTURE_PUBLIC_COMMIT=${TEGO_FIXTURE_PUBLIC_COMMIT:-$(git rev-parse HEAD)}
 ./test/vm/release-fixture.sh "$1"
+# .goreleaser.yaml's extra files are the stamped installers, which goreleaser's before hook writes in a release.
+./scripts/stamp-installers.sh "$TEGO_FIXTURE_VERSION" release-stamped
 release=$(cd "$1/$TEGO_FIXTURE_VERSION" && pwd)
 case "$release/" in "$root/"*) ;; *) echo 'build fixture inside its source checkout for staging validation' >&2; exit 2;; esac
 version=${TEGO_FIXTURE_VERSION#v}

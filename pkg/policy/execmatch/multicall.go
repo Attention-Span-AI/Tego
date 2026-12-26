@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package execmatch
 
@@ -21,7 +21,15 @@ import (
 //   - the applet is the longest utility name the stem ends with (xrm, farm and uu-rm run rm), unless the stem ends with
 //     utils;
 //   - else a stem ending with utils or box runs the applet argv[1] names, with argv[2:];
-//   - else, in main only, the name a symlink at the program path points to (one readlink, read the same way).
+//   - else, in main only, the name a symlink at the program path points to (one readlink, read the same way). *As read
+//     2026-12-09 (uutils main and release 0.13.0, src/bin/coreutils.rs and src/common/validation.rs, fetched that day):*
+//     main no longer reads a link's text; it reads the real file's name through current_exe() (utility_from_real).
+//     0.13.0 does one read_link of the program path it chose (utility_from_symlink), which is AT_EXECFN, or argv[0]
+//     when AT_EXECFN starts with /proc/ or /dev/fd/ or names a #! script, and picks the utility from the stem of the
+//     link's TEXT: a name no exec fact holds (measured on NixOS, round sixteen: a link to a link beat deny: [rm]). So
+//     compile keeps the identity reading for every multi-call file it does not recognise by content as GNU's single
+//     binary or BusyBox (pkg/spec/agent dispatcherFile), uutils and toybox (which readlinks argv[0]) included, and
+//     these readings decide by name only where the program's choice is known to be by name alone.
 //
 // The matcher cannot know which build, libc or patch a file is, so on a multicall image it reads the requested
 // pathname, the walked image's name and argv[0] (for a #! interpreter: the requested pathname, the #! path and the
@@ -73,8 +81,12 @@ func (ix *Index) initMulticall() {
 func (ix *Index) multicallOn() bool { return ix != nil && ix.mc != nil && len(ix.mcNames) > 0 }
 
 // multicallImage reports whether a walked file is read for its multicall applets: more than one link and a name a
-// uutils build links its file under (linkName), or a name that is a dispatcher row listing Applets. image is the walk's
-// name, or the requested name when the walk's is unknown.
+// uutils build links its file under (linkName), a name that is a dispatcher row listing Applets, or, at any link count,
+// a name whose stem ends with that row's name (coreutils): nixpkgs' prefixed uutils package links uutils-rm to a file
+// of one link named uutils-coreutils, which runs rm for it. Any other one-link name is a program of its own: a script
+// devutils.sh or a tool myutils takes rm as its own word, and toolbox, distrobox or dropbox have their own rm
+// subcommand; busybox and toybox are read by their own rows. image is the walk's name, or the requested name when the
+// walk's is unknown.
 func (ix *Index) multicallImage(links uint64, image string) bool {
 	if ix.mc == nil {
 		return false
@@ -83,7 +95,10 @@ func (ix *Index) multicallImage(links uint64, image string) bool {
 		return true
 	}
 	r := ix.rows.Lookup(image)
-	return r != nil && r.Multicall && len(r.Applets) > 0
+	if r != nil && r.Multicall {
+		return len(r.Applets) > 0
+	}
+	return strings.HasSuffix(programStem(image), ix.mc.Tool)
 }
 
 // linkName reports whether a uutils build could link its file under this walked name: its stem ends with a listed
@@ -147,14 +162,15 @@ func (ix *Index) appletsOf(stem string, fn func(name string)) {
 	}
 }
 
-// argv1Dispatch reports whether a stem runs the applet argv[1] names.
+// argv1Dispatch reports whether a stem runs the applet argv[1] names: it ends with one of Argv1Endings, or it is one of
+// Argv1Names (relpath).
 func (ix *Index) argv1Dispatch(stem string) bool {
 	for _, e := range ix.mc.Argv1Endings {
 		if stem != "" && strings.HasSuffix(stem, e) {
 			return true
 		}
 	}
-	return false
+	return slices.Contains(ix.mc.Argv1Names, stem)
 }
 
 // addApplets adds the invocations a multicall image runs under any of names, with toks its argv[1:]: each suffix
@@ -212,23 +228,37 @@ func (f *Facts) argv0Of() string {
 
 // multicallGuarded is Guarded's multicall half: a multicall image (the exec's own, a #! interpreter, a loader's
 // program) whose names could run a deny- or ask-ruled tool.
-func (ix *Index) multicallGuarded(f *Facts) bool {
+func (ix *Index) multicallGuarded(f *Facts) bool { return ix.multicallGuardedVia(f, nil) }
+
+// multicallGuardedVia is multicallGuarded for the program a loader runs, whose outer pathnames are the loader's exec's.
+// A start of a recognised Rust core tools file (uutils.go) is guarded when the file holds a ruled tool or the start's
+// names read one or a dispatch.
+func (ix *Index) multicallGuardedVia(f *Facts, outer []string) bool {
 	if !ix.multicallOn() {
 		return false
 	}
-	if ix.multicallImage(f.Links, imageName(f.Image, f.requestedPath())) && ix.appletsGuarded(f.requestedPath(), f.Image, f.argv0Of()) {
+	var scratch builder
+	if s, ok := ix.uutilsStartOf(f, nil, nil, outer); ok {
+		if ix.addUutils(&scratch, s) {
+			return true
+		}
+	} else if ix.multicallImage(f.Links, imageName(f.Image, f.requestedPath())) && ix.appletsGuarded(f.requestedPath(), f.Image, f.argv0Of()) {
 		return true
 	}
 	if f.Form == FormScript {
 		for _, st := range f.Interp {
-			if ix.multicallImage(st.Links, imageName(st.Image, st.Path)) && ix.appletsGuarded(f.requestedPath(), st.Path, st.Image) {
+			if s, ok := ix.uutilsStartOf(f, &st, nil, nil); ok {
+				if ix.addUutils(&scratch, s) {
+					return true
+				}
+			} else if ix.multicallImage(st.Links, imageName(st.Image, st.Path)) && ix.appletsGuarded(f.requestedPath(), st.Path, st.Image) {
 				return true
 			}
 		}
 	}
 	if f.Loaded != nil {
 		for _, lf := range f.loadedReadings() {
-			if ix.multicallGuarded(&lf) {
+			if ix.multicallGuardedVia(&lf, append(slices.Clone(outer), f.execFilename())) {
 				return true
 			}
 		}
@@ -243,6 +273,12 @@ func (ix *Index) multicallGuarded(f *Facts) bool {
 // script); and a loader's program by its operand, walked name and argv[0]. nil when the index reads none. Index.Decide holds them to
 // deny and ask entries only.
 func (ix *Index) multicallInterpretations(f *Facts, have []Invocation) []Invocation {
+	return ix.multicallReadings(f, have, nil)
+}
+
+// multicallReadings is multicallInterpretations for the program a loader runs, whose outer pathnames are the exec's. The
+// images that are recognised Rust core tools files are read by uutils.go's rule, every other by the names above.
+func (ix *Index) multicallReadings(f *Facts, have []Invocation, outer []string) []Invocation {
 	if !ix.multicallOn() {
 		return nil
 	}
@@ -251,18 +287,22 @@ func (ix *Index) multicallInterpretations(f *Facts, have []Invocation) []Invocat
 	if len(f.Argv) > 0 {
 		argv1 = f.Argv[1:]
 	}
-	if ix.multicallImage(f.Links, imageName(f.Image, f.requestedPath())) {
+	if s, ok := ix.uutilsStartOf(f, nil, argv1, outer); ok {
+		ix.addUutils(&b, s)
+	} else if ix.multicallImage(f.Links, imageName(f.Image, f.requestedPath())) {
 		ix.addApplets(&b, argv1, f.requestedPath(), f.Image, f.argv0Of())
 	}
 	f.eachStage(argv1, func(st Stage, toks []string) {
-		if ix.multicallImage(st.Links, imageName(st.Image, st.Path)) {
-			b.nodeVersion, b.scanArgv0 = st.NodeVersion, st.Path
+		b.nodeVersion, b.scanArgv0 = st.NodeVersion, st.Path
+		if s, ok := ix.uutilsStartOf(f, &st, toks, nil); ok {
+			ix.addUutils(&b, s)
+		} else if ix.multicallImage(st.Links, imageName(st.Image, st.Path)) {
 			ix.addApplets(&b, toks, f.requestedPath(), st.Path, st.Image)
 		}
 	})
 	if f.Loaded != nil {
 		for _, lf := range f.loadedReadings() {
-			for _, inv := range ix.multicallInterpretations(&lf, nil) {
+			for _, inv := range ix.multicallReadings(&lf, nil, append(slices.Clone(outer), f.execFilename())) {
 				if inv.Via == ViaOverflow {
 					b.overflow = true
 					continue

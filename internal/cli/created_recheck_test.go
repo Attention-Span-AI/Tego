@@ -1,11 +1,13 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
@@ -76,10 +78,9 @@ func TestUninstallRefusesProjectStatePathsThatAreNotWhatTegoWrote(t *testing.T) 
 		t.Fatal(err)
 	}
 	cases := map[string]string{
-		"unclean":          r.home + "/./proj/.tego",
-		"dot-dot":          r.home + "/proj/../proj/.tego",
-		"owns own folder":  r.home + "/./.tego",
-		"symlinked parent": r.path("link/proj/.tego"),
+		"unclean":         r.home + "/./proj/.tego",
+		"dot-dot":         r.home + "/proj/../proj/.tego",
+		"owns own folder": r.home + "/./.tego",
 	}
 	for name, path := range cases {
 		list := &createdList{Version: 1, Things: []createdThing{{Kind: createdProject, Path: path}}}
@@ -92,11 +93,55 @@ func TestUninstallRefusesProjectStatePathsThatAreNotWhatTegoWrote(t *testing.T) 
 			t.Errorf("%s: %q is not named as one Tego did not write: %q", name, path, p.left)
 		}
 	}
+	// A project outside the home is one Tego worked in: its folder is named, never removed, and one that is gone is not named.
+	for path, left := range map[string]int{filepath.Join(outside, "proj/.tego"): 1, filepath.Join(outside, "gone/.tego"): 0} {
+		p := &uninstallPlan{}
+		r.env.planProjectStates(p, &createdList{Version: 1, Things: []createdThing{{Kind: createdProject, Path: path}}})
+		if len(p.steps) != 0 || len(p.left) != left || left == 1 && !strings.Contains(p.left[0], "this project is outside your home folder") {
+			t.Errorf("%s: %d steps, left %q", path, len(p.steps), p.left)
+		}
+	}
+	// Behind a link out of the home only the place the list names is Tego's: the one it made it in.
+	behind := createdThing{Kind: createdProject, Path: r.path("link/proj/.tego")}
+	for at, steps := range map[string]int{"": 0, "/elsewhere/proj/.tego": 0, filepath.Join(outside, "proj/.tego"): 1} {
+		p := &uninstallPlan{}
+		behind.At = at
+		r.env.planProjectStates(p, &createdList{Version: 1, Things: []createdThing{behind}})
+		if len(p.steps) != steps || len(p.left) != 1-steps {
+			t.Errorf("listed at %q: %d steps, left %q", at, len(p.steps), p.left)
+		}
+	}
 	// and the clean one is still planned
 	p := &uninstallPlan{}
 	r.env.planProjectStates(p, &createdList{Version: 1, Things: []createdThing{{Kind: createdProject, Path: r.path("proj/.tego")}}})
 	if len(p.steps) != 1 || len(p.left) != 0 {
 		t.Errorf("a clean project path is not planned: %d steps, left %q", len(p.steps), p.left)
+	}
+}
+
+// TestARemovalForgetsTheProjectsItCanDoNothingFor: a project that is gone is dropped from the list, and one outside the home,
+// which is named once and never removed, does not keep the list.
+func TestARemovalForgetsTheProjectsItCanDoNothingFor(t *testing.T) {
+	r := newRig(t)
+	outside := filepath.Join(t.TempDir(), "proj/.tego")
+	write(t, filepath.Join(outside, "cache/y"), "cache")
+	rigList(r, createdThing{Kind: createdProject, Path: outside}, createdThing{Kind: createdProject, Path: r.path("gone/.tego")})
+	if code := r.run("y\n"); code != identity.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	if got := r.list().of(createdProject); len(got) != 1 || got[0].Path != outside {
+		t.Errorf("after a plain removal the list names %+v, want the folder that is there alone", got)
+	}
+	r = newRig(t)
+	rigList(r, createdThing{Kind: createdProject, Path: outside})
+	if code := r.everythingYes(); code != identity.ExitOK || !strings.Contains(r.out.String(), outside+": not removed: this project is outside your home folder") {
+		t.Errorf("exit %d\n%s", code, r.out)
+	}
+	if r.exists(createdRel) {
+		t.Errorf("the list stays for a folder no removal takes:\n%s", r.out)
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Errorf("a folder outside the home was removed: %v", err)
 	}
 }
 
@@ -113,8 +158,27 @@ func TestUninstallEverythingKeepsAProjectFolderBehindALinkedParent(t *testing.T)
 	if _, err := os.Stat(filepath.Join(outside, "proj/.tego/cache/y")); err != nil {
 		t.Errorf("a folder behind a linked parent was removed:\n%s", r.out)
 	}
-	if !strings.Contains(r.out.String(), notOneTegoWrote) {
+	if !strings.Contains(r.out.String(), "~/link/proj/.tego: not removed: a link leads out of your home") {
 		t.Errorf("not named:\n%s", r.out)
+	}
+}
+
+// Many of Tego's own steps write a line at the same moment (two setups, a run that adopts the installer's note): every
+// line stays.
+func TestNoLineIsLostBesideOthers(t *testing.T) {
+	home := t.TempDir()
+	var wg sync.WaitGroup
+	for i := range 40 {
+		wg.Go(func() {
+			if err := listCreated(home, createdThing{Kind: createdFolder, Path: filepath.Join(home, fmt.Sprint(i))}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	c, err := loadCreated(home)
+	if err != nil || len(c.Things) != 40 {
+		t.Errorf("%d lines of 40 (%v)", len(c.Things), err)
 	}
 }
 

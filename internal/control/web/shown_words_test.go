@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -158,6 +158,7 @@ func TestTimelineRowsReadInWords(t *testing.T) {
 // credential (only the closed "exactly as written" fold holds the line as written); an exec whose argv is in a blob
 // shows it whole; and the terminal twin, run against the events file, prints exactly this line.
 func TestLinePageMasksAndPrintsTheLine(t *testing.T) {
+	t.Parallel()
 	root := wordsFixture(t)
 	s := newServer(t, root)
 	c := login(t, s)
@@ -233,6 +234,9 @@ func TestRowWords(t *testing.T) {
 			t.Errorf("reasonWords(%s) = %q, want %q", code, got, want)
 		}
 	}
+	if got, want := reasonWords(ledgerview.Event{Kind: "exec", Reason: "exec-not-allowed", Rule: "mcp[files].relay"}), "the tool server files, started around Tego"; got != want {
+		t.Errorf("a relayed server's refused start reads %q, want %q", got, want)
+	}
 	if got := reasonWords(ledgerview.Event{Kind: "exec", Reason: "exec-not-allowed", Rule: "live.block[exec:ls]"}); got != "" {
 		t.Errorf("a live block's refusal reads %q, want none (its label says it)", got)
 	}
@@ -282,7 +286,7 @@ func TestRowWords(t *testing.T) {
 		}
 	}
 	ask := ledgerview.Event{Kind: "ask", Op: "open", Rule: "fs.ask[./held/]", Raw: `{"op":"open","target":"/p/held/a"}`}
-	if op := shownOp(ask); op != "Asked a person to let a held open go on" {
+	if op := shownOp(ask); op != "Asked a person to let a held file action go on" {
 		t.Errorf("an ask with no target reads %q", op)
 	}
 	if shown(ask) != "" {

@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -319,7 +320,7 @@ func TestChainBrokenAfterTheLastLineNamesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c := VerifyRun(context.Background(), root, id, anchor, r); !c.Broken() || c.AtLine || c.Lines != 2 || c.Line != 1 ||
-		!strings.Contains(c.Reason, "two heads") {
+		!strings.Contains(c.Reason, "two heads") || c.Code != "anchor-malformed" {
 		t.Fatalf("a second head for a two-line run: %+v, want broken after #1, its last line", c)
 	}
 	if err := os.Remove(filepath.Join(root, gone, "events.jsonl")); err != nil {
@@ -327,6 +328,33 @@ func TestChainBrokenAfterTheLastLineNamesIt(t *testing.T) {
 	}
 	if c := VerifyRun(context.Background(), root, gone, anchor, g); !c.Broken() || c.AtLine || c.Lines != 0 || c.Line != 0 {
 		t.Fatalf("an anchored run whose ledger is gone: %+v, want broken with no line read", c)
+	}
+}
+
+// TestChainBreakCarriesItsReasonCode: a break is told apart by its code (CHAIN.md §8), not by the words of its reason: a
+// line whose bytes were changed after it was written is "id-mismatch", and the line page words it as changed
+// after it was written by that code.
+func TestChainBreakCarriesItsReasonCode(t *testing.T) {
+	dir := t.TempDir()
+	root, anchor := filepath.Join(dir, "runs"), filepath.Join(dir, "chain.log")
+	id := "r-3f9c2a1b-0dllq06ts7420-c4chex"
+	chainRun(t, root, anchor, id)
+	r := loadedRun(t, root, id)
+	file := filepath.Join(root, id, "events.jsonl")
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// "cold-test" to "cold-tesT": the same length, so only the line's id no longer matches its bytes.
+	if !bytes.Contains(b, []byte("cold-test")) {
+		t.Fatalf("the fixture's agent name is not in the events file: %s", b)
+	}
+	if err := os.WriteFile(file, bytes.Replace(b, []byte("cold-test"), []byte("cold-tesT"), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := VerifyRun(context.Background(), root, id, anchor, r)
+	if !c.Broken() || !c.AtLine || c.Code != "id-mismatch" {
+		t.Fatalf("a line changed after it was written: %+v, want broken at a line with code id-mismatch", c)
 	}
 }
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package proc
 
@@ -62,6 +62,44 @@ func TestPathLocalOnThisMachine(t *testing.T) {
 }
 
 const header = "36 35 98:0 / / rw - ext4 /dev/sda1 rw\n"
+
+// One place in the mount table that is not this computer's own storage is enough: a wait in the kernel may then be for it.
+// A desktop's own mounts beneath /run/user and /proc are not counted, or no desktop would ever be called local.
+func TestOnlyLocalMounts(t *testing.T) {
+	data, err := os.ReadFile("testdata/mountinfo-desktop.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	desktop := strings.TrimRight(string(data), "\n") + "\n"
+	line := func(point, typ, source string) string {
+		return "900 36 0:90 / " + point + " rw - " + typ + " " + source + " rw\n"
+	}
+	for _, c := range []struct {
+		name, table string
+		want        bool
+	}{
+		{"a root and nothing else", header, true},
+		{"a desktop, with its document portal and its gvfs folder", desktop, true},
+		{"a second disk", desktop + line("/data", "xfs", "/dev/sdb1"), true},
+		{"a network drive", desktop + line("/mnt/nfs", "nfs4", "srv:/export"), false},
+		{"a Windows share", desktop + line("/mnt/smb", "cifs", "//srv/share"), false},
+		{"a folder of the virtual machine's host", desktop + line("/mnt/host", "9p", "share"), false},
+		{"a folder over ssh, in a home folder", desktop + line("/home/user/remote", "fuse.sshfs", "user@srv:/"), false},
+		{"an automount point", desktop + line("/net", "autofs", "-hosts"), false},
+		{"a disk on the network", desktop + line("/data", "ext4", "/dev/nbd0"), false},
+		{"a network drive under /run, not beneath /run/user", desktop + line("/run/share", "nfs4", "srv:/export"), false},
+		{"a network drive with a disk mounted over it", desktop + line("/mnt/x", "nfs4", "srv:/export") + line("/mnt/x", "ext4", "/dev/sdb1"), true},
+		{"a disk with a network drive mounted over it", desktop + line("/mnt/x", "ext4", "/dev/sdb1") + line("/mnt/x", "nfs4", "srv:/export"), false},
+		{"no table", "", false},
+		{"no mount in it", "this is not a mount table\n", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := onlyLocalMounts(ParseMountInfo([]byte(c.table))); got != c.want {
+				t.Fatalf("onlyLocalMounts = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
 
 func TestClassOfFilesystemTypes(t *testing.T) {
 	line := func(point, typ, source, super string) string {

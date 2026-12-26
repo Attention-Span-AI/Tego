@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -14,7 +14,7 @@ import (
 
 // compileHook stands for the draft compiler: a text with "slowtool" is a compile that ran out of time, with
 // "gonetool" one whose caller gave up, with "quiettool" one that ran out of time without the machine being to
-// blame, with "busytool" one that found no free compiler slot, with "deadtool" one whose compiler could not run, with "broken" a contract that does not compile.
+// blame, with "disktool" one that waited for this computer's disk, with "busytool" one that found no free compiler slot, with "deadtool" one whose compiler could not run, with "broken" a contract that does not compile.
 func compileHook(f *fixture) {
 	f.s.Compile = func(_ context.Context, _ CheckContext, text []byte) error {
 		switch {
@@ -24,6 +24,8 @@ func compileHook(f *fixture) {
 			return contracts.CompileNotFinished(context.Canceled)
 		case bytes.Contains(text, []byte("quiettool")):
 			return contracts.CompileNotFinishedUnclear(context.DeadlineExceeded)
+		case bytes.Contains(text, []byte("disktool")):
+			return contracts.CompileNotFinishedDisk(context.DeadlineExceeded)
 		case bytes.Contains(text, []byte("workingtool")):
 			return contracts.CompileNotFinishedWorking(context.DeadlineExceeded)
 		case bytes.Contains(text, []byte("busytool")):
@@ -41,13 +43,14 @@ func compileHook(f *fixture) {
 // in the words of a check that did not finish, for a structured edit and for a free one alike. A real compile
 // error still says it does not compile.
 func TestUnfinishedCompileIsNotACompileError(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	compileHook(f)
 	ref := f.ref(t, f.contract)
 	for _, c := range []struct {
 		tool, words string
 	}{{"slowtool", contracts.CompileUnfinished}, {"gonetool", contracts.CompileCancelled}, {"quiettool", contracts.CompileNoAnswer},
-		{"workingtool", contracts.CompileStillWorking}, {"busytool", contracts.CompileBusy}, {"deadtool", contracts.CompileCouldNotRun}} {
+		{"workingtool", contracts.CompileStillWorking}, {"disktool", contracts.CompileDisk}, {"busytool", contracts.CompileBusy}, {"deadtool", contracts.CompileCouldNotRun}} {
 		t.Run(c.tool, func(t *testing.T) {
 			structured, err := f.s.PlanChange(context.Background(), ChangeReq{Ref: ref.Ref, Base: ref.Base, Edits: []Edit{{"add", "exec.allow", c.tool}}})
 			if err != nil {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package demo
 
@@ -334,4 +334,73 @@ for pid in filter(str.isdigit, os.listdir("/proc")):
 		t.Logf("stopSinkOn: %v %s", err, out)
 	}
 	time.Sleep(200 * time.Millisecond)
+}
+
+// sinkAfter puts a python3 first on PATH that starts the sink once so many other calls of python3 were made since, or, for
+// 0, ends in its place, as a sink that cannot start does. Counted in calls, not in seconds, so a busy computer changes
+// nothing. It returns the file with one line per other call.
+func (k *plainKit) sinkAfter(calls int) string {
+	k.t.Helper()
+	tool := func(name string) string {
+		p, err := exec.LookPath(name)
+		if err != nil {
+			k.t.Skipf("%s is not installed", name)
+		}
+		return p
+	}
+	dir := k.t.TempDir()
+	log := filepath.Join(dir, "calls")
+	start := "exit 3"
+	if calls > 0 {
+		start = ": >'" + log + "'; while [ $(wc -l <'" + log + "') -lt " + strconv.Itoa(calls) + " ]; do sleep 1; done"
+	}
+	for name, body := range map[string]string{
+		"python3": "case \"$1\" in */sink.py) " + start + " ;; *) echo call >>'" + log + "' ;; esac\nexec '" + tool("python3") + "' \"$@\"\n",
+		"sleep":   "exec '" + tool("sleep") + "' 0.01\n", // demo.sh's own waits, short here
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+			k.t.Fatal(err)
+		}
+	}
+	for i, e := range k.env {
+		if path, ok := strings.CutPrefix(e, "PATH="); ok {
+			k.env[i] = "PATH=" + dir + ":" + path
+		}
+	}
+	return log
+}
+
+// TestSetupWaitsForASinkThatIsSlowToStart: setup asked 30 times whether the sink listens, about three seconds, and then said
+// it did not start. On a computer whose disk is busy python3 alone can need longer, so a demo stopped over a sink that was
+// starting. The sink's process now says whether there is something to wait for, and a long wait says so once.
+func TestSetupWaitsForASinkThatIsSlowToStart(t *testing.T) {
+	k := newPlainKit(t)
+	t.Cleanup(func() { stopSinkOn(t, k.port) })
+	k.sinkAfter(120) // two calls for each question: about 60 questions
+	out := k.mustDemo("setup")
+	if n := strings.Count(out, "still waiting for the sink to start; its log is "+k.stage+"/sink.log"); n != 1 {
+		t.Errorf("setup said %d times that it still waits, want once:\n%s", n, out)
+	}
+	c, err := net.DialTimeout("tcp", "127.0.0.1:"+k.port, 5*time.Second)
+	if err != nil {
+		t.Fatalf("setup ended before the sink listened: %v", err)
+	}
+	_ = c.Close()
+}
+
+// TestSetupStopsWhenTheSinkEnded: a sink that ends instead of listening is not waited for.
+func TestSetupStopsWhenTheSinkEnded(t *testing.T) {
+	k := newPlainKit(t)
+	log := k.sinkAfter(0)
+	out, err := k.demo("setup")
+	if err == nil || !strings.Contains(out, "demo.sh: the sink did not start; see "+k.stage+"/sink.log") {
+		t.Fatalf("setup with a sink that ends at once: %v\n%s", err, out)
+	}
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(b), "call"); n > 20 {
+		t.Errorf("setup asked %d times after a sink that had ended, want a few", n)
+	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package execmatch is the one argv matcher of exec command rules (ADR 0048 (2)): `exec.deny: [git push]`,
 // `exec.allow: [git status]` and the gate's `exec matches` read a command line with it. It is the standard library

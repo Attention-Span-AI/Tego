@@ -24,8 +24,8 @@ checksums](https://github.com/sigstore/cosign/releases/download/v3.1.3/cosign_ch
 Linux amd64 is `4629c757b7618056f8ddd7e2625ae9fdd94c0372a65049520bc7d9df9efc7f71`;
 Linux arm64 is `c5d324e091826b0d7a78eb16fef316450b4eb9aaec045611c08ba06f5e73220a`.
 The amd64 binary digest was measured against downloaded bytes; the arm64 digest
-was read from these official release checksums. Arm64 execution remains owed on
-an arm64 GitHub runner.
+was read from these official release checksums. It has not been run on
+an arm64 GitHub runner yet.
 
 `setup_trust` refuses an existing state directory, creates private HOME/TUF_ROOT,
 then runs `cosign initialize` against only
@@ -51,4 +51,4 @@ SAN `https://github.com/Attention-Span-AI/Tego/.github/workflows/release.yml@ref
 repository `Attention-Span-AI/Tego`, trigger `push`, ref `refs/tags/v0.1.2` and
 source commit `8a879b4e6a8833c2fe27bbbf650dce4cdf8fc469`: `Verified OK`.
 No Tego executable was run. This checks existing release authentication, not a
-new receipt signing run or the still-owed GitHub acceptance rows.
+new receipt signing run, and the runs on GitHub's machines are still to be made.

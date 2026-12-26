@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -109,6 +109,10 @@ func TestPeerUIDRefusesOtherUser(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("403 page lacks %q:\n%s", want, body)
 		}
+	}
+	lines := strings.Split(body, "\n")
+	if len(lines) < 2 || !strings.HasPrefix(lines[1], "The connection's owner could not be shown to be you") {
+		t.Errorf("the reason's line does not begin in upper case:\n%s", body)
 	}
 }
 

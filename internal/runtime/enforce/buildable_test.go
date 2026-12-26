@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package enforce
 
@@ -26,6 +26,36 @@ func withObjects(t *testing.T, present bool) {
 	t.Cleanup(func() { objectsAvailable = prev })
 }
 
+// setRebuildAdvice describes, for one test, a source tree that can make a binary with the root tiers, or with "" the
+// edition that cannot.
+func setRebuildAdvice(t *testing.T, advice string) {
+	t.Helper()
+	prev := backend.RebuildAdvice
+	backend.RebuildAdvice = advice
+	t.Cleanup(func() { backend.RebuildAdvice = prev })
+}
+
+// TestTheSmallEditionRefusesAPinnedRootTierInOneSentence: the refusal says what this edition has and what to do. It
+// lists no machine fact, because none would change the answer, and names no build a person cannot make from the tree.
+func TestTheSmallEditionRefusesAPinnedRootTierInOneSentence(t *testing.T) {
+	withObjects(t, false)
+	setRebuildAdvice(t, "")
+	why := Explain(func(backend.Tier) string { return "root: tego runs as uid 1000; lsm: bpf is not active" })
+	for _, tier := range []backend.Tier{backend.TierCgroup, backend.TierBPFLSM} {
+		for name, opts := range map[string][]SelectOption{"contract": {why}, "--tier": {why, Only(tier)}} {
+			b, ds := Select(machine(""), table(tier, string(tier)), backend.Probe{backend.TierLandlock: true}, opts...)
+			if b != nil || len(ds) != 1 || ds[0].Severity != identityError {
+				t.Fatalf("%s %s: Select = %v, %v; want one refusal", name, tier, b, ds)
+			}
+			want := "Plus and Max are not in this edition of Tego, which runs rules at Basic; set tier: landlock, then read " +
+				"what tego rules check says that Basic cannot hold; Plus and Max are now part of Tego for teams"
+			if got := ds[0]; got.Message != "tier "+string(tier)+" pinned but not available" || got.Fix != want {
+				t.Errorf("%s %s:\n got %s: %s\nwant %s", name, tier, got.Message, got.Fix, want)
+			}
+		}
+	}
+}
+
 // TestBuildable is the build's half of the one tier derivation: landlock is always built, cgroup and bpflsm (the
 // plane in LSM mode over tier cgroup's backend) only with the objects, and anything else is not a tier
 // at all.
@@ -34,6 +64,7 @@ func TestBuildable(t *testing.T) {
 		t.Errorf("landlock: %v", err)
 	}
 	withObjects(t, false)
+	setRebuildAdvice(t, "use build-bpf")
 	var nb *NotBuiltError
 	for _, tier := range []backend.Tier{backend.TierCgroup, backend.TierBPFLSM} {
 		err := Buildable(tier)
@@ -43,9 +74,9 @@ func TestBuildable(t *testing.T) {
 		if nb.Fix == "" || !strings.Contains(nb.Fix, "build-bpf") {
 			t.Errorf("%s: fix %q does not name the build that carries the objects", tier, nb.Fix)
 		}
-		// One remedy for one condition: the backend's own refusal at Prepare names the same one.
-		if nb.Fix != cgroupenforce.BuildFix {
-			t.Errorf("%s: fix %q, but the tier-2 backend names %q for the same missing objects", tier, nb.Fix, cgroupenforce.BuildFix)
+		// One remedy for one condition: the backend's own refusal at Prepare names the same one (buildfix_test.go).
+		if nb.Fix != backend.NotBuiltFix() {
+			t.Errorf("%s: fix %q, want %q", tier, nb.Fix, backend.NotBuiltFix())
 		}
 	}
 	withObjects(t, true)
@@ -90,6 +121,7 @@ func TestSelectWithoutTheObjects(t *testing.T) {
 		t.Skipf("no Landlock on this kernel: %v", err)
 	}
 	withObjects(t, false)
+	setRebuildAdvice(t, "use build-bpf")
 	b, ds := Select(machine(""), table(backend.TierBPFLSM, ""), probeRootNoBPF)
 	if b == nil || b.Tier() != backend.TierLandlock {
 		t.Fatalf("Select = %v, %v; want landlock", b, ds)

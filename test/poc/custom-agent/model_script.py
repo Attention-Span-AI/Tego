@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """model_script.py -- what the stand-in "model" says, as the JSON script that test/workloads/model-stub/server.py serves.
 
 The stub answers turn N of a conversation (N = the assistant messages the request already carries) with entry N of the

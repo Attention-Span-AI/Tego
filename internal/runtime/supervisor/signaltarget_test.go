@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package supervisor
 
@@ -50,12 +50,12 @@ func TestSignalsToANonPositiveTaskAreTheKernels(t *testing.T) {
 	}
 }
 
-// TestARefusedLineNamesItsTarget: kill(0), setpriority(PRIO_PGRP, 0) and ioprio_set(IOPRIO_WHO_PGRP, 0)
+// TestARefusedLineNamesItsTarget: setpriority(PRIO_PGRP, 0) and ioprio_set(IOPRIO_WHO_PGRP, 0)
 // name the caller's own process group, and the refused line read "pid 0"; setpriority(PRIO_USER) and
 // ioprio_set(IOPRIO_WHO_USER) name a uid, and the line read "every process (-1)", kill(-1)'s wording. The
 // line names the group the decision resolved and the uid the call named (R33, R35).
 func TestARefusedLineNamesItsTarget(t *testing.T) {
-	const agent, launcher, mixedPG = 100, 50, 50
+	const agent, launcher, mixedPG, shell = 100, 50, 50, 40
 	nr := func(x86, arm int32) int32 {
 		if nativeAuditArch() == auditArchARM {
 			return arm
@@ -69,7 +69,7 @@ func TestARefusedLineNamesItsTarget(t *testing.T) {
 		args []uint64
 		want string
 	}{
-		{"kill(0)", kill, []uint64{0, 9}, "process group 50"},
+		{"kill(-40)", kill, []uint64{^uint64(shell - 1), 9}, "process group 40"},
 		{"kill(-1)", kill, []uint64{^uint64(0), 9}, "every process (-1)"},
 		{"setpriority(PRIO_PGRP, 0)", setprio, []uint64{prioPgrp, 0, 19}, "process group 50"},
 		{"ioprio_set(IOPRIO_WHO_PGRP, 0)", ioprio, []uint64{ioprioWhoPgrp, 0, 0}, "process group 50"},
@@ -79,8 +79,8 @@ func TestARefusedLineNamesItsTarget(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFake()
-			f.cgroups = map[int]string{agent: "/user.slice/run-1.scope", launcher: "/user.slice/tego.scope"}
-			f.pgrps = map[int]int{agent: mixedPG, launcher: mixedPG}
+			f.cgroups = map[int]string{agent: "/user.slice/run-1.scope", launcher: "/user.slice/tego.scope", shell: "/user.slice/shell.scope"}
+			f.pgrps = map[int]int{agent: mixedPG, launcher: mixedPG, shell: shell}
 			pol := testPolicy(nil, nil, nil)
 			pol.Cgroup = "/user.slice/run-1.scope"
 			l, sink := newTestLoop(t, f, pol)

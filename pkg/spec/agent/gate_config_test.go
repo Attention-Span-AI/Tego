@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -253,7 +253,7 @@ func TestNetGateWithoutNetSectionWarns(t *testing.T) {
 			if d.IsError() {
 				t.Fatalf("%q: error %v", tc.src, d)
 			}
-			if d.Code == CodeUnenforced && strings.Contains(d.Message, "no net: section") {
+			if d.Code == CodeUnenforced && strings.Contains(d.Message, "under net: {mode: open}") {
 				warned = true
 			}
 		}

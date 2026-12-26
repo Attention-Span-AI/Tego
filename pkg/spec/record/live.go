@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package record
 
@@ -81,8 +81,9 @@ var LiveBlockKinds = slices.Clone(liveBlockKinds[:])
 // record's own copy of internal/liveblock's spelling, which LiveBlockChange.Rule must equal.
 func LiveRule(kind, value string) string { return "live.block[" + kind + ":" + value + "]" }
 
-// validateLiveRule refuses a rule of a live block kind added after the ledger's revision [below-minor]: a
-// live.block[read:...] or live.block[write:...] rule below MinorLiveControl.
+// validateLiveRule refuses a live rule the ledger's revision does not have [below-minor]: a live.block[...] rule
+// below MinorLiveBlock, a live.block[read:...] or live.block[write:...] rule below MinorLiveControl, and a
+// live.fence[...] or live.lift[...] rule below MinorLiveModes.
 func validateLiveRule(rule string, minor int) error {
 	if minor < MinorLiveModes && (strings.HasPrefix(rule, "live.fence[") || strings.HasPrefix(rule, "live.lift[")) {
 		return fieldErr("below-minor", "rule", "a %s...] rule is added at record_minor %d, the ledger is at %d",
@@ -90,6 +91,10 @@ func validateLiveRule(rule string, minor int) error {
 	}
 	if minor >= MinorLiveControl || !strings.HasPrefix(rule, "live.block[") {
 		return nil
+	}
+	if minor < MinorLiveBlock {
+		return fieldErr("below-minor", "rule", "a live.block[...] rule is added at record_minor %d, the ledger is at %d",
+			MinorLiveBlock, minor)
 	}
 	kind, _, ok := strings.Cut(strings.TrimPrefix(rule, "live.block["), ":")
 	if ok && liveKindMinor[kind] == MinorLiveControl {
@@ -101,8 +106,9 @@ func validateLiveRule(rule string, minor int) error {
 
 // validateLiveGap is ValidateAt's check of a gap line's live changes, on fields, the line's payload members, in a
 // ledger at revision minor:
-//   - a why of a pause or resume (run-paused, run-resumed, pause-failed, resume-failed) or a live_control below
-//     MinorLiveControl, and a live block of kind read or write below it, are refused [below-minor];
+//   - a live_block below MinorLiveBlock, a why of a pause or resume (run-paused, run-resumed, pause-failed,
+//     resume-failed) or a live_control below MinorLiveControl, and a live block of kind read or write below it, are
+//     refused [below-minor];
 //   - live_control is on a gap what=enforce of one of those whys and only there, every such line has one, with the
 //     op its why names (pause, or resume) and a serial of 1 or more [live-control];
 //   - live_block is on a gap what=enforce why live-block-added or live-block-removed and only there, every such
@@ -190,6 +196,9 @@ func validateLiveControl(minor int, what, why, op string, isControl bool, raw []
 // against its what and why.
 func validateLiveBlock(minor int, what, why, op string, isBlock bool, raw []byte, moved bool) error {
 	const f = "gap." + liveBlockKey
+	if err := belowMinor(f, raw != nil || moved, minor, MinorLiveBlock); err != nil {
+		return err
+	}
 	if raw == nil {
 		if isBlock && !moved {
 			return fieldErr("live-block", f, "a why %q line without %s", why, liveBlockKey)
@@ -227,8 +236,7 @@ func validateLiveBlock(minor int, what, why, op string, isBlock bool, raw []byte
 	case !slices.Contains(kinds, c.Kind):
 		return fieldErr("live-block", f+".kind", "%q is not one of %s", c.Kind, strings.Join(kinds, ", "))
 	}
-	// Only revision 24's kinds are held to their revision: below 21 no line names live_block, which this check does not
-	// add.
+	// read and write are later than the field itself.
 	if err := belowMinor(f+".kind", liveKindMinor[c.Kind] == MinorLiveControl, minor, MinorLiveControl); err != nil {
 		return err
 	}

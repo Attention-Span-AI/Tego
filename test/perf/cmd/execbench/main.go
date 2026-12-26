@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command execbench is the perf suite's exec loop (ADR 0048 P2's K7): fork+exec+wait of a minimal static image that
 // exits at once (perf.TrueImage), -n times, from one OS thread pinned to one CPU, so the time per iteration is the

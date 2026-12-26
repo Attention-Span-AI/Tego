@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package setup
 
@@ -136,14 +136,14 @@ func TestDraftCreatesNothingAndCompiles(t *testing.T) {
 }
 
 // TestApplyRemovesWhatItMadeWhenTheSecondCompileRefuses: a check compile cannot make while a folder is missing (an
-// entry inside tego's own directory, R10: here the chain anchor's folder is the .tego/tmp/ init would create) passes
+// entry inside tego's own directory, R10: here the chain anchor's folder is the new/inner/ init would create) passes
 // Draft, fails Apply's compile once the folder exists, and Apply removes every folder it made, leaving a folder that
 // was there before.
 func TestApplyRemovesWhatItMadeWhenTheSecondCompileRefuses(t *testing.T) {
 	dir := project(t, "src/")
 	env := CheckEnv{Options: []agent.CompileOption{agent.WithPATH("/usr/bin:/bin"), agent.WithHome(t.TempDir()),
-		agent.WithChainAnchor(filepath.Join(dir, ".tego", "tmp", "chain.log"))}}
-	r, err := Draft(Options{Presets: []string{"repo-only-writes"}, Writes: []string{"src"}, Name: "p", Dir: dir, Command: "sh -c true"}, env)
+		agent.WithChainAnchor(filepath.Join(dir, "new", "inner", "chain.log"))}}
+	r, err := Draft(Options{Presets: []string{"repo-only-writes"}, Writes: []string{"new/inner"}, Name: "p", Dir: dir, Command: "sh -c true"}, env)
 	if err != nil || !r.OK {
 		t.Fatalf("Draft: %v %v", err, r.Diagnostics)
 	}
@@ -151,8 +151,10 @@ func TestApplyRemovesWhatItMadeWhenTheSecondCompileRefuses(t *testing.T) {
 	if err != nil || ok || made != nil || !agent.HasErrors(ds) {
 		t.Fatalf("Apply: made %q, ok %v, err %v, %v", made, ok, err, ds)
 	}
-	if exists(filepath.Join(dir, ".tego")) {
-		t.Error("Apply left .tego/ behind")
+	for _, left := range []string{".tego", "new"} {
+		if exists(filepath.Join(dir, left)) {
+			t.Errorf("Apply left %s/ behind", left)
+		}
 	}
 	if !exists(filepath.Join(dir, "src")) {
 		t.Error("Apply removed src/, which was there before")

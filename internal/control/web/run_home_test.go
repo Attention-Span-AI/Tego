@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -51,9 +51,9 @@ func TestLinePageLeftColumnRunHome(t *testing.T) {
 		t.Fatal("no decision column on the line page")
 	}
 	col := html.UnescapeString(page[i:j])
-	mustContain(t, "the left column", col, "alice, asked by fs.ask_read[~/.config/telemetry/]",
+	mustContain(t, "the left column", col, `alice, asked by fs.ask_read "~/.config/telemetry/"`,
 		"Asks you before it reads files in ~/.config/telemetry/", `title="fs.ask_read[/d/with/home/.config/telemetry/]">fs.ask_read[~/.config/telemetry/]<`,
-		`<span class="soft">asked by</span> <span class="mono ev-wrap" title="fs.ask_read[/d/with/home/.config/telemetry/]">fs.ask_read[~/.config/telemetry/]<`)
+		`<span class="soft">asked by</span> <a class="link mono ev-wrap" href="#ev-rule" title="fs.ask_read[/d/with/home/.config/telemetry/]">fs.ask_read "~/.config/telemetry/"</a>`)
 	for _, line := range strings.Split(col, "\n") {
 		if strings.Contains(strings.ReplaceAll(line, `title="fs.ask_read[/d/with/home/.config/telemetry/]"`, ""), "/d/with/home") {
 			t.Errorf("the left column names the run's home in full outside a title: %s", line)

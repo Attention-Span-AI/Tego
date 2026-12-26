@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package contractsrc
 
@@ -81,9 +81,10 @@ func TestGeneralSelection(t *testing.T) {
 
 func TestGeneralDigestsAndProfiles(t *testing.T) {
 	// These bytes follow R13's field order, scalar extends, quoted command string,
-	// and 2-space indentation. They are handwritten, never obtained from Canonical.
-	const canonical = "version: 0\nname: shared\nextends: shared\ncommand:\n  - \"true\"\nenv:\n  pass:\n    - PATH\n"
-	const canonicalHash = "637e614a92a7eef85bb8ecedbb28283374ae8ed6a24731617fb37db9c9772534"
+	// and 2-space indentation, with the default net: section a contract with none gets (ADR 0179). They are
+	// handwritten, never obtained from Canonical.
+	const canonical = "version: 0\nname: shared\nextends: shared\ncommand:\n  - \"true\"\nnet: {}\nenv:\n  pass:\n    - PATH\n"
+	const canonicalHash = "d4b019ea0a27da7be9b584aeeb135796dddf936fb8251b9525d6cde8605f29ac"
 	if got := fmt.Sprintf("%x", sha256.Sum256([]byte(canonical))); got != canonicalHash {
 		t.Fatalf("independent canonical fixture digest = %s, want %s", got, canonicalHash)
 	}
@@ -123,7 +124,8 @@ func TestGeneralDigestsAndProfiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	changed := load(text)
-	const changedHash = "7bef9cdb6e5f15df330d79cd43ae96fecec1aca625944199b46c7007be33ff45"
+	// sha256 of the canonical bytes above with LANG added to env.pass.
+	const changedHash = "78f4e2c4c2d29643783eb9e03d191c6435d8d5bbc7c922edcfc5a01463186e64"
 	if changed.State != "loaded" || changed.Hash != changedHash || changed.Hash == a.Hash {
 		t.Fatalf("profile edit did not change canonical digest: before=%s after=%+v", a.Hash, changed)
 	}

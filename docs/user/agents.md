@@ -5,7 +5,7 @@ folder, then refresh the page. Opening the page starts no scan or agent.
 
 The found list comes from `tego scan`, which is new in v0.2.0. v0.1.3 does not have it.
 
-The found list comes from scans. Tego refuses ordinary writes to these files, even with a whole-home grant at tier landlock; this was shown in guest row whole-home-landlock. With the anchor and ledger outside the home, a whole-home grant with direct reads can leave these files readable at landlock; that read case is derived from code and is owed in a guest. The stages shown for a run do not depend on this list.
+The found list comes from scans. Tego refuses ordinary writes to these files, even with a whole-home grant at tier landlock. With the anchor and ledger outside the home, a whole-home grant with direct reads can leave these files readable at landlock; that is read from the code and has not been tried. The stages shown for a run do not depend on this list.
 
 This is the existing [own-state limit](../GAPS.md) described in C52. A program
 running as you outside Tego can change these files, too. The list shows what
@@ -40,9 +40,8 @@ checked regular files with one link use `chmod 600 ~/.tego/scan/last.json` and
 aside, the page creates a new one from fresh observations. Run `tego scan` from
 your project folder, then refresh.
 
-The page currently uses minimal HTML. The approved page layout and an explicit
-Forget action follow separately. The external-anchor direct-read case is
-**owed in a guest**; the exact acceptance procedure is in
+The page has no Forget action. One case has not been tried on a real system: reading the
+anchor directly when it lies outside your home. The steps to check it are in
 [ADR 0145](../adr/0145-tego-scan.md#a4-fix-round-2-own-state-disclosure-and-record-limit-2026-11-12).
 
 ## Rules to start from

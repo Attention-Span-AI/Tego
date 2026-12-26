@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -282,24 +282,25 @@ func TestRulesetNumberClosedByAnotherOwnerIsLeftOpen(t *testing.T) {
 
 // TestCloseLeavesAStolenNumberOpen: Close is the one release path of every held number (§9). A number that
 // another owner closed and the kernel handed out again after Prepare returned is reported by Close, not
-// closed a second time.
+// closed a second time. The number is the deny_read target's, which the run keeps (a sibling's is closed once the
+// ruleset has its rule).
 func TestCloseLeavesAStolenNumberOpen(t *testing.T) {
 	rt, root := heldTable(t)
-	public := filepath.Join(root, "public")
+	secret := filepath.Join(root, "secret")
 	h, err := New(Options{syscalls: &fakeSyscalls{abi: 7}}).Prepare(context.Background(), rt, Run{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, ok := h.entry(public)
-	if !ok {
-		t.Fatalf("no entry for %s", public)
+	e, ok := h.entry(secret)
+	if !ok || e.FD < 0 {
+		t.Fatalf("no held entry for %s: %+v", secret, e)
 	}
 	sfd, sid := sentinel(t)
 	standAt(t, sfd, e.FD)
 	held, before := len(h.fds.open), openFDs(t)
 	err = h.Close()
-	if err == nil || !strings.Contains(err.Error(), public) {
-		t.Errorf("Close = %v, want the lost entry %q reported", err, public)
+	if err == nil || !strings.Contains(err.Error(), secret) {
+		t.Errorf("Close = %v, want the lost entry %q reported", err, secret)
 	}
 	stillNames(t, e.FD, sid, "Close")
 	// Every other held fd and the ruleset fd are closed: held-1 entries plus the ruleset.

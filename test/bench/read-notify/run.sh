@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # ADR 0077's measurement: what notifying every read open for the reason channel (reason.reads: on) costs, against the
 # same run with reason.reads: off, at tier landlock under record: summary, no root.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package uprobe
 
@@ -947,4 +947,19 @@ func gapBinary(gaps []source.Gap, why string) string {
 		}
 	}
 	return ""
+}
+
+// A chunk the kernel stamped with a leaf of the run's scope is the run's, in a source that tells chunks apart by
+// cgroup id: the kernel stamps a task's own cgroup, which is the agent's leaf and not the scope (ADR 0161).
+func TestLeafCgroupOfTheScopeIsTheRuns(t *testing.T) {
+	records := [][]byte{
+		chunkRecord(88, 300, 300, 0x1, bpf.SSLWrite, 1_000_000, []byte(exchangeRequest), false),
+		chunkRecord(99, 301, 301, 0x2, bpf.SSLWrite, 2_000_000, []byte(exchangeRequest), false),
+	}
+	u, sink := newTestUprobe(t, records, Options{})
+	runSource(t, u, sink, source.RunRef{ID: "r-1", Agent: "a", CgroupID: 41, LeafCgroupIDs: []uint64{88, 89}})
+	evs := sink.events()
+	if len(evs) != 1 || evs[0].Cgroup != 88 {
+		t.Fatalf("events %v, want the one request of leaf 88 and none of the foreign cgroup 99", evs)
+	}
 }

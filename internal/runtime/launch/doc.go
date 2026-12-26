@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package launch starts the agent's main process under enforcement and drives its lifetime
 // (ARCHITECTURE.md §5–§6, ADR 0006).

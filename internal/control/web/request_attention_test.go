@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -234,6 +234,8 @@ func TestAttentionUsesActualContractSensitiveReads(t *testing.T) {
 		{"contract read", "/p/workpapers/plan.data", "allow", `"flags":0`, true},
 		{"own allowed login", "/home/u/.codex/auth.json", "allow", `"flags":0`, false},
 		{"own observed login", "/home/u/.codex/auth.json", "observed", `"flags":0`, true},
+		{"own login in the project's folder", "/p/.tego/codex/auth.json", "allow", `"flags":0`, false},
+		{"another agent's login in the project's folder", "/p/.tego/pi/auth.json", "allow", `"flags":0`, true},
 		{"write only", "/p/workpapers/plan.data", "allow", `"flags":1`, false},
 		{"failed read", "/p/workpapers/plan.data", "allow", `"flags":0,"errno":13`, false},
 	} {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -14,6 +14,7 @@ import (
 	"time"
 
 	tegoruntime "github.com/attention-span-ai/tego/internal/runtime"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -152,7 +153,7 @@ exit "$?"`, "bash", os.Args[0], dir)
 		if ee, ok := waitErr.(*exec.ExitError); !ok || ee.ExitCode() != 37 {
 			t.Fatalf("nested foreground resume: %v", waitErr)
 		}
-	case <-time.After(4 * time.Second):
+	case <-time.After(testutil.TimeLeft(t)):
 		t.Fatal("nested agent did not resume with its modes and foreground group")
 	}
 }

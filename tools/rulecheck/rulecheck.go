@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command rulecheck requires the public specifications and checks documentation links, citations and cited tests.
 // It also checks rule IDs in component notes (docs/p0/*.md) when present, as described by ADR 0030. Those component
@@ -585,11 +585,100 @@ func Load(root string) (docs map[string]*Doc, extra, code, tests map[string]stri
 // citedTestRe is a Test, Fuzz or Benchmark name in backquotes, with the `*` a prefix citation ends in.
 var citedTestRe = regexp.MustCompile("`((?:Test|Fuzz|Benchmark)[A-Z0-9_]\\w*)(\\*?)`")
 
+// bareCitedRe is a Test, Fuzz or Benchmark name written with or without backquotes, with the `*` a prefix citation ends
+// in. It reads the pages a list names as checked.
+var bareCitedRe = regexp.MustCompile(`\b((?:Test|Fuzz|Benchmark)[A-Z0-9_]\w*)(\*?)`)
+
+// pageListName is the file a folder keeps to say how its pages cite tests. Its lines are blank, a # comment, "closed",
+// or "checked <page>" and "plan <page>" with the page's file name in that folder. A checked page is held to every test
+// name it writes, backquoted or not, history lines included: a table of guards names the tests proving them, and a
+// name no test declares leaves a guard looking proven. A plan page describes what is not built and its names are not
+// read. Every other page is held to its backquoted names. In a folder whose list says "closed", a page on neither list is
+// a finding, so a new page is put on one by a person.
+const pageListName = "rulecheck-pages.txt"
+
+// pageKind is how a page's test names are read.
+type pageKind int
+
+const (
+	pageBackquoted pageKind = iota // only names in backquotes
+	pageChecked                    // every name
+	pagePlan                       // none
+)
+
+// LoadPageLists reads every pageListName under root's docs and spec folders and returns each page's kind, by path from
+// root, and the findings of the lists: an unknown line, a page that does not exist, and in a closed folder a page on
+// no list.
+func LoadPageLists(root string) (map[string]pageKind, []Finding) {
+	kinds := map[string]pageKind{}
+	var out []Finding
+	for _, top := range []string{"docs", "spec"} {
+		_ = filepath.WalkDir(filepath.Join(root, top), func(p string, e os.DirEntry, err error) error {
+			if err != nil || e.IsDir() || e.Name() != pageListName {
+				return nil
+			}
+			out = append(out, readPageList(root, p, kinds)...)
+			return nil
+		})
+	}
+	return kinds, out
+}
+
+// readPageList reads one list into kinds and returns its findings.
+func readPageList(root, listPath string, kinds map[string]pageKind) []Finding {
+	rel := func(p string) string { r, _ := filepath.Rel(root, p); return filepath.ToSlash(r) }
+	data, err := os.ReadFile(listPath)
+	if err != nil {
+		return []Finding{{Doc: rel(listPath), What: err.Error()}}
+	}
+	dir := filepath.Dir(listPath)
+	var out []Finding
+	closed := false
+	listed := map[string]bool{}
+	for i, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if line == "closed" {
+			closed = true
+			continue
+		}
+		kind, name, _ := strings.Cut(line, " ")
+		switch {
+		case (kind != "checked" && kind != "plan") || name == "" || strings.ContainsAny(name, "/ "):
+			out = append(out, Finding{Doc: rel(listPath), Line: i + 1, What: "is not blank, a comment, closed, checked <page> or plan <page>"})
+			continue
+		case !fileExists(filepath.Join(dir, name)):
+			out = append(out, Finding{Doc: rel(listPath), Line: i + 1, What: name + " is listed and is not there"})
+			continue
+		}
+		listed[name] = true
+		kinds[rel(filepath.Join(dir, name))] = map[string]pageKind{"checked": pageChecked, "plan": pagePlan}[kind]
+	}
+	if !closed {
+		return out
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".md") && !listed[e.Name()] {
+			out = append(out, Finding{Doc: rel(filepath.Join(dir, e.Name())), What: "is on no list: put it in " + pageListName + " as checked or plan"})
+		}
+	}
+	return out
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
 // CheckCitedTests returns a finding for each backquoted Test, Fuzz or Benchmark name in texts (path to text: the
-// README, docs and spec files) that no function in tests declares; a name ending in `*` needs one function with
-// that prefix. Evidence a spec cites must not rot silently when a test is renamed or removed. A name inside a
-// line that says it was renamed, removed, replaced or withdrawn is history and is not checked.
-func CheckCitedTests(texts, tests map[string]string) []Finding {
+// README, docs and spec files) that no function in tests declares; a name ending in `*` needs one function with that
+// prefix. A page that kinds marks checked is held to every name it writes, and one it marks plan is not read (pageListName).
+// Evidence a spec cites must not rot silently when a test is renamed or removed. On any other page a name inside a line
+// that says it was renamed, removed, replaced or withdrawn is history and is not checked.
+func CheckCitedTests(texts, tests map[string]string, kinds map[string]pageKind) []Finding {
 	var funcs []string
 	declRe := regexp.MustCompile(`(?m)^func ((?:Test|Fuzz|Benchmark)\w*)\(`)
 	for _, t := range tests {
@@ -604,11 +693,19 @@ func CheckCitedTests(texts, tests map[string]string) []Finding {
 	histRe := regexp.MustCompile(`(?i)\b(renamed|removed|replaced|withdrawn|deleted|formerly)\b`)
 	var out []Finding
 	for path, text := range texts {
+		kind := kinds[path]
+		if kind == pagePlan {
+			continue
+		}
+		re := citedTestRe
+		if kind == pageChecked {
+			re = bareCitedRe
+		}
 		for i, line := range strings.Split(text, "\n") {
-			if histRe.MatchString(line) {
+			if kind != pageChecked && histRe.MatchString(line) {
 				continue
 			}
-			for _, m := range citedTestRe.FindAllStringSubmatch(line, -1) {
+			for _, m := range re.FindAllStringSubmatch(line, -1) {
 				ok := exact[m[1]]
 				if m[2] == "*" {
 					ok = false
@@ -712,7 +809,8 @@ func run(root string, verbose, strict bool, w *os.File) int {
 		}
 		fmt.Fprintf(w, "rulecheck: strict: %d of %d rules with no Test/Fuzz doc comment or t.Run name citing them (report only)\n", sm, total)
 	}
-	findings := append(Check(docs, extra), CheckCitedTests(loadCiting(root), tests)...)
+	kinds, listFindings := LoadPageLists(root)
+	findings := append(append(Check(docs, extra), CheckCitedTests(loadCiting(root), tests, kinds)...), listFindings...)
 	if plan, notes := loadTicketStatus(root); plan != "" {
 		findings = append(findings, CheckTicketStatus(plan, notes)...)
 	}

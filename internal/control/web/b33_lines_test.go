@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -14,6 +14,7 @@ import (
 // C126: both raw editors carry the line-number marker and load the script that reads it, the Check's diagnostic lines
 // link into the editor, and the page works as before without the script (the diagnostic's own context lines stay).
 func TestRawEditorsOfferLineNumbers(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	ref := f.ref(t, f.source).Ref
 	_, body := f.get(t, "/rules/change?c="+ref+"&raw=1&view=full")

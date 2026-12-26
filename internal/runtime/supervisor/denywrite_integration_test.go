@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration && (amd64 || arm64)
 
@@ -37,7 +37,7 @@ func denyWriteRuleTable(dir, mode string) *agent.RuleTable {
 		DenyWrite: []agent.FSRule{target(filepath.Join(dir, ".git/hooks")), target(filepath.Join(dir, ".git/config"))},
 		Record:    agent.RecordSummary, Tier: backend.TierLandlock, Contract: &agent.Contract{},
 	}
-	if mode == modeDenyWriteOff {
+	if mode == modeDenyWriteOff || mode == modeAttrGuardOff {
 		rt.Record = agent.RecordOff
 	}
 	return rt

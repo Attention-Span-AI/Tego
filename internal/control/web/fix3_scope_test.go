@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -187,6 +187,9 @@ func TestMalformedStartQualifiesCategoryAbsences(t *testing.T) {
 	s := newServer(t, root)
 	c := login(t, s)
 	for _, tc := range []struct{ path, id string }{{"/machine", "machine.tier-runs"}, {"/mcp", "mcp.runs-zero"}, {"/routes", "routes.runs"}} {
+		if absentPage(tc.path) {
+			continue
+		}
 		t.Run(tc.path, func(t *testing.T) {
 			body := getRaw(t, s, c, tc.path)
 			ms := numberMarkers(t, body)[tc.id]

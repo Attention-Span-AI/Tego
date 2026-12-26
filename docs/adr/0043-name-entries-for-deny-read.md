@@ -287,7 +287,11 @@ bind-exposed flag), so the row set is a pure function of the table (F8). The fac
 compile's reach (ADR 0019) includes a plane tier; kind and `nlink` come from the `Lstat` the scan already makes;
 `FS_IOC_GETFLAGS` (a directory open and an ioctl) is made per directory only when the keyed count
 exceeds `PlaneCompactAt`, and inside the scan's own budget (`envScanMaxTime`, I6: the agent chooses how many `.env`
-files exist and where); a fact the budget left ungathered is unknown, and an unknown fact keeps the row. The
+files exist and where); a fact the budget left ungathered is unknown, and an unknown fact keeps the row
+(*amended 2026-12-18:* the flag is read for every directory of the rows, whose number the scan's entry count
+already bounds, and under no clock; the clock that stopped it left a table that differed with the machine's speed,
+and `envScanMaxTime` is gone: the scans' clock refuses the compile, docs/OPERATIONS.md "A scan that runs out of
+time"). The
 RuleTable keeps every entry: Landlock and the listener are untouched (I3). Compaction is therefore verdict- and
 name-neutral by construction; `compile` and the `PlaneDiagnostic` text say when it applied and how many rows it
 dropped.
@@ -714,7 +718,7 @@ dropped, cwd inside a dependency directory kept), `FuzzEnvNameRuleMatchesScan`, 
 write still a contradiction, `TestMissingWriteEntryMatchingANameWarns`, `TestAskEntryNamingACoveredFileWarns`,
 `TestNameDenyCaps` (allocation order: eight exempt `.env` files leave the built-in in, a declared entry out),
 `TestNameDenyKeyCollisionLeavesTheLaterEntryOut`, `TestNameDenyScopeOnAliasingFilesystemWarns` (fake statfs and
-ioctl), `TestCompactionFactsRecorded` (file mount point included), `TestCompactionFactsBoundedByTheScanBudget`,
+ioctl), `TestCompactionFactsRecorded` (file mount point included), `TestCompactionFactsHaveNoClock` (since 2026-12-18),
 `TestLandlockOnlyReachPrintsNothingNew` (and makes no ioctl), `TestDependencyNamesCompareExactly`,
 `TestContractHashIgnoresNameDeny`.
 
@@ -1094,8 +1098,8 @@ fill of the name map in `internal/runtime/enforce/cgroup` `plane.go`, `planefill
   loads every map of the specification from its pins (a pinned plane without one is not adopted), and `newBPFPlane`
   and `setInnerSpecs` refuse an object without it (`TestPlaneObjectWithoutTheNameMapIsRefused`).
 - **The keys in both byte orders.** `pkg/spec/agent` `TestNameKeyVectors` pins each literal's key for a little- and
-  a big-endian host (computed by a bytewise reference), and `bpf/tests` `TestNameKeysPassMatchesNameKeyInBothOrders`
-  holds the kernel's key pass to `agent.NameKeyIn` in both orders through a Go transcription of its arithmetic, which
+  a big-endian host (computed by a bytewise reference), and `bpf/tests` `TestNameKeysPassMatchesKeyInBothOrders`
+  holds the kernel's key pass to `nameentry.KeyIn` in both orders through a Go transcription of its arithmetic, which
   the test pins to the C source's lines (3,000 names with capitals and stale bytes past their end); the guest runs the
   compiled little-endian pass against the same keys. No big-endian kernel was booted, so the bpfeb objects' pass is
   checked by that transcription only (the open condition below).
@@ -1830,3 +1834,71 @@ Proof: `TestRootPredictionBuiltinFolderCutKeepsOtherRows` places a mode-0000 fol
 5207ce487: every root row unknown, the folder unnamed), `TestRootPredictionReach` the reach of each kind,
 `TestRootCutReaches` and `TestRootCutFIFOInventory` the reach each step reports. Not proven: the guest itself (no guest
 was run for this change).
+
+## Amendment 2026-12-19: the scan's links are counted, not timed
+
+The scan's counts (50,000 entries, 6 levels) bound how many `.env` files it finds, not what resolving one costs: a
+`.env` file that is a symlink is resolved by the kernel's walk through whatever chain of links lies behind it, which
+the agent that writes beneath the roots chooses (up to 40 links of up to 4 KiB each). Since 2026-12-18 the scans'
+30-second clock refused a scan still running, so a tree of such links compiled on a fast machine and was refused on
+a slow one. Decision: the scan resolves at most `envScanMaxLinks` (256) `.env` files that are symlinks; the listing
+says which entries are links before any is resolved, so a tree with more is refused before the work is done, with
+an `[unenforced]` error that names the count and the budget (`compiler.scanOverBudget`), on every machine alike. A
+regular `.env` file is not counted: the scan reached it through folders it listed itself, which a listing never
+follows a link to, so its walk costs those names alone. The value: 256 links each into a chain of 39 links of 3.9
+KiB compile in 0.9 to 1.5 s on the development machine, warm, under a tenth of the clock, which stays as the
+backstop for a slow disk; no checkout there holds a `.env` link at all. The deny_write search of R20 takes the same
+treatment for its walks through links (`maxSearchLinks`, 256, all write entries together; `meetsLink` asks the kernel
+with `RESOLVE_NO_SYMLINKS` before each walk). The rows of a tree within the budgets are unchanged: an equality run of
+the compiled tables of ten planted and honest trees, each compiled plainly and as a root-tier name prediction, the
+code before against the code after, differs only where a tree is now past a budget. Rejected: caching each resolved
+folder for the links that land in it, since the agent can give every link a chain of its own; a lower clock, which is
+what made the outcome the machine's. Tests:
+`TestEnvScanLinkBudget`, `TestDenyWriteSearchLinkBudget` (each compiles one tree with the clock out of reach and with
+it ending at the scan's last check, and gets one outcome).
+
+Corrected the same day after an independent review: a walk is charged what it costs, not one unit a path. A probe
+whose link leads nowhere places where it would lead name by name (`walkTarget`, up to 1024 reads, each a walk of the
+place so far) and is charged one walk more for every `placeReadsPerWalk` (64) reads; the probes of a write entry's
+own root names, and `core.hooksPath` values spelled from `~`, are counted on the spelling the author's or the
+operator's links lead to, and probed as before, so a contract on a tree reached through a link costs what the real
+tree costs; and an `openat2` answer that says nothing of links (EMFILE, ENOMEM, an interrupt past the retries) counts
+as a link. The refusal names the first four paths that spent the budget, and its advice speaks first to a person
+whose own links these are. Tests: `TestDenyWriteSearchLinkBudgetCountsWhatAWalkCosts`.
+
+## Amendment 2026-12-25: the closing lines name a refused `.env` file
+
+Behaviour change in what `tego run` prints, not in what it refuses. Old: an agent that loads a `.env` file as it starts
+stopped with "permission denied", and nothing named Tego; at tier landlock the refused read may leave no line in the
+record. New: when the agent ends with an error of its own, and a read of a built-in `.env` file was recorded as refused
+or such a file lies in the run's folder, two closing lines name the file (at most three, and a count) and the two ways
+on: keep it out of the project and pass its names through `env.pass`, or name it under `fs.write`, which also lets the
+agent change it (D3). A file that only lies there is named as what "may be why". Nothing is printed for an agent that
+ended with exit status 0, and a contract needs no change. The reason an agent is given for a refusal is unchanged: it
+states facts to the agent, and these lines are advice to the person.
+
+## Amendment 2026-12-25: a named template is not a secret
+
+Behaviour change: files that were refused are now readable. Old: the built-in list took `.env` and every `.env.<x>` but
+the four names `.env.example`, `.env.sample`, `.env.template` and `.env.dist`, so an application that reads
+`.env.lambda.example` stopped. New: `.env.<name>.example`, `.env.<name>.sample`, `.env.<name>.template` and
+`.env.<name>.dist` are not on it either.
+
+Why such a file holds no secret: by the same convention as the four bare names, a file that ends so is the template of
+an environment file. It is committed with the project so that another person learns which settings to fill in, and it
+holds their names and placeholders. The convention is about the ending, so the ending must be the last one:
+`.env.example.local` is a person's own file and stays refused, as do `.env.dist~`, `.env..example`,
+`.env.lambda.examples` and every other `.env.<x>`. The ending is compared exactly, and a name with a capital after
+`.env.` stays refused, since the kernel excepts a name only as it is spelled in lower case there. A person who keeps a
+secret under a template's name must now name it in `fs.deny_read`; a contract needs no other change. A declared
+`deny_read` entry still refuses such a file, and a folder of such a name is searched as before.
+
+How: the scan (`isEnvFile`) makes no row for a template. The plane's name check excepts exact names only (D2), so the
+built-in prefix entry excepts, by name, each template the scan found, and the held reads' name rules take the same
+names (`BuiltInEnvEntries`). At most `envTemplatesMax` (16) names take a row. When the rows would cost the table any
+name entry, none is excepted. What stays refused by name, where name rules are enforced (Plus, Max and held reads): a
+template that was not there when the run started, one past the bound, and a symlink of a template's name. That is the
+narrower side of the rule. A suffix test in the kernel would remove the difference and is not built. Tests:
+`TestEnvTemplateNames`, `TestCompiledTableLeavesOutEnvTemplates`, `TestEnvTemplatesCannotCrowdOutTheNameEntries`,
+`TestEnvTemplateExceptionInThePlane` (the plane's rows answer as `Evaluate`), and at tier landlock on a real kernel
+`TestIntegrationRunSaysWhichEnvFileItRefuses`. No guest has run it at Plus or Max.

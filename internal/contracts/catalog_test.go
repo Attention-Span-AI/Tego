@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package contracts
 
@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/ledger/runstart"
+	"github.com/attention-span-ai/tego/internal/nextrun"
 	"github.com/attention-span-ai/tego/internal/profilesrc"
 	"github.com/attention-span-ai/tego/internal/registry"
 	"github.com/attention-span-ai/tego/internal/rulefile"
@@ -178,6 +179,11 @@ func TestContractsDiscoveryAmbiguityAndHistoricalPaths(t *testing.T) {
 
 func TestContractsShowSourcesAndAddsNoRule(t *testing.T) {
 	f, o := fixture(t)
+	// A runtime base that is not /run/user/<uid>: the caller's own bases then add built-in entries, and the catalog and
+	// the direct compile below must both have them (they differed only in a process started with such a base).
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(f.Root, "run"))
+	// The write paths' compile (below) reads the real mounts and clock: so does the catalog's here.
+	o.CompileContext.MountInfo, o.CompileContext.Now = nil, nil
 	profile := filepath.Join(o.Machine.Profiles.Value, "personal.yaml")
 	write(t, profile, "env:\n  deny: [SECRET]\n")
 	text := "version: 0\nname: fixture\nextends: [personal, tego/no-secrets]\ncommand: [fixture]\nenv:\n  pass: [PATH]\nlimits:\n  pids: 10\n  memory: 2GiB\n"
@@ -224,12 +230,13 @@ func TestContractsShowSourcesAndAddsNoRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The caller facts the catalog compiled under (catalog.go: o.CompileContext.Caller = CallerContext(ctx)): the
-	// runtime bases among them come from XDG_RUNTIME_DIR, so a process whose XDG_RUNTIME_DIR is not /run/user/<uid> (the
-	// public cut test's scratch run folder) compiles three more built-in entries than a context without them.
+	// runtime bases among them come from XDG_RUNTIME_DIR, set above, and offlinecompile.Options joins them for both.
+	// The direct compile is the rule write paths' (nextrun.CompileLoaded): the catalog and they build their options from
+	// one definition (offlinecompile), and this holds that the table and the hash they give are the same.
 	o.CompileContext.Caller = CallerContext(context.Background())
-	opts := o.CompileContext.options()
-	opts = append(opts, agent.WithContext(context.Background()), agent.WithCwd(f.Root), agent.WithHome(o.Machine.Home), agent.WithPATH(o.PATH), agent.WithTiers(o.Tiers...), agent.Offline(), agent.WithResolver(noDNS{}))
-	rt, _, err := agent.Compile(loaded, o.Machine, opts...)
+	rt, err := nextrun.CompileLoaded(context.Background(), o.Machine, nextrun.Context{Contract: f.Path("contract.yaml"), Cwd: f.Root,
+		Home: o.Machine.Home, PATH: o.PATH, Tiers: o.Tiers, Caller: o.CompileContext.Caller, RuntimeDirs: o.CompileContext.RuntimeDirs,
+		Exe: o.CompileContext.OwnBinary, Anchor: o.CompileContext.ChainAnchor}, loaded)
 	if err != nil {
 		t.Fatal(err)
 	}

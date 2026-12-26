@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -27,13 +27,24 @@ type runStatusWriter struct {
 }
 
 func openRunStatusWriter(path string, rt *agent.RuleTable) (*runStatusWriter, error) {
+	w, err := openStatusDir(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := statusOutsideWrites(w.parent, rt); err != nil {
+		_ = w.dir.Close() // cleanup of unopened output
+		return nil, err
+	}
+	return w, nil
+}
+
+// openStatusDir is the part of opening the status file that needs no compiled rules: the path, its private parent and a
+// destination that is not there yet. A run checks it before anything that loads a program (preflightNoTable).
+func openStatusDir(path string) (*runStatusWriter, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" {
 		return nil, errors.New("--status-file requires an absolute clean file path")
 	}
 	parent := filepath.Dir(path)
-	if err := statusOutsideWrites(parent, rt); err != nil {
-		return nil, err
-	}
 	dir, err := openDirectoryNoLinks(parent)
 	if err != nil {
 		return nil, err

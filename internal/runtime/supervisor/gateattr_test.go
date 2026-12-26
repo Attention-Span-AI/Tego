@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //go:build amd64 || arm64
 
 package supervisor
@@ -132,8 +132,8 @@ func TestWriteGateScoresAnAttributeChange(t *testing.T) {
 	}
 }
 
-// TestAttributeChangeIsNotScoredWithoutAWriteGate: the xattr and chown families reach this loop only under a write
-// gate, but a handler that runs without one (a read gate alone) refuses nothing: no fs rule below a decision plane
+// TestAttributeChangeIsNotScoredWithoutAWriteGate: a handler of the xattr and chown families that runs without a write
+// gate (a read gate alone) scores nothing, and outside the deny_write set no fs rule
 // governs an attribute, so the line reads allow under the entry a modification there is named by, as a chmod's does.
 func TestAttributeChangeIsNotScoredWithoutAWriteGate(t *testing.T) {
 	const pathAddr, nameAddr = 0x10000, 0x20000
@@ -168,8 +168,9 @@ func TestAttributeChangeIsNotScoredWithoutAWriteGate(t *testing.T) {
 // TestAttributeChangeUnderThePlaneRefusesADenyWriteTarget: with a decision plane deciding the run (Options.PlaneAttrs),
 // the kernel's path_chown and xattr hooks refuse an attribute change beneath a deny_write target,
 // so this loop refuses one it is notified of itself, by R15c's predicate, as it refuses a chmod
-// (TestChmodUnderThePlaneRefusesADenyWriteTarget): the action's one line is that refusal, not an allow the kernel then
-// overturns. A write gate is what notifies these families; the target is inside the worktree, so the gate allows it.
+// (TestChmodBeneathADenyWriteTargetIsRefused): the action's one line is that refusal, not an allow the kernel then
+// overturns. The target is inside the worktree, so the write gate of this table allows it. Without a plane the
+// refusal is the same and the only one (TestAttributeChangeOfADenyWriteTargetIsRefusedWithoutAPlane).
 func TestAttributeChangeUnderThePlaneRefusesADenyWriteTarget(t *testing.T) {
 	const work = "/work/proj"
 	const pathAddr, nameAddr = 0x10000, 0x20000
@@ -183,7 +184,6 @@ func TestAttributeChangeUnderThePlaneRefusesADenyWriteTarget(t *testing.T) {
 	}{
 		{"setxattr", []uint64{pathAddr, nameAddr, 0, 0, 0}, true, true},
 		{"fchownat", []uint64{argCWD, pathAddr, ^uint64(0), 100, 0}, true, true},
-		{"setxattr", []uint64{pathAddr, nameAddr, 0, 0, 0}, false, false},
 	} {
 		t.Run(tc.syscall, func(t *testing.T) {
 			f := newFake()

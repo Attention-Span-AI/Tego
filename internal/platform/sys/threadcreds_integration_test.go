@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -80,6 +80,7 @@ func TestIntegrationRunAsTakesTheTaskCredentials(t *testing.T) {
 	var resuid [3]int
 	var privErr, openErr error
 	var tid int
+	dumpable := true
 	self := testutil.ExecutableForAnyUID(t) // run as uid 1000 below
 	held := make(chan int)
 	released := make(chan struct{})
@@ -102,6 +103,7 @@ func TestIntegrationRunAsTakesTheTaskCredentials(t *testing.T) {
 	err = RunAs(want, func() {
 		tid = unix.Gettid()
 		inside, _ = ThreadCreds()
+		dumpable, _ = Dumpable()
 		resuid[0], resuid[1], resuid[2] = unix.Getresuid()
 		privErr = connectPath(filepath.Join(private, "secret.sock"))
 		openErr = connectPath(filepath.Join(public, "open.sock"))
@@ -114,6 +116,9 @@ func TestIntegrationRunAsTakesTheTaskCredentials(t *testing.T) {
 	if inside.EUID != uid || inside.EGID != gid || inside.FSUID != uid || inside.FSGID != gid ||
 		len(inside.Groups) != 1 || inside.Groups[0] != gid || inside.CapEff != 0 {
 		t.Errorf("thread credentials inside RunAs = %+v, want %+v with no effective capability", inside, want)
+	}
+	if dumpable {
+		t.Error("the process is dumpable while a thread of it runs fn")
 	}
 	if resuid != [3]int{0, uid, 0} {
 		t.Errorf("getresuid inside RunAs = %v, want [0 %d 0]: the real and saved ids are kept", resuid, uid)

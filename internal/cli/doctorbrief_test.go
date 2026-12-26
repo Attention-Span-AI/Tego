@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -19,7 +19,7 @@ func TestDoctorDefaultIsABriefAndVerboseIsTheFullReport(t *testing.T) {
 	if !strings.HasPrefix(lines[0], "Ready: ") && !strings.HasPrefix(lines[0], "Not ready") {
 		t.Errorf("the first line is not a verdict: %q", lines[0])
 	}
-	if last := lines[len(lines)-1]; last != "  Every check with its reason: tego doctor --verbose" {
+	if last := lines[len(lines)-1]; last != "  Every check with its reason: tego machine check --verbose" {
 		t.Errorf("the last line does not name the full report: %q", last)
 	}
 	for _, gone := range []string{"tego=", "capability matrix", "summary: tier", "business rules:"} {

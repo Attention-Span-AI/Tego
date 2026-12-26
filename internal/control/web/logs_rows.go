@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -30,6 +30,16 @@ const logsPage = 100
 
 // rowView is one Logs row with what its cells link to: its program and pid as filters, and the run facts its
 // actions need.
+// PhoneTarget is what the line acts on, in one short line for a phone's row: the path, the host or the command's start, cut
+// in the middle as a request's target is (the whole text is in the row's accessible name).
+func (r rowView) PhoneTarget() string {
+	t := strings.Join(strings.Fields(shown(r.Event)), " ")
+	if t == "" {
+		return ""
+	}
+	return cutTarget(r.Op, "", t, 46)
+}
+
 type rowView struct {
 	ledgerview.Row
 	// Numbers is the row's run completeness, for the counts its cells show.
@@ -69,15 +79,12 @@ func (s *Server) rowViews(lq *logsQuery, rows []ledgerview.Row, snap *ledgerview
 	reads := map[string]*readContext{}
 	for i, r := range rows {
 		v := rowView{PhoneAction: shownOp(r.Event), Row: r, Home: homes[r.Run], Key: r.Run + "-" + strconv.FormatUint(r.Seq, 10), Now: s.cfg.Now()}
-		if v.PhoneAction == "net" {
-			v.PhoneAction = "connect to"
-		}
 		if run := snap.Find(r.Run); run != nil {
 			if sig := sigs.ownOf(run); sig != nil && r.Refused() {
 				v.Severity = sig.SeverityOf(&r.Event).String()
 			}
 			if reads[r.Run] == nil {
-				reads[r.Run] = readContextOf(run, sigs.ownOf(run))
+				reads[r.Run] = sigs.readContext(run)
 			}
 			v.Reads = reads[r.Run]
 			v.Numbers = runNumbers(run)
@@ -274,6 +281,8 @@ type lineView struct {
 	Fields []ledgerview.Field
 	// Home is the run's home, for the path shortener.
 	Home string
+	// Verdict is the row's chip word (pageVerdict).
+	Verdict string
 }
 
 // logsLine is GET /logs/line?run=<id>&seq=<n>: the inline panel of one row.
@@ -310,6 +319,14 @@ func (s *Server) logsLine(w http.ResponseWriter, r *http.Request) {
 	}
 	d := lineView{LV: lv, Ev: at, Program: ledgerview.ProgramOf(run, seq), Home: ledgerview.RunHome(run)}
 	rows := []ledgerview.Row{{Event: at}}
+	var all []*ledgerview.Run
+	if run.Tier == "observe" {
+		// A watched run's verdict is read against its enforced reference run, which takes the whole snapshot.
+		if snap, err := ledgerview.Load(s.cfg.Ledger); err == nil {
+			all = snap.Runs
+		}
+	}
+	_, _, d.Verdict = pageVerdict(at, s.signals(all).readContext(run))
 	s.labelRun(run, rows)
 	d.Label = rows[0].Label
 	if ledgerview.WatchedLine(run, &at) {

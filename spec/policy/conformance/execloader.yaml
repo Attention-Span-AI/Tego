@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # execloader: the direct loader where exec.allow lists it (ADR 0017 space 2, SEMANTICS §4). {{LOADER}} is the loader the
 # machine's /usr/bin/true names (PT_INTERP); exec/exec-loader-unlisted is the same exec where no entry lists it.
 version: 2

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package identity
 
@@ -62,6 +62,10 @@ const (
 	// the count is read from) or more of the agent's ledgers in the window than a start may read (ADR 0165). Refused
 	// rather than started with a count that could be low.
 	CodeBudgetWindow = "budget-window"
+	// CodeAskRemember is a run whose contract sets ask.remember and whose answers cannot be kept across the agent's restarts as
+	// asked: a contract that names no agent across restarts, a retention shorter than ask.remember, a record-only run, or
+	// another run of the agent still live (ADR 0175). Refused rather than started with answers that could come back.
+	CodeAskRemember = "ask-remember"
 	// CodeContradiction is a contract whose write entries cover the run directory or the contract file.
 	CodeContradiction = "contradiction"
 	// CodePrivilegedPathUnsupported is a launcher that gained privilege without being root of the initial user

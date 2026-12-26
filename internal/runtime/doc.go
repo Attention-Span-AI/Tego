@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package runtime is the engine facade: Run(ctx, rt, cmd, deps) wires launch, enforce, supervisor,
 // observe, capture, limits and the ledger writer into one supervised run.

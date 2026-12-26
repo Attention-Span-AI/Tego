@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package status
 
@@ -35,7 +35,7 @@ func CapabilityLine(tier string, caps map[string]bool) string {
 		if v {
 			have++
 		} else {
-			absent = append(absent, string(c))
+			absent = append(absent, absentName(c))
 		}
 	}
 	for k, v := range caps {
@@ -58,4 +58,13 @@ func CapabilityLine(tier string, caps map[string]bool) string {
 		line += "; absent: " + strings.Join(absent, ", ")
 	}
 	return line
+}
+
+// absentName is a row's name in the list of absent ones. ask is off in every run whose rules ask for nothing, so its
+// name alone read as something this machine cannot do (CAPABILITIES.md, "The ask row").
+func absentName(c backend.Capability) string {
+	if c == backend.CapAsk {
+		return string(c) + " (started only by rules that ask)"
+	}
+	return string(c)
 }

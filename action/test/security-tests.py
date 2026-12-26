@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Post-run execution and evidence-boundary regressions, without a real agent."""
 import hashlib
 import importlib.util

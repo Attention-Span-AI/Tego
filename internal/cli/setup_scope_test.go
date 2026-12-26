@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -127,7 +127,7 @@ func TestStartOutsideTheManager(t *testing.T) {
 	outsideShell(t, probeAnswer{tier: backend.TierLandlock, outside: true, throughScope: true})
 	_, out, _ := runGuide(t, "2\n2\n")
 	wantAll(t, "rehearsal worked", out, "This machine can run Tego", "This shell is outside your user manager's cgroup; "+
-		"tego run, watch and test open a user scope for each run (checked).", "1/4  Agent")
+		"tego run, watch and test open a user scope for each run (checked).", "Which agent do you want to supervise?")
 
 	outsideShell(t, probeAnswer{outside: true, scopeError: "user scope rehearsal exited 1"})
 	code, out, _ := runGuide(t, "")

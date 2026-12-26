@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
@@ -50,6 +50,9 @@ type RunRepository interface {
 	// List returns every run-shaped directory with the agent read from its run_start. It skips entries that
 	// are not run-shaped and returns what it could read together with the first error it met.
 	List(ctx context.Context) ([]record.RunRef, error)
+	// IDs returns the id of every run-shaped directory, in directory order, without opening any run: a ledger of
+	// thousands of runs costs one listing, not a read of each run's first line.
+	IDs(ctx context.Context) ([]string, error)
 	// Open returns a Reader for the run.
 	Open(ctx context.Context, id string) (*Reader, error)
 	// Lock opens the run for writing (Open with LOCK_EX|LOCK_NB): what run, stop and gc's sweep call.
@@ -154,6 +157,24 @@ func (r *fsRunRepository) List(ctx context.Context) ([]record.RunRef, error) {
 		refs = append(refs, ref)
 	}
 	return refs, first
+}
+
+// IDs implements RunRepository over the directory entries of root.
+func (r *fsRunRepository) IDs(ctx context.Context) ([]string, error) {
+	entries, err := r.entries()
+	if err != nil {
+		return nil, fmt.Errorf("ledger: list runs: %w", err)
+	}
+	var ids []string
+	for _, ent := range entries {
+		if err := ctx.Err(); err != nil {
+			return ids, err
+		}
+		if ent.IsDir() && IsRunID(ent.Name()) {
+			ids = append(ids, ent.Name())
+		}
+	}
+	return ids, nil
 }
 
 // entries lists the ledger root, sorted by name as os.ReadDir sorts it: the held root, through a descriptor of

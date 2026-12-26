@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package mcptools
 
@@ -72,7 +72,7 @@ func WriteSeen(dir string, s Seen) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(dir, SeenName, append(b, '\n'), 0o600)
+	return writeFile(dir, SeenName, append(b, '\n'), 0o600)
 }
 
 // ReadSeen is dir's seen file; no file is an empty Seen. Invalid names and lists past the bounds are dropped.

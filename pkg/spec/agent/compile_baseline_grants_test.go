@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -17,6 +17,7 @@ import (
 // All source forms reach the same final table. No conflict checker may expand
 // or place a grant independently of the grant compiler.
 func TestBaselineCompiledGrantConflicts(t *testing.T) {
+	t.Parallel()
 	for _, key := range []config.BaselineKey{config.BaselineDenyRead, config.BaselineDenyWrite} {
 		for _, grant := range []string{"write", "ask", "ask_read"} {
 			if key == config.BaselineDenyWrite && grant == "ask_read" {
@@ -101,6 +102,7 @@ func TestBaselineGrantGlobsStayRefused(t *testing.T) {
 }
 
 func TestBaselineCompiledGrantDirections(t *testing.T) {
+	t.Parallel()
 	for _, key := range []config.BaselineKey{config.BaselineDenyRead, config.BaselineDenyWrite} {
 		for _, grant := range []string{"write", "ask", "ask_read"} {
 			if key == config.BaselineDenyWrite && grant == "ask_read" {
@@ -240,7 +242,7 @@ func TestBaselineAbsentAliasesUseTargetScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	entry := BaselineRule{ResolvedBaselineEntry: config.ResolvedBaselineEntry{BaselineEntry: config.BaselineEntry{Key: config.BaselineDenyWrite}, Expanded: ancestor + "/missing", State: config.LayerAbsent, Ancestor: ancestor, Missing: "missing"}}
-	entry.topology = inspectBaselineTopology(&entry, mt, nil)
+	entry.topology = inspectBaselineTopology(&entry, mt, nil, scanGuard{})
 	if entry.topology.problem != "" {
 		t.Fatal(entry.topology.problem)
 	}

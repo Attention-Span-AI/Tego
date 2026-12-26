@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package learn
 
@@ -44,7 +44,7 @@ func hostProblems(t *testing.T, err error) []string {
 func TestAllowHostNamesTheGuestsService(t *testing.T) {
 	p := u2404Watch(t).propose(Options{Hosts: []HostAnswer{exampleCom}})
 	c := p.Contract()
-	want := []string{"tcp://example.com:443", "udp://example.com:443", "unix:/var/run/nscd/socket"}
+	want := []string{"tcp://example.com:443", "udp://example.com:443"}
 	if got := entries(c, "net"); !slices.Equal(got, want) {
 		t.Fatalf("net.allow = %q, want %q\n%s", got, want, c)
 	}

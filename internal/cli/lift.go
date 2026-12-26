@@ -1,14 +1,16 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"iter"
 	"os"
 	"slices"
 	"strings"
@@ -52,6 +54,9 @@ var liftClock = time.Now
 // launcher polls its overlay every 500 ms. Tests shorten it.
 var liftWait = 3 * time.Second
 
+// fenceAwait is the wait for the launcher's line; tests count its calls to show that a command did not enter the wait.
+var fenceAwait = awaitFenceLine
+
 // stdinIsTerminal reports whether standard input is a terminal, where a lift asks for its word to be typed; tests
 // replace it.
 var stdinIsTerminal = func() bool { return isTerminalFile(os.Stdin) }
@@ -79,8 +84,8 @@ const modesNote = "  (Adjustable runs only, inside their fence; a Locked run loo
 // and nothing is asked.
 func cmdLift() Command { return fenceCommand("lift") }
 
-// cmdGrant is `tego grant <run> <read|net|exec> <value> [--for D | --until T] [--note TEXT] [--yes]`: tego lift worded for a fence
-// entry that is new access, which the contract does not have. It is the same request, with the same checks.
+// cmdGrant is `tego grant <run> <read|net|exec> <value> [--for D | --until T] [--note TEXT] [--yes]`: it grants access
+// the contract does not have, within the fence's limits. It uses the same request and checks as lift.
 func cmdGrant() Command { return fenceCommand("grant") }
 
 // fenceCommand is lift or grant, by name.
@@ -90,7 +95,7 @@ func fenceCommand(name string) Command {
 	var note string
 	summary := map[string]string{
 		"lift":  "allow one of an Adjustable run's fenced refusals while it runs, for a while or for the rest of the run",
-		"grant": "give an Adjustable run access its fence lists while it runs, for a while or for the rest of the run",
+		"grant": "grant an Adjustable run access within its fence, for a while or for the rest of the run",
 	}[name]
 	return Command{
 		Name:    name,
@@ -160,6 +165,7 @@ func fenceRun(name, ref string, kind liveblock.Kind, value string, until time.Ti
 	facts := startFacts(dir)
 	t := liveTarget(run, held, facts)
 	e, t.Fenced = facts.InFence(string(kind), value)
+	t.FenceHeld = facts.FenceKeys()
 	if err := liveblock.CheckFence(t, kind, value, until); err != nil {
 		return "", "", e, fenceRefused(name, err, stderr)
 	}
@@ -172,6 +178,8 @@ func fenceRun(name, ref string, kind liveblock.Kind, value string, until time.Ti
 func fenceRefused(name string, err error, stderr io.Writer) int {
 	hint := ""
 	switch {
+	case errors.Is(err, liveblock.ErrLocked) && !rootLevels(): // Adjustable needs a level this build does not have
+		hint = "; to allow it from the next run, change the rules: tego rules edit"
 	case errors.Is(err, liveblock.ErrLocked):
 		hint = "; to loosen live, choose Adjustable for the next run (live.mode: adjustable, ADR 0125)"
 	case errors.Is(err, liveblock.ErrOutsideFence):
@@ -216,7 +224,7 @@ func runLift(ctx context.Context, name string, lim liveLimit, yes bool, note str
 	if err != nil {
 		return fenceRefused(name, err, stderr)
 	}
-	fmt.Fprint(stdout, liftSummary(name, run, kind, value, entry.Source, until, note))
+	fmt.Fprint(stdout, liftSummary(name, run, kind, value, entry.Source, until, note, startFacts(dir).AlsoRuns(value)))
 	if !yes {
 		fmt.Fprintf(stderr, "Type %s to confirm: ", name)
 		line, _ := bufio.NewReader(io.LimitReader(confirmInput, 256)).ReadString('\n')
@@ -276,7 +284,7 @@ func limitAfterConfirm(name string, lim liveLimit, until time.Time, stdout, stde
 
 // liftSummary is what a lift or a grant tells the person before they confirm it: what the run will be able to do,
 // for how long, and what enforces it.
-func liftSummary(name, run string, kind liveblock.Kind, value, source string, until time.Time, note string) string {
+func liftSummary(name, run string, kind liveblock.Kind, value, source string, until time.Time, note string, also []string) string {
 	var b strings.Builder
 	v := record.Printable(value)
 	can := map[liveblock.Kind]string{
@@ -289,6 +297,13 @@ func liftSummary(name, run string, kind liveblock.Kind, value, source string, un
 			record.LiveFenceSourceDeny: "one of the contract's refusals, which its fence lets you lift",
 			record.LiveFenceSourceNew:  "access the contract does not have, which its fence lets you grant",
 		}[source])
+	if len(also) > 0 {
+		shown := make([]string, len(also))
+		for i, a := range also {
+			shown[i] = record.Printable(a)
+		}
+		can += ", and the files it starts, which the run holds refused with it: " + strings.Join(shown, ", ")
+	}
 	fmt.Fprintf(&b, "The run will be able to %s, ", can)
 	if until.IsZero() {
 		b.WriteString("for the rest of the run (tego restore refuses it again).\n")
@@ -321,15 +336,24 @@ func runRestore(ctx context.Context, fs *flag.FlagSet, stdout, stderr io.Writer)
 	if refuseCrossRun(name, run, stderr) { // a restore narrows: an agent may ask it of its own run only
 		return identity.ExitFinding
 	}
-	var serial uint64
+	var change liveblock.Change
 	off := ledgerEnd(dir) // the launcher's answer is appended after this
-	_, err := liveblock.Update(ctx, dir, run, func(o *liveblock.Overlay) (bool, error) {
+	o, err := liveblock.Update(ctx, dir, run, func(o *liveblock.Overlay) (bool, error) {
 		c, err := o.Restore(kind, value, liveblock.By("cli"), time.Now())
-		serial = c.Serial
+		change = c
 		return err == nil, err
 	})
 	if code := updateFailed(name, err, stderr); code != identity.ExitOK {
 		return code
+	}
+	serial := change.Serial
+	// The restore is written either way. The ledger is read after the overlay's lock is let go: a long ledger read under
+	// it would make every other writer (tego block, tego pause) give up after three seconds.
+	if !restoreScan(dir, o, change, liftClock()) {
+		// The launcher writes no line for an entry it refuses already, so there is no answer to wait for.
+		fmt.Fprintf(stdout, "%s: restore asked %s\n", run, liveblock.FenceRule(kind, value))
+		fmt.Fprintln(stdout, "Nothing to undo: it was not lifted, so it is refused already.")
+		return identity.ExitOK
 	}
 	return reportFence(ctx, name, dir, run, kind, value, "", serial, off, stdout, stderr)
 }
@@ -349,10 +373,10 @@ func updateFailed(name string, err error, stderr io.Writer) int {
 
 // reportFence waits for the launcher's line answering the change numbered serial and says what took effect: the
 // first line keeps the form "<run>: <word> live.fence[<kind>:<value>]", as tego block's does. A refusal by the
-// launcher exits 1 with its reason in brackets; no line within liftWait says the request is asked.
+// launcher exits 1 with its reason in brackets; no line within liftWait says the outcome is not known yet.
 func reportFence(ctx context.Context, name, dir, run string, kind liveblock.Kind, value, note string, serial uint64, off int64, stdout, stderr io.Writer) int {
 	rule := liveblock.FenceRule(kind, value)
-	why, c, ok, err := awaitFenceLine(ctx, dir, serial, off, liftWait)
+	why, c, ok, err := fenceAwait(ctx, dir, serial, off, liftWait)
 	if err != nil {
 		message(stderr, "", 0, 0, "tego "+name+": cannot read the launcher's answer: "+err.Error(), codeIO)
 		return identity.ExitError
@@ -360,7 +384,8 @@ func reportFence(ctx context.Context, name, dir, run string, kind liveblock.Kind
 	switch {
 	case !ok:
 		fmt.Fprintf(stdout, "%s: %s asked %s\n", run, name, rule)
-		fmt.Fprintf(stdout, "Asked; the launcher applies it within a second (check: tego events %s --kind gap).\n", run)
+		// The launcher may still act: no line yet says neither that it did nor that it will not.
+		fmt.Fprintf(stdout, "Asked, and not known yet: the run's launcher has not recorded it. To see it: tego events %s --last --kind gap\n", run)
 		if note != "" {
 			fmt.Fprintf(stdout, "Note: %s\n", record.LiveNoteShown(note))
 		}
@@ -474,4 +499,69 @@ func findFenceLine(dir string, serial uint64, off int64) (string, record.LiveBlo
 		return p.Why, *p.LiveBlock, true, nil
 	}
 	return "", record.LiveBlockChange{}, false, nil
+}
+
+// restoreScan is mayBeLifted; tests replace it to look at what runs beside it.
+var restoreScan = mayBeLifted
+
+// restoreLines is the ledger's lines as mayBeLifted reads them, the newest first; tests count what it takes.
+var restoreLines = func(r *ledger.Reader) iter.Seq2[ledger.Entry, error] { return r.Backward() }
+
+// liftSlack is how far a line's clock may lag the change it answers: the launcher writes its line after the change was
+// made, on the same machine, so only a clock that was set back in between puts a line before its change.
+const liftSlack = time.Minute
+
+// mayBeLifted reports whether the fence entry a restore c names could be lifted now: the run's ledger shows a lift of it
+// that no restore, expiry or time limit has ended since, or the overlay holds a lift of it the launcher has not answered
+// yet. It is called after the restore is written, so only what came before c counts (a line or change of c's serial or
+// later is the restore's own answer or something newer). A ledger that cannot be read counts as lifted, so the restore waits for the launcher's line as it did.
+//
+// It reads from the newest line backwards: the entry's newest line before c says whether it is lifted, and the scan
+// stops there when that line is a lift in force; otherwise it goes on only as far as the oldest lift the overlay holds
+// for the entry that no line has answered yet, since the launcher's answer comes after the change. A ledger that holds
+// no line of the entry is read to its start.
+func mayBeLifted(dir string, o *liveblock.Overlay, c liveblock.Change, now time.Time) bool {
+	rd, err := ledger.OpenReader(dir)
+	if err != nil {
+		return true
+	}
+	defer func() { _ = rd.Close() }() // read-only
+	rd.SkipNewerVersions()
+	unanswered := map[uint64]bool{} // the overlay's lifts of the entry that no line seen answers yet
+	var oldest time.Time            // when the oldest of them was made
+	for _, ch := range o.Changes {
+		if ch.Serial < c.Serial && ch.Op == liveblock.OpLift && ch.Kind == c.Kind && ch.Value == c.Value {
+			unanswered[ch.Serial] = true
+			if oldest.IsZero() || ch.At.Before(oldest) {
+				oldest = ch.At
+			}
+		}
+	}
+	decided := false
+	for entry, err := range restoreLines(rd) {
+		if err != nil {
+			return true
+		}
+		if decided && (len(unanswered) == 0 || entry.Event.TS.Before(oldest.Add(-liftSlack))) {
+			break // no line further back can answer a lift the overlay holds
+		}
+		if !bytes.Contains(entry.Line, []byte(`"what":"enforce"`)) || entry.Event.Kind != record.KindGap {
+			continue
+		}
+		var p record.GapPayload
+		if entry.Event.DecodePayload(&p) != nil || p.What != record.GapEnforce || p.LiveBlock == nil ||
+			!slices.Contains(append([]string{record.GapLiveLiftExpired}, fenceWhys...), p.Why) {
+			continue
+		}
+		l := p.LiveBlock
+		delete(unanswered, l.Serial)
+		if decided || l.Serial >= c.Serial || liveblock.Kind(l.Kind) != c.Kind || l.Value != c.Value || p.Why == record.GapLiveLiftRefused {
+			continue // a refused lift answers its change and leaves the entry as it was
+		}
+		decided = true // the entry's newest line before c that lifts or ends a lift
+		if p.Why == record.GapLiveRuleLifted && (l.Until.IsZero() || now.Before(l.Until)) {
+			return true
+		}
+	}
+	return len(unanswered) > 0
 }

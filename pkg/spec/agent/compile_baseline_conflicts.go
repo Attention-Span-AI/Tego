@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -282,7 +282,7 @@ func (k *compiler) baselineExecConflicts(e *BaselineRule) {
 			k.baselineConflict(e, key, "cannot establish the required command's image and interpreter facts: "+err.Error())
 			return
 		}
-		ix := execmatch.NewIndex(rows.Builtin(), []*execmatch.Pattern{deny}, execmatch.IndexOptions{Candidates: ec.Candidates, Identities: ec.Identities, Loaders: ec.Loaders})
+		ix := execmatch.NewIndex(rows.Builtin(), []*execmatch.Pattern{deny}, execmatch.IndexOptions{Candidates: ec.Candidates, Identities: ec.Identities, IdentitiesMore: ec.IdentitiesMore, Loaders: ec.Loaders, Uutils: ec.Uutils})
 		if ix.Decide(&f).Outcome == execmatch.OutcomeRefused {
 			k.baselineConflict(e, key, "the required launch command is refused; it cannot start")
 		}
@@ -307,7 +307,7 @@ func (k *compiler) baselineCommandIntersection(e *BaselineRule, deny *execmatch.
 		k.baselineConflict(e, "exec.allow", "cannot rule out command intersection: "+err.Error())
 		return
 	}
-	result := execmatch.Intersect(rows.Builtin(), deny, en.Pattern, execmatch.IntersectionOptions{IndexOptions: execmatch.IndexOptions{Candidates: ec.Candidates, Identities: ec.Identities, Loaders: ec.Loaders}, AllowImage: &facts})
+	result := execmatch.Intersect(rows.Builtin(), deny, en.Pattern, execmatch.IntersectionOptions{IndexOptions: execmatch.IndexOptions{Candidates: ec.Candidates, Identities: ec.Identities, IdentitiesMore: ec.IdentitiesMore, Loaders: ec.Loaders, Uutils: ec.Uutils}, AllowImage: &facts})
 	if result.Kind == execmatch.IntersectionDisjoint {
 		return
 	}
@@ -349,7 +349,7 @@ func (rt *RuleTable) ValidateBaselineCommand(argv []string) error {
 	}
 	opts := execmatch.IndexOptions{}
 	if rt.ExecCommands != nil {
-		opts = execmatch.IndexOptions{Candidates: rt.ExecCommands.Candidates, Identities: rt.ExecCommands.Identities, Loaders: rt.ExecCommands.Loaders}
+		opts = execmatch.IndexOptions{Candidates: rt.ExecCommands.Candidates, Identities: rt.ExecCommands.Identities, IdentitiesMore: rt.ExecCommands.IdentitiesMore, Loaders: rt.ExecCommands.Loaders, Uutils: rt.ExecCommands.Uutils}
 	}
 	f, err := rt.baselineCommandFacts(argv)
 	if err != nil {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -87,6 +87,7 @@ func chipIn(t *testing.T, what, page, from, to string) string {
 // and in Logs. The yes is no decision of its own, so its decision panel gives no reason; the read it let through
 // still reads "Not refused".
 func TestAskAndAnswerChipsAgree(t *testing.T) {
+	t.Parallel()
 	s, c := chipRun(t)
 	want := []string{
 		"neutral i-eye Recorded",  // #0 the run's start: nothing decided it
@@ -113,7 +114,6 @@ func TestAskAndAnswerChipsAgree(t *testing.T) {
 			{"the phone timeline", pageElement(t, run, "id", "l"+n), `<a class="phone-row run-event-row"`, "</a>"},
 			{"Logs", logs, `data-k="` + actRun + "-" + n + `"`, "</tr>"},
 			{"the line page's headline", lines[seq], `<p class="ev-lede">`, "</p>"},
-			{"What happened", lines[seq], `<h2 id="h-facts">What happened</h2>`, "</div>"},
 			{"Around it", around, ">#" + n + "<", "</li>"},
 		} {
 			expected := w
@@ -149,7 +149,9 @@ func TestLineVerdict(t *testing.T) {
 		e    ledgerview.Event
 		want string
 	}{
-		{"an allowed action", ledgerview.Event{Kind: "exec", Verdict: "allow"}, "allowed i-check Allowed"},
+		{"an allowed action", ledgerview.Event{Kind: "fs", Verdict: "allow"}, "allowed i-check Allowed"},
+		// Tego decides whether a program may start, never whether it then worked (the record holds no exit status).
+		{"an allowed program", ledgerview.Event{Kind: "exec", Verdict: "allow"}, "allowed i-check Allowed to start"},
 		{"a refused action", ledgerview.Event{Kind: "fs", Verdict: "refused"}, "refused i-ban Refused"},
 		{"a refusal note", ledgerview.Event{Kind: "refused"}, "refused i-ban Refused"},
 		{"an action held for a person", ledgerview.Event{Kind: "fs", Verdict: "ask"}, "asked i-hand Asked"},

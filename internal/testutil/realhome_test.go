@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package testutil
 
@@ -296,6 +296,32 @@ func TestGuardTegoSeesAWriteThroughASymlinkedHistory(t *testing.T) {
 	}
 	if err := check(); err == nil || !strings.Contains(err.Error(), hist) {
 		t.Fatalf("a history link pointed elsewhere: %v", err)
+	}
+}
+
+// TestAfterTestsFailsTheBinary: a check registered with AfterTests leaves the tests' code alone when it passes, turns
+// passing tests into a failing binary with its FAIL line when it does not, and keeps a failing code as it is.
+func TestAfterTestsFailsTheBinary(t *testing.T) {
+	saved := afterTests
+	t.Cleanup(func() { afterTests = saved })
+	afterTests = nil
+	for _, code := range []int{0, 3} {
+		var stderr bytes.Buffer
+		if got := afterRun(code, &stderr); got != code || stderr.Len() != 0 {
+			t.Errorf("no check registered, tests returned %d: code %d, stderr %q", code, got, stderr.String())
+		}
+	}
+	ran := 0
+	AfterTests(func() error { ran++; return nil })
+	AfterTests(func() error { ran++; return errors.New("a worker outlived the tests") })
+	for code, want := range map[int]int{0: 1, 3: 3} {
+		var stderr bytes.Buffer
+		if got := afterRun(code, &stderr); got != want || !strings.Contains(stderr.String(), "FAIL: a worker outlived the tests") {
+			t.Errorf("a failing check, tests returned %d: code %d, want %d, stderr %q", code, got, want, stderr.String())
+		}
+	}
+	if ran != 4 {
+		t.Errorf("the two checks ran %d times over two runs, want 4: every check runs, a failing one does not stop the next", ran)
 	}
 }
 

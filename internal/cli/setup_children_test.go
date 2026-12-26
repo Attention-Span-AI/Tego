@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -7,21 +7,22 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
 
 func guideChildRoutes() []guidePTYRoute {
-	ordinary := guidePTYRoutes()[0]
+	screen := guidePTYStep{startKeys, "\r"}
 	var routes []guidePTYRoute
 	for _, stage := range []string{"version", "systemctl", "systemd-help", "systemd-run", "dashboard-poll", "stty", "installer"} {
-		steps := append([]guidePTYStep(nil), ordinary.steps...)
-		if stage == "version" {
-			steps = steps[:1]
-		}
-		if stage == "installer" {
-			steps = []guidePTYStep{ordinary.steps[0], {"Install Claude Code now?", "\r"}}
-		}
-		if stage == "stty" {
-			steps = []guidePTYStep{ordinary.steps[0], {"How do you want to log in to Claude Code?", "\r"}}
+		steps := []guidePTYStep{screen}
+		switch stage {
+		case "version": // of the one agent that is ready, before anything is asked
+			steps = nil
+		case "installer":
+			steps = []guidePTYStep{pickClaude, {"Install Claude Code now?", "\r"}}
+		case "stty":
+			steps = []guidePTYStep{pickClaude, screen, {"How do you want to log in to Claude Code?", "\r"}}
 		}
 		prompt := "[child-" + stage + "-ready]"
 		if stage == "stty" {
@@ -35,8 +36,7 @@ func guideChildRoutes() []guidePTYRoute {
 
 // guideSigninRoute is a sign-in that blocks until Ctrl-C: the agent's own browser login, on the terminal.
 func guideSigninRoute() guidePTYRoute {
-	ordinary := guidePTYRoutes()[0]
-	return guidePTYRoute{"child-signin", []guidePTYStep{ordinary.steps[0], {"How do you want to log in to Claude Code?", "\r"}, {"[child-signin-ready]", ""}}}
+	return guidePTYRoute{"child-signin", []guidePTYStep{pickClaude, {startKeys, "\r"}, {"How do you want to log in to Claude Code?", "\r"}, {"[child-signin-ready]", ""}}}
 }
 
 // TestGuideLeavesWhatItStarted: one key leaves an installer or a sign-in the guide started, and the guide asks the
@@ -58,14 +58,22 @@ func TestGuideChildrenStop(t *testing.T) {
 	}
 }
 
+// guideInstallerFoundATerminal is what the stand-in installer prints when /dev/tty opens for it.
+const guideInstallerFoundATerminal = "[installer-found-a-terminal]"
+
 func prepareGuideChild(t *testing.T, route string) {
 	t.Helper()
 	stage := strings.TrimPrefix(route, "child-")
 	bin := t.TempDir()
-	// All commands are local stand-ins. /dev/tty reports readiness even when a
-	// version probe captures stdout or a service redirects it to its log.
-	ready := "echo $$ > \"$TEGO_TEST_GUIDE_CHILD_PID\"\nprintf '[child-" + stage + "-ready]' > /dev/tty\n"
-	sleeper := "trap '' INT TERM HUP\nsleep 300 &\necho $$ $! > \"$TEGO_TEST_GUIDE_CHILD_PID\"\nprintf '[child-" + stage + "-ready]' > /dev/tty\nwait\n"
+	// All commands are local stand-ins. The guide's terminal, by its name, reports readiness even when a version probe
+	// captures stdout or a service redirects it to its log: a command the guide starts beside its questions leads a
+	// session with no terminal, where /dev/tty does not open.
+	tty, err := os.Readlink("/proc/self/fd/0")
+	if err != nil || !strings.HasPrefix(tty, "/dev/pts/") {
+		t.Fatalf("the guide's terminal has no name to write to: %q %v", tty, err)
+	}
+	ready := "echo $$ > \"$TEGO_TEST_GUIDE_CHILD_PID\"\nprintf '[child-" + stage + "-ready]' > " + tty + "\n"
+	sleeper := "trap '' INT TERM HUP\nsleep 300 &\necho $$ $! > \"$TEGO_TEST_GUIDE_CHILD_PID\"\nprintf '[child-" + stage + "-ready]' > " + tty + "\nwait\n"
 	write := func(name, text string) string {
 		path := filepath.Join(bin, name)
 		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+text), 0700); err != nil {
@@ -105,7 +113,9 @@ func prepareGuideChild(t *testing.T, route string) {
 		_ = os.Unsetenv("CLAUDE_CODE_OAUTH_TOKEN")
 	}
 	if stage == "installer" {
-		program := write("installer", sleeper)
+		// An installer that asks its questions on /dev/tty must find none (startGuideCommand): the stand-in says so on
+		// the screen when it does, and runGuidePTY fails on that line.
+		program := write("installer", "( : < /dev/tty ) 2>/dev/null && printf '"+guideInstallerFoundATerminal+"' > "+tty+"\n"+sleeper)
 		agents := guideAgents
 		guideAgents = append([]guideAgent(nil), agents...)
 		guideAgents[0].install = "exec " + program
@@ -113,16 +123,26 @@ func prepareGuideChild(t *testing.T, route string) {
 		guideLookPath = func(string) (string, error) { return "", os.ErrNotExist }
 	}
 	if strings.HasPrefix(stage, "system") || stage == "dashboard-poll" {
-		write("systemctl", map[bool]string{true: sleeper, false: "echo stop >> \"$TEGO_TEST_GUIDE_STOP_CALLS\"\nexit 0\n"}[stage == "systemctl"])
+		active := filepath.Join(bin, "active") // the unit's state, as managerStandIn's
+		write("systemctl", map[bool]string{true: sleeper, false: "echo \"$*\" >> \"$TEGO_TEST_GUIDE_STOP_CALLS\"\n" +
+			"if [ -e " + active + " ]; then printf 'ActiveState=active\\nSubState=running\\nDescription=%s\\n' \"$(cat " + active + ")\"; else printf 'ActiveState=inactive\\nSubState=dead\\n'; fi\n"}[stage == "systemctl"])
 		help := "exit 0\n"
 		if stage == "systemd-help" {
 			help = sleeper
+			// Only an argument with a $ asks systemd-run for its options.
+			root := filepath.Join(t.TempDir(), "$ledger")
+			if err := os.Mkdir(root, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			prev := ledgerRootOf
+			t.Cleanup(func() { ledgerRootOf = prev })
+			ledgerRootOf = func(*config.Machine) (string, error) { return root, nil }
 		}
 		command := sleeper
 		if stage == "dashboard-poll" {
 			command = ready + "exit 0\n"
 		}
-		write("systemd-run", "if [ \"$1\" = --help ]; then\n"+help+"fi\n"+command)
+		write("systemd-run", "if [ \"$1\" = --help ]; then\n"+help+"fi\nfor a; do case $a in --description=*) printf '%s\\n' \"${a#*=}\" > "+active+" ;; esac; done\n"+command)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 }

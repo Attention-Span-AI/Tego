@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -99,8 +99,9 @@ func TestUncountedLinesForAnInterruptedAnswer(t *testing.T) {
 	got := uncountedLines(&tegoruntime.Uncounted{Exchanges: 1, Why: derive.UnreadableWhy("POST", "/v1/chat/completions", derive.NoteAnswerCutOff)})
 	for _, want := range []string{
 		"the model's answer to POST /v1/chat/completions was interrupted before it stated its usage: the client or the agent closed the connection",
-		"A token or cost budget cannot count an interrupted answer, so the run was ended",
-		"fix: let each call finish before the agent stops it, or remove limits.tokens and limits.cost_usd",
+		"A token or cost budget cannot count an interrupted answer whose request does not bound what it cost, so the run was ended",
+		"fix: let each call finish before the agent stops it; or, for a streamed OpenAI-style answer, have the client state the most it may use (max_completion_tokens, max_output_tokens)",
+		"or remove limits.tokens and limits.cost_usd",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the interrupted-answer message lacks %q:\n%s", want, got)

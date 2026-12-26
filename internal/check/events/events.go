@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package events
 
@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/attention-span-ai/tego/internal/ledger"
+	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/askproto"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -485,9 +486,14 @@ func verdictCell(e *record.Event) string {
 	return "-"
 }
 
+// ruleCell is the Rule column. The record's "unmatched" is no rule's name: on a refused line it reads as the receipt's
+// words for it. --rule and --json keep the record's word.
 func ruleCell(e *record.Event) string {
-	if e.Rule == "" {
+	switch {
+	case e.Rule == "":
 		return "-"
+	case e.Rule == "unmatched" && (e.Kind == record.KindRefused || e.Verdict == record.VerdictRefused):
+		return "no rule allows it"
 	}
 	return e.Rule
 }
@@ -514,11 +520,18 @@ func Summary(e *record.Event) string {
 	case record.KindExec:
 		return p.execSummary(e.Verdict)
 	case record.KindFS:
-		return p.fsSummary()
+		return p.fsSummary() + builtInRowNote(e.Rule)
 	case record.KindNet:
 		s := p.str("proto") + " " + p.str("dst")
 		if h := p.str("host"); h != "" {
 			s += " (" + h + ")"
+		}
+		// A unix socket the built-in list names (the Nix daemon, Docker's): what reaching it would give the run.
+		if w := p.str("what"); w != "" {
+			s += " [" + w + "]"
+		}
+		if e.Rule == agent.OwnServersRule {
+			s += ownServerNote(p)
 		}
 		return s
 	case record.KindSSLRequest:
@@ -540,7 +553,7 @@ func Summary(e *record.Event) string {
 		return p.str("which") + "=" + p.num("value") + " ceiling=" + p.num("ceiling")
 	case record.KindRefused:
 		// The refusal's target, when the writer recorded one; the reason is already in the verdict column.
-		return strings.TrimSpace(p.str("op") + " " + firstNonEmpty(p.str("target"), p.str("path"), p.str("dst")))
+		return strings.TrimSpace(record.RefusedOpWord(p.str("op"), e.Rule) + " " + firstNonEmpty(p.str("target"), p.str("path"), p.str("dst")))
 	case record.KindMCP:
 		s := strings.TrimSpace(firstNonEmpty(p.str("server"), p.str("name")) + " " + p.str("transport"))
 		if tool := p.str("tool"); tool != "" { // a tools/call
@@ -552,7 +565,12 @@ func Summary(e *record.Event) string {
 		if p.str("op") == "read" { // a held read under fs.ask_read: its hold is the open, its op says it reads
 			hold += " read"
 		}
-		return strings.TrimSpace(hold + " " + firstNonEmpty(p.str("target"), p.str("path"), p.str("dst")))
+		s := strings.TrimSpace(hold + " " + record.AskTargetWords(e.Rule, firstNonEmpty(p.str("target"), p.str("path"), p.str("dst"))))
+		covers, _ := p["covers_create"].(bool)
+		if w := record.CoversCreateWords(p.str("op"), covers); w != "" {
+			s += " (" + w + ")"
+		}
+		return s
 	case record.KindAnswer:
 		return p.answerSummary()
 	case record.KindBoundary:
@@ -568,6 +586,21 @@ type payload map[string]any
 func (p payload) str(k string) string {
 	s, _ := p[k].(string)
 	return s
+}
+
+// ownServerNote says what became of a server of the agent's own, or of a connect to one, where the destination does not:
+// the address it got in place of the one it asked for, a port in use, and a port nobody listened on.
+func ownServerNote(p payload) string {
+	if b := p.str("bound"); b != "" {
+		return " [opened on " + b + "]"
+	}
+	switch p.num("syscall_errno") {
+	case "98": // EADDRINUSE
+		return " [the port was in use]"
+	case "111": // ECONNREFUSED
+		return " [nobody listened there]"
+	}
+	return ""
 }
 
 func (p payload) num(k string) string { return numberText(p[k]) }
@@ -634,6 +667,20 @@ func (p payload) execSummary(verdict record.Verdict) string {
 		}
 	}
 	return s
+}
+
+// builtInRowNote is " [built-in row]" for a line decided by fs.deny_read of a place Tego protects on every machine that has
+// it (a secret manager's folder such as /run/secrets): the rule column names the entry, which looks like one the person
+// wrote. A contract that lists the same place itself reads the same: the sentence says what is true of the place either way.
+func builtInRowNote(rule string) string {
+	inner, ok := strings.CutPrefix(rule, "fs.deny_read[")
+	if !ok {
+		return ""
+	}
+	if inner, ok = strings.CutSuffix(inner, "]"); ok && agent.BuiltInSystemRow(inner) {
+		return " [a built-in row: Tego protects this place on every machine that has it]"
+	}
+	return ""
 }
 
 func (p payload) fsSummary() string {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -13,24 +13,32 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/attention-span-ai/tego/internal/contracts"
 	"github.com/attention-span-ai/tego/internal/handoff"
+	"github.com/attention-span-ai/tego/internal/platform/nixos"
 	"github.com/attention-span-ai/tego/internal/platform/proc"
+	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
-// installerPathLine and installerFishLine are the lines scripts/install.sh adds to a shell's start-up file on a Mac
-// (and that an older Linux install may have added): the exact text, so only those lines are ever removed.
+// installerPathLine, installerGuardedPathLine and installerFishLine are the lines scripts/install.sh adds to a shell's
+// start-up file: the exact text, so only those lines are ever removed. The guarded line adds the folder only when it is
+// not on the PATH already, so a session that reads the file twice (a graphical login) does not list it twice; the
+// unguarded one is what a Mac install and an older Linux install wrote.
 const (
-	installerPathLine = `export PATH="$HOME/.local/bin:$PATH" # added by the Tego installer`
-	installerFishLine = `fish_add_path "$HOME/.local/bin" # added by the Tego installer`
+	installerPathLine        = `export PATH="$HOME/.local/bin:$PATH" # added by the Tego installer`
+	installerGuardedPathLine = `case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac # added by the Tego installer`
+	installerFishLine        = `fish_add_path "$HOME/.local/bin" # added by the Tego installer`
 )
 
 var (
@@ -63,6 +71,7 @@ func scanUninstall(ctx context.Context, e *uninstallEnv) *uninstallPlan {
 	e.scanShellLines(p)
 	e.scanBackups(p)
 	e.scanState(p)
+	e.scanRuntimeFolder(p)
 	e.scanRecords(ctx, p)
 	e.scanPrograms(p)
 	e.scanSystem(p)
@@ -153,6 +162,60 @@ func (e *uninstallEnv) stopUnit(ctx context.Context, name string, disable bool) 
 	return nil
 }
 
+// homeManagerName and nixosName are how the screen names the configuration that declares a unit.
+const (
+	homeManagerName = "home-manager"
+	nixosName       = "NixOS"
+)
+
+// declaredUserUnit says which configuration declares the user unit name, "" when none does: its unit file, the link that
+// enables it or its drop-in folder is a link into the Nix store, in the folder home-manager writes (~/.config/systemd/user)
+// or the one the NixOS module writes (/etc/systemd/user). Such a link is generated: removing or disabling it is undone at the next
+// activation or switch, so the unit is only stopped. home-manager links each file straight into the store, so in the
+// home only a link whose own target is in the store counts: one the person made to /etc/systemd/user is theirs. The
+// system folder is a chain of links (/etc/static) and is followed to its end.
+func (e *uninstallEnv) declaredUserUnit(name string) string {
+	for _, d := range []struct {
+		dir, who string
+		target   func(string) (string, error)
+	}{
+		{filepath.Join(e.home, ".config", "systemd", "user"), homeManagerName, os.Readlink},
+		{e.systemUserUnitDir, nixosName, filepath.EvalSymlinks},
+	} {
+		if d.dir == "" {
+			continue
+		}
+		// An instance the NixOS module enables has no file of its own: its settings are a drop-in folder, and the
+		// link in default.target.wants leads nowhere, systemd making the instance from the template.
+		for _, f := range []string{name, filepath.Join("default.target.wants", name), name + ".d"} {
+			if target, err := d.target(filepath.Join(d.dir, f)); err == nil && filepath.IsAbs(target) && nixos.InStore(target) {
+				return d.who
+			}
+		}
+	}
+	return ""
+}
+
+// appendDeclaredStop is a step that stops a unit a configuration declares, and never disables or removes it. what is the
+// step's own words; until finishes "it comes back at your next login or switch until ...".
+func (p *uninstallPlan) appendDeclaredStop(g stepGroup, what, unit, who, until string, runsTego bool, e *uninstallEnv) {
+	note := "declared by your " + who + " configuration; it comes back at your next login or switch until " + until
+	p.steps = append(p.steps, step{group: g, text: what + ", " + note, unit: unit, runsTego: runsTego,
+		do: func(ctx context.Context) error { return e.stopUnit(ctx, unit, false) }})
+	p.declaredUnits = append(p.declaredUnits, strings.TrimSuffix(unit, ".service")+": "+note)
+	if who == homeManagerName {
+		p.managerOwns = homeManagerName
+	}
+}
+
+// programNames is where the installed programs are, as the screen names them: the folder of the running tego.
+func (e *uninstallEnv) programNames() string {
+	if e.self == "" {
+		return "tego and tego-control"
+	}
+	return e.tilde(e.self) + " and " + e.tilde(filepath.Join(filepath.Dir(e.self), "tego-control"))
+}
+
 func (e *uninstallEnv) scanUnits(ctx context.Context, p *uninstallPlan) {
 	e.scanOwnUnitsThatRunTego(p)
 	names, err := e.unitNames(ctx)
@@ -166,10 +229,17 @@ func (e *uninstallEnv) scanUnits(ctx context.Context, p *uninstallPlan) {
 		{unitGCService, "stop Tego's clean-up job (tego-gc.service)"},
 		{unitDashboard, "stop the dashboard (tego-dashboard)"},
 	} {
-		if !names[u.name] || fileExists(e.userUnitFile(u.name)) {
-			continue // a copy the person put in ~/.config/systemd/user is theirs: below
+		if !names[u.name] {
+			continue
 		}
 		name := u.name
+		if who := e.declaredUserUnit(name); who != "" {
+			p.appendDeclaredStop(groupTego, u.what, name, who, "programs.tego.dashboard.enable is removed", false, e)
+			continue
+		}
+		if fileExists(e.userUnitFile(name)) {
+			continue // a copy the person put in ~/.config/systemd/user is theirs: below
+		}
 		p.appendStep(groupTego, u.what, func(ctx context.Context) error { return e.stopUnit(ctx, name, false) })
 	}
 	// What the person set up: agent services, their planned restarts, and the example unit files they copied.
@@ -192,6 +262,14 @@ func (e *uninstallEnv) scanUnits(ctx context.Context, p *uninstallPlan) {
 	}
 	for _, n := range instances {
 		name := n
+		if who := e.declaredUserUnit(name); who != "" {
+			option := "programs.tego.agents.instances"
+			if who == homeManagerName {
+				option = "programs.tego.agents"
+			}
+			p.appendDeclaredStop(groupServices, "stop "+strings.TrimSuffix(name, ".service")+" (an agent service of yours)", name, who, option+" no longer lists it", true, e)
+			continue
+		}
 		p.appendUnitStep("stop and remove "+strings.TrimSuffix(name, ".service")+" (an agent service of yours)", name, true,
 			func(ctx context.Context) error { return e.stopUnit(ctx, name, true) })
 	}
@@ -230,6 +308,7 @@ func (e *uninstallEnv) scanUnits(ctx context.Context, p *uninstallPlan) {
 			return err
 		})
 	}
+	e.scanSlices(ctx, p) // last: its step runs after the services above have been stopped
 }
 
 // exampleCopy is a unit file in ~/.config/systemd/user that goes with the person's services: a copy of one of Tego's
@@ -440,9 +519,13 @@ func (e *uninstallEnv) scanShellLines(p *uninstallPlan) {
 	targets := []shellLine{
 		{rel: ".bashrc", line: oldBashrcLine, why: "the line an older `tego start` added to load your saved agent sign-ins"},
 		{rel: ".zshrc", line: installerPathLine, pathLine: true},
+		{rel: ".zshrc", line: installerGuardedPathLine, pathLine: true},
 		{rel: ".bash_profile", line: installerPathLine, pathLine: true},
+		{rel: ".bash_profile", line: installerGuardedPathLine, pathLine: true},
 		{rel: ".bash_login", line: installerPathLine, pathLine: true},
+		{rel: ".bash_login", line: installerGuardedPathLine, pathLine: true},
 		{rel: ".profile", line: installerPathLine, pathLine: true},
+		{rel: ".profile", line: installerGuardedPathLine, pathLine: true},
 		{rel: ".config/fish/conf.d/tego.fish", line: installerFishLine, pathLine: true, fish: true},
 	}
 	others := e.otherLocalBinEntries()
@@ -456,7 +539,9 @@ func (e *uninstallEnv) scanShellLines(p *uninstallPlan) {
 			continue
 		}
 		if t.pathLine && others > 0 {
-			p.notes = append(p.notes, fmt.Sprintf("Left the PATH line in %s: ~/.local/bin still holds %d other file(s) that may need it.", e.tilde(filepath.Join(e.home, t.rel)), others))
+			in := e.tilde(filepath.Join(e.home, t.rel))
+			p.notes = append(p.notes, fmt.Sprintf("Left the PATH line in %s: ~/.local/bin still holds %d other file(s) that may need it.", in, others))
+			p.outside = append(p.outside, fmt.Sprintf("the PATH line in %s: ~/.local/bin holds %d other file%s that may need it", in, others, plural(others)))
 			continue
 		}
 		what := "the line the installer added to " + e.tilde(filepath.Join(e.home, t.rel))
@@ -492,17 +577,23 @@ func (e *uninstallEnv) resolveRC(rel string) (home, name string, ok bool) {
 	return resolveStartupFile(e.home, rel)
 }
 
-// otherLocalBinEntries counts what else is in ~/.local/bin besides Tego's two programs.
+// otherLocalBinEntries counts what else is in ~/.local/bin besides Tego's two programs and, with --everything, the links
+// into the Node.js that goes with it: one that holds packages of the person's is asked about later and may stay.
 func (e *uninstallEnv) otherLocalBinEntries() int {
-	ents, err := os.ReadDir(filepath.Join(e.home, ".local", "bin"))
+	bin, node := filepath.Join(e.home, localBin), filepath.Join(e.home, nodeDirRel)
+	ents, err := os.ReadDir(bin)
 	if err != nil {
 		return 0
 	}
+	_, theirs := nodePackages(node)
+	nodeGoes := e.everything && len(theirs) == 0
 	n := 0
 	for _, d := range ents {
-		if d.Name() != "tego" && d.Name() != "tego-control" && !strings.HasPrefix(d.Name(), ".tego") {
-			n++
+		if d.Name() == "tego" || d.Name() == "tego-control" || strings.HasPrefix(d.Name(), ".tego") ||
+			nodeGoes && linksInto(filepath.Join(bin, d.Name()), node) {
+			continue
 		}
+		n++
 	}
 	return n
 }
@@ -724,6 +815,50 @@ func (e *uninstallEnv) scanState(p *uninstallPlan) {
 	}
 }
 
+// scanRuntimeFolder offers to remove each of Tego's folders under a runtime directory (scanRuntimeTego).
+func (e *uninstallEnv) scanRuntimeFolder(p *uninstallPlan) {
+	for _, dir := range e.runtimeTegos {
+		e.scanRuntimeTego(p, dir)
+	}
+}
+
+// scanRuntimeTego offers to remove dir, Tego's folder under a runtime directory, when it is empty, or holds only the
+// folder of the slots kept for the person's checks with nothing listening in it: every run makes its own folder there
+// and takes it away at its end, and a check leaves only the names of slots whose holders ended, so what stays is a
+// folder that only a logout would clear (NixOS row, round ten). A folder that holds anything else, a run still going
+// among it, or a slot a check holds, is never touched: os.Remove ends a directory only when it is empty.
+func (e *uninstallEnv) scanRuntimeTego(p *uninstallPlan, dir string) {
+	if dir == "" || isLink(dir) {
+		return
+	}
+	var st unix.Stat_t
+	if unix.Lstat(dir, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || int(st.Uid) != e.euid {
+		return
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	slots := filepath.Join(dir, agent.KeptHelperFolder)
+	what := "Tego's empty folder for runs, in your runtime folder"
+	switch {
+	case len(ents) == 0:
+	case len(ents) == 1 && ents[0].Name() == agent.KeptHelperFolder && contracts.UnusedKeptSlots(slots):
+		what += ", with the slots of your own checks, which none uses now"
+	default:
+		return
+	}
+	p.appendStep(groupTego, "remove "+e.tilde(dir)+" ("+what+")", func(context.Context) error {
+		if err := contracts.RemoveUnusedKeptSlots(slots); err != nil {
+			return err
+		}
+		if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) {
+			return err
+		}
+		return nil
+	})
+}
+
 func isLink(path string) bool {
 	st, err := os.Lstat(path)
 	return err == nil && st.Mode()&os.ModeSymlink != 0
@@ -776,10 +911,20 @@ func (e *uninstallEnv) scanRecords(ctx context.Context, p *uninstallPlan) {
 		}
 		kept = append(kept, fmt.Sprintf("your contracts in %s (%d agent contract%s)", e.tilde(contracts), n, plural(n)))
 	}
+	if e.featureNotes != nil {
+		p.notes = append(p.notes, e.featureNotes(ctx)...)
+	}
+	if e.recordsAt != "" && isDir(e.recordsAt) {
+		line := "your records in " + e.tilde(e.recordsAt) + ", where ledger_root in your configuration puts them: delete that folder yourself"
+		p.notes = append(p.notes, "Left "+line+".")
+		p.outside = append(p.outside, line)
+	}
 	if len(dirs) == 0 {
 		return
 	}
-	p.kept = append(p.kept, "Kept: "+strings.Join(kept, " and ")+".")
+	if !e.deleteRecords {
+		p.kept = append(p.kept, "Kept: "+strings.Join(kept, " and ")+".")
+	}
 	for _, d := range dirs {
 		d := d
 		p.appendStep(groupRecords, "delete "+e.tilde(d)+" (cannot be undone)", func(ctx context.Context) error {
@@ -863,6 +1008,13 @@ func (e *uninstallEnv) scanPrograms(p *uninstallPlan) {
 	if e.self == "" || filepath.Base(e.self) != "tego" {
 		return
 	}
+	if e.nix != nixos.NotStore {
+		p.nix = e.nix // read-only files of a Nix build: never `sudo rm`, the configuration removes them
+		if e.nix == nixos.HomeManager {
+			p.managerOwns = homeManagerName
+		}
+		return
+	}
 	dir := filepath.Dir(e.self)
 	if fileExists(filepath.Join(dir, "go.mod")) || fileExists(filepath.Join(dir, "..", "go.mod")) {
 		p.notes = append(p.notes, "Left "+e.tilde(e.self)+": it sits in a source checkout (a go.mod is beside it), so it is a build, not an install.")
@@ -935,6 +1087,9 @@ func (e *uninstallEnv) scanSystem(p *uninstallPlan) {
 	}
 	reload := false
 	for _, pat := range e.systemPaths {
+		if e.nix != nixos.NotStore && pat == "/etc/tego" {
+			continue // the NixOS module writes it and removes it with the option
+		}
 		matches, _ := filepath.Glob(pat)
 		sort.Strings(matches)
 		for _, m := range matches {
@@ -942,6 +1097,10 @@ func (e *uninstallEnv) scanSystem(p *uninstallPlan) {
 				continue // the running program: scanPrograms names it
 			}
 			if strings.Contains(m, "/etc/systemd/system/") && (strings.HasSuffix(m, ".service") || strings.HasSuffix(m, ".timer")) {
+				if option := declaredUnitOption(m); option != "" {
+					p.declared = append(p.declared, filepath.Base(m)+" (the option "+option+")")
+					continue
+				}
 				if !strings.Contains(filepath.Base(m), "@.") { // a template has no instance to stop; its instances are listed by name
 					p.sudo = append(p.sudo, "sudo systemctl disable --now "+unitWord(filepath.Base(m)))
 				}
@@ -959,6 +1118,25 @@ func (e *uninstallEnv) scanSystem(p *uninstallPlan) {
 	if reload {
 		p.sudo = append(p.sudo, "sudo systemctl daemon-reload")
 	}
+}
+
+// declaredUnitOption is the NixOS option that declares the system unit at path when it is a link into the Nix store
+// (systemd.services."name" or systemd.timers."name"), "" for any other file: the link is generated, and comes back at the
+// next switch unless the option goes. Only NixOS has the option: elsewhere such a link is one a person made, and is
+// disabled and removed like any other unit.
+func declaredUnitOption(path string) string {
+	if !nixos.Is() {
+		return ""
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil || target == path || !nixos.InStore(target) {
+		return ""
+	}
+	base := filepath.Base(path)
+	if name, ok := strings.CutSuffix(base, ".timer"); ok {
+		return `systemd.timers."` + name + `"`
+	}
+	return `systemd.services."` + strings.TrimSuffix(base, ".service") + `"`
 }
 
 // unitWord is a unit file's name as one shell word: as it is when systemd's own alphabet spells it (the glob's matches
@@ -989,14 +1167,28 @@ func ownerOf(st os.FileInfo) (int, bool) {
 
 // ---- the real environment ---------------------------------------------------------------------------------------
 
+// invokingHome is the clean home folder of euid: the passwd database's, else $HOME when it is absolute. It is
+// cleaned here, where it enters, because underHome compares by prefix.
+func invokingHome(euid int) (string, bool) {
+	passwd, err := config.PasswdHome(euid)
+	return chooseHome(passwd, err, os.Getenv("HOME"))
+}
+
+func chooseHome(passwd string, passwdErr error, env string) (string, bool) {
+	if passwdErr == nil && filepath.IsAbs(passwd) {
+		return filepath.Clean(passwd), true
+	}
+	if filepath.IsAbs(env) {
+		return filepath.Clean(env), true
+	}
+	return "", false
+}
+
 func newRealUninstallEnv(stdout, stderr io.Writer) (*uninstallEnv, error) {
 	euid := os.Geteuid()
-	home, err := config.PasswdHome(euid)
-	if err != nil || !filepath.IsAbs(home) {
-		home = os.Getenv("HOME")
-		if !filepath.IsAbs(home) {
-			return nil, errors.New("your home folder is not known")
-		}
+	home, ok := invokingHome(euid)
+	if !ok {
+		return nil, errors.New("your home folder is not known")
 	}
 	self, _ := os.Executable()
 	if r, err := filepath.EvalSymlinks(self); err == nil {
@@ -1004,14 +1196,60 @@ func newRealUninstallEnv(stdout, stderr io.Writer) (*uninstallEnv, error) {
 	}
 	tty := guideInteractive(stdout)
 	return &uninstallEnv{
-		home: home, self: self, euid: euid,
+		runtimeTegos: runtimeTegosOf(os.Getenv("XDG_RUNTIME_DIR"), euid), systemUserUnitDir: "/etc/systemd/user",
+		home: home, self: self, euid: euid, nix: nixos.HowInstalled(self, home), recordsAt: recordsElsewhere(home),
 		in: os.Stdin, out: stdout, errOut: stderr, interactive: tty, color: tty,
-		systemctl: userSystemctl, pin: handoff.PinnedSum, liveRuns: realLiveRuns, linger: realLinger(euid), lingerOff: realLingerOff(euid),
-		systemPaths: []string{
-			"/etc/tego", "/etc/systemd/system/tego*.service", "/etc/systemd/system/tego*.timer",
-			"/usr/local/bin/tego", "/usr/local/bin/tego-control", "/usr/bin/tego", "/usr/bin/tego-control", "/opt/tego",
-		},
+		cgroupRoot: "/sys/fs/cgroup",
+		systemctl:  userSystemctl, pin: handoff.PinnedSum, liveRuns: realLiveRuns, linger: realLinger(euid), lingerOff: realLingerOff(euid),
+		systemPaths:  systemInstallPaths,
+		featureNotes: featureUninstallNotes,
 	}, nil
+}
+
+// recordsElsewhere is the folder the configuration puts the records in when that is not in ~/.tego; "" too for a
+// configuration that cannot be read.
+func recordsElsewhere(home string) string {
+	m, _, err := loadMachine(config.TrustWarn)
+	if err != nil {
+		return ""
+	}
+	root, err := ledgerRootOf(m)
+	if err != nil {
+		return ""
+	}
+	if rel, err := filepath.Rel(filepath.Join(home, ".tego"), root); err == nil && filepath.IsLocal(rel) {
+		return ""
+	}
+	return root
+}
+
+// runtimeTegosOf are Tego's folders under the runtime directories of euid, xdg being $XDG_RUNTIME_DIR: the runs' one
+// beneath it, and logind's, where the slots kept for the person's checks are whatever the variable says; a spelling of
+// a folder already named (a link to logind's) is named once.
+func runtimeTegosOf(xdg string, euid int) []string {
+	var dirs, seen []string
+	add := func(dir string) {
+		real := dir
+		if r, err := filepath.EvalSymlinks(dir); err == nil {
+			real = r
+		}
+		if !slices.Contains(seen, real) {
+			dirs, seen = append(dirs, dir), append(seen, real)
+		}
+	}
+	if filepath.IsAbs(xdg) {
+		add(filepath.Join(xdg, agent.RuntimeDirName))
+	}
+	add(filepath.Join(config.LogindRuntimeRoot, strconv.Itoa(euid), agent.RuntimeDirName))
+	return dirs
+}
+
+// systemInstallPaths are what a system-wide install leaves: root's programs and folder, and the system units a person
+// or the NixOS module put under /etc/systemd/system (tego-warm.service among them). uninstall names them and the sudo
+// commands that remove them, and touches none of them.
+var systemInstallPaths = []string{
+	"/etc/tego", "/etc/systemd/system/tego*.service", "/etc/systemd/system/tego*.timer",
+	"/usr/local/bin/tego", "/usr/local/bin/tego-control", "/usr/bin/tego", "/usr/bin/tego-control", "/opt/tego",
 }
 
 // realLinger reads whether logind keeps the account's user manager running with nobody logged in: the file it makes for
@@ -1052,15 +1290,19 @@ func realLingerOff(uid int) func(context.Context) error {
 	}
 }
 
-// userSystemctl runs `systemctl --user args...` through the guide's reviewed process start (setup_guide_process.go).
+// lingerOffWords is loginctl's refusal of disable-linger as it reads on Tego's screen. loginctl words the failure of
+// disable-linger as "Could not enable linger" (its own message for both verbs), which on a screen that says Tego tried to turn
+// linger off names the opposite act: the verb is put right and everything else stays as loginctl said it.
+func lingerOffWords(s string) string {
+	return strings.ReplaceAll(oneLine(s), "Could not enable linger", "Could not turn linger off")
+}
+
+// userSystemctl is askUserManager for a command that has something to say without the answer (uninstall, doctor, the
+// relay): it gives a manager that does not answer up after 20 s.
 func userSystemctl(ctx context.Context, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	var out bytes.Buffer
-	c := proc.Command("systemctl", append([]string{"--user"}, args...)...)
-	c.Stdout, c.Stderr = &out, &out
-	err := runGuideCommand(ctx, c)
-	return out.String(), err
+	return askUserManager(ctx, args...)
 }
 
 // realLiveRuns counts the sessions still going, as tego session list reads them.
@@ -1069,13 +1311,13 @@ func realLiveRuns(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	_, snaps, err := allSessions(ctx, m)
+	_, sessions, err := allSessions(ctx, m)
 	if err != nil {
 		return 0, err
 	}
 	n := 0
-	for _, s := range snaps {
-		if sessionRunning(s) {
+	for _, s := range sessions {
+		if s.running() {
 			n++
 		}
 	}

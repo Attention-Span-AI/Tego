@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Install Tego on NixOS</title>
+<link rel="stylesheet" href="guide.css">
+</head>
+<body>
+<header>
+  <h1>Install Tego on NixOS</h1>
+  <p class="brand"><img src="../../../internal/control/web/static/favicon.svg" alt="">Tego</p>
+</header>
+
+<main>
+<div class="pair">
+  <section>
+    <p class="goal">At the end, Tego is on your computer, a short demonstration has run under its rules, and you have read
+    the record of it.</p>
+    <p>Tego starts an AI agent, or any other program, under rules and records what it does.</p>
+  </section>
+  <section>
+    <h2>You need</h2>
+    <ul>
+      <li>NixOS on a 64-bit Intel or AMD computer. Tego was tested on NixOS 26.11,
+      in a virtual machine.</li>
+      <li>Your own account, not root, that may use <code>sudo</code>.</li>
+      <li>An internet connection. The download is about 60 MB.</li>
+    </ul>
+  </section>
+</div>
+
+<ol class="steps" aria-label="Steps">
+  <li>
+    <p><b>Tell NixOS where your own programs are.</b> Tego goes into <code>~/.local/bin</code>, a folder NixOS does not
+    search. Open <code>/etc/nixos/configuration.nix</code> as root, for example with <code>sudo nano</code>, and add this
+    above the last <code>}</code>:</p>
+    <pre class="file"><code>environment.localBinInPath = true;</code></pre>
+  </li>
+  <li>
+    <p><b>Apply the change.</b> If your configuration is a flake, use the command you always use.</p>
+    <pre class="cmd"><code>sudo nixos-rebuild switch</code></pre>
+  </li>
+  <li>
+    <div class="wide">
+      <p><b>Install Tego,</b> as yourself and without <code>sudo</code>. If it asks to add a line to
+      <code>~/.profile</code>, type <code>n</code>: step 1 did that job.</p>
+      <pre class="cmd"><code>curl -fsSL https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh |
+  sh</code></pre>
+    </div>
+  </li>
+  <li>
+    <p><b>Let this terminal window find Tego.</b> After your next login, every window does.</p>
+    <pre class="cmd"><code>export PATH="$HOME/.local/bin:$PATH"</code></pre>
+  </li>
+  <li>
+    <p><b>Run the setup,</b> and choose "Demonstration agent" with the arrow keys and Enter. The demonstration is a short
+    script of Tego's own. It needs no account. It writes one file its rules allow and tries one they refuse.
+    <code>Permission denied</code> beside the word "refused" is the rule working, not an error.</p>
+    <pre class="cmd"><code>tego setup</code></pre>
+  </li>
+  <li>
+    <p><b>Read what the demonstration did.</b> The receipt is the record of one run: the files it wrote, the programs it
+    started and the actions Tego refused.</p>
+    <pre class="cmd"><code>tego receipt</code></pre>
+  </li>
+</ol>
+
+<section class="check pair">
+  <div>
+    <h2>Check it worked</h2>
+    <p>Tego tries four harmless actions on made-up files, first without rules and then with them. One of its first lines says:</p>
+  </div>
+  <pre class="cmd"><code>tego machine test</code></pre>
+  <div class="wide">
+    <pre class="out"><code>Tego self-check: 4 actions, 4 refused at tier landlock</code></pre>
+    <p>"Landlock" is the part of Linux that enforces the rules when you are not root. Tego calls this level Basic.</p>
+  </div>
+</section>
+
+<div class="pair">
+  <section>
+    <h2>What Tego does for you now</h2>
+    <ul>
+      <li><b>Rules.</b> A program you start with <code>tego run</code> may change only the files, and reach only the hosts,
+      that its rules name.</li>
+      <li><b>A record.</b> What each run wrote, started and was refused.</li>
+      <li><b>A dashboard.</b> <code>tego dashboard</code> prints a link to a page with your runs, on this computer only.</li>
+    </ul>
+  </section>
+  <section>
+    <h2>If something goes wrong</h2>
+    <ul>
+      <li><b>The shell does not find tego.</b> Type the line of step 4 again, or log out and in.</li>
+      <li><b>Setup says that an agent is not installed.</b> Add its package to your configuration, for example
+      <code>pkgs.pi-coding-agent</code> for Pi in the list <code>environment.systemPackages</code>, and do step 2 again.</li>
+    </ul>
+  </section>
+</div>
+
+<section class="notes">
+  <p><b>What Tego does not do.</b> A program can still read files that no rule names. A program started without
+  <code>tego run</code> has no rules.</p>
+  <p><b>To remove Tego:</b> <code>tego uninstall</code>. It asks first, and keeps your records unless you say yes to
+  deleting them.</p>
+</section>
+</main>
+
+<footer>
+  <p>For Tego v0.2.0 or later. 26 December 2026. More, and all limits:
+  <a href="https://github.com/Attention-Span-AI/Tego/blob/main/docs/user/nixos.md">github.com/Attention-Span-AI/Tego/blob/main/docs/user/nixos.md</a></p>
+  <p>To keep Tego in your NixOS configuration instead, read nixos-flake.md in the same folder.</p>
+</footer>
+</body>
+</html>

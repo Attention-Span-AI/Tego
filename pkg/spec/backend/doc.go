@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package backend holds the enforcement-backend vocabulary of Tego (spec/backend/CAPABILITIES.md):
 // the closed Tier enum with its rank comparisons and parser, capture names,

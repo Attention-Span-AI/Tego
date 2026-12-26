@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
@@ -79,7 +79,7 @@ func TestNeverAllowInChrome(t *testing.T) {
 		t.Fatal(err)
 	}
 	prof := filepath.Join(t.TempDir(), "profile")
-	cmd := exec.Command(chrome, "--headless=new", "--remote-debugging-pipe", "--user-data-dir="+prof, "--no-first-run",
+	cmd := chromeCommand(t, chrome, "--headless=new", "--remote-debugging-pipe", "--user-data-dir="+prof, "--no-first-run",
 		"--no-default-browser-check", "--disable-gpu", "--disable-extensions", "--disable-sync",
 		"--disable-background-networking", "--disable-component-update", "about:blank")
 	cmd.ExtraFiles = []*os.File{cmdR, outW}
@@ -157,6 +157,14 @@ func TestNeverAllowInChrome(t *testing.T) {
 	}
 	if v := tb.eval(t, `location.hash`); v != `"#act-check"` {
 		t.Errorf("the preview's fragment is %s", v)
+	}
+	// The fragment is inside the sticky aside: only the aside scrolls to it. The window stays where the panel's own top
+	// (#act) leaves it, or the facts column moves down with it (scrollY 213 against 958-1229 before).
+	visit(line + "?a=block&level=1#act")
+	top := measure("the panel's top (#act) at 1440x900")
+	visit(line + "?a=block&level=1#act-check")
+	if m := measure("#act-check at 1440x900"); m.WinY > top.WinY {
+		t.Errorf("the window scrolled to %d for #act-check, past %d for #act: the facts column moved with it", m.WinY, top.WinY)
 	}
 
 	// 2. The Deny notice's "Make it permanent: Never allow" link (its href, as the notice writes it).

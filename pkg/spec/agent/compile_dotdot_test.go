@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -115,6 +115,7 @@ func TestAContractPathWithDotDotAfterALinkIsTheFileLoadRead(t *testing.T) {
 // and the run could plant the contract a later `tego run <name>` resolves. OwnReadable holds the
 // directories read too.
 func TestARegistryWithDotDotAfterALinkIsTheDirectoryItsEntriesAreReadFrom(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	work, real := dotDotLayout(t, f)
 	if err := os.MkdirAll(filepath.Join(real, "reg", "agents"), 0o755); err != nil {
@@ -177,6 +178,7 @@ func TestWalkedPathSpellsWhereTheKernelsWalkLands(t *testing.T) {
 // [<the place>] compiled, the run made reg/agents/x.yaml there, and the next `tego run x` ran the contract the agent
 // wrote. OwnReadable holds the place too.
 func TestARegistryNotMadeYetIsPlacedWhereItsWalkWillLand(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	work, real := dotDotLayout(t, f)
 	if err := os.MkdirAll(filepath.Join(work, "x"), 0o755); err != nil {
@@ -222,6 +224,7 @@ func TestARegistryNotMadeYetIsPlacedWhereItsWalkWillLand(t *testing.T) {
 // OwnState holds the place. They kept the spelling through the link, which no write entry is compared with, so the
 // entry compiled and the run could write the prices, the profiles or the anchor a later run loads (the class).
 func TestTargetsBelowAMissingDirectoryArePlacedWhereTheirWalkWillLand(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	work, real := dotDotLayout(t, f)
 	beside := filepath.Join(f.root, "beside")
@@ -269,6 +272,7 @@ func TestTargetsBelowAMissingDirectoryArePlacedWhereTheirWalkWillLand(t *testing
 // place them there, as the registry's directories are (asWalked): resolved as given, a relative path that is not there
 // stayed relative, no write entry was compared with it, and fs.write [<cwd>/~] compiled (the class).
 func TestARelativePriceTableAndProfilesArePlacedAgainstTheCwd(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	tilde := filepath.Join(f.project, "~")
 	if err := os.MkdirAll(tilde, 0o755); err != nil {
@@ -340,6 +344,7 @@ func TestAnR10TargetNoWalkPlacesRefusesEveryWriteEntry(t *testing.T) {
 // places it: the entry is refused, OwnReadable or OwnState holds the place, and a final link in a loop, which no walk
 // places, refuses every write entry.
 func TestATargetThatIsADanglingLinkIsPlacedWhereTheLinkLeads(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	work, real := dotDotLayout(t, f)
 	beside := filepath.Join(f.root, "beside")
@@ -443,10 +448,10 @@ func TestPlacePathFollowsADirectoryLinkLeadingNowhere(t *testing.T) {
 		{loop, loop, loop, true, false},
 		{loop + "/agents", loop + "/agents", loop + "/agents", false, false},
 	} {
-		if got, ok := placePath(c.p); got != c.path || ok != c.pathOK {
-			t.Errorf("placePath(%s) = %s, %v; want %s, %v", c.p, got, ok, c.path, c.pathOK)
+		if got, ok, err := outsideCompile.placePath(c.p); got != c.path || ok != c.pathOK || err != nil {
+			t.Errorf("placePath(%s) = %s, %v, %v; want %s, %v, nil", c.p, got, ok, err, c.path, c.pathOK)
 		}
-		if got := walkTarget(c.p); got.place != c.target || got.placed != c.targetOK {
+		if got := outsideCompile.walkTarget(c.p); got.place != c.target || got.placed != c.targetOK {
 			t.Errorf("walkTarget(%s) = %s, %v; want %s, %v", c.p, got.place, got.placed, c.target, c.targetOK)
 		}
 	}

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package demo holds the live demo kit (README.md, demo.sh, the rogue stand-in agent, the sink, the contracts, and
 // the feature scenes with their stand-ins: scenes/features.sh, agents/mini.sh, sockd.py, modelsaw.py) and, under the

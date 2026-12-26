@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package contractsrc
 
@@ -19,7 +19,7 @@ import (
 const SystemPath = "/etc/tego/general.yaml"
 
 // LoadedNote distinguishes a parsed source from launch support.
-const LoadedNote = "Source loaded; general launch not built yet"
+const LoadedNote = "Source loaded. It is shown here and is not applied to runs yet."
 
 // Source is one selection observation. An empty digest is never an absence assertion.
 type Source struct {
@@ -88,7 +88,7 @@ func ReadGeneralWithSource(ctx context.Context, m *config.Machine, uid int, read
 }
 
 func readGeneral(ctx context.Context, m *config.Machine, uid int, systemPath string, read sourceReader) General {
-	g := General{State: "absent", Sources: []Source{}, Profiles: []Profile{}, Note: "No general contract is selected. General launch is not built yet."}
+	g := General{State: "absent", Sources: []Source{}, Profiles: []Profile{}, Note: "No general contract is selected."}
 	userPath := ""
 	if m != nil && m.Home != "" {
 		userPath = m.Home + "/.tego/general.yaml"

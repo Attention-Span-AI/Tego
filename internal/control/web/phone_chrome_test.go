@@ -1,19 +1,24 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
 package web
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/control/agents"
 	"github.com/attention-span-ai/tego/internal/control/ledgerview"
 )
 
@@ -383,19 +388,9 @@ func TestPhoneHeadActionsInChrome(t *testing.T) {
 			if tb.eval(t, `(()=>{const a=document.querySelector('a[href$="/stop"]'),r=a.getBoundingClientRect();return r.width>=44 && r.height>=(innerWidth<=600?44:24);})()`) != "true" {
 				t.Error("Stop run is unreachable")
 			}
-			var ax struct {
-				Nodes []struct {
-					Ignored bool
-					Role    struct{ Value string }
-					Name    struct{ Value string }
-				}
-			}
-			if err := json.Unmarshal(c.call(t, tb.session, "Accessibility.getFullAXTree", map[string]any{}), &ax); err != nil {
-				t.Fatal(err)
-			}
 			found := false
-			for _, n := range ax.Nodes {
-				found = found || (!n.Ignored && n.Role.Value == "link" && strings.Contains(n.Name.Value, "Stop run"))
+			for _, n := range readAX(t, tb).Reachable() {
+				found = found || (n.Role == "link" && strings.Contains(n.Name, "Stop run"))
 			}
 			if !found {
 				t.Error("Stop run is absent from the accessibility tree")
@@ -443,15 +438,15 @@ func TestPhoneExactDetailsInChrome(t *testing.T) {
 	// the request's own card with the exact target whole. The bound counts characters (request_forms.go); this name of
 	// wide letters takes the one line more at 320 px that the rule allows, so five lines are the limit here.
 	v := requestOf(ledgerview.Ask{Agent: name, Op: "read", Hold: "fs", Target: target}, nil)
-	if !v.Phone.Long || !strings.HasPrefix(v.Phone.Target, "/home/dana/") || !strings.HasSuffix(v.Phone.Target, "final.json") || !strings.HasPrefix(v.Phone.Agent, "MiraMira") || !strings.HasSuffix(v.Phone.Agent, "Mira") {
-		t.Fatalf("the long request's phone form is not LONG with both ends kept: %+v", v.Phone)
+	if !v.Band.Long || !strings.HasPrefix(v.Band.Target, "/home/dana/") || !strings.HasSuffix(v.Band.Target, "final.json") || !strings.HasPrefix(v.Band.Agent, "MiraMira") || !strings.HasSuffix(v.Band.Agent, "Mira") {
+		t.Fatalf("the long request's phone form is not LONG with both ends kept: %+v", v.Band)
 	}
 	for _, width := range []int{320, 360, 390, 430} {
 		for _, theme := range []string{"light", "dark"} {
 			tb := sweepTab(t, c, fmt.Sprintf("exact/%d/%s", width, theme), width, 640, theme)
 			c.call(t, tb.session, "Page.navigate", map[string]any{"url": "http://" + addr + "/runs?t=tok123"})
 			tb.until(t, "long sentence", `document.readyState==='complete' && document.fonts.status==='loaded' && !!document.querySelector('.ab-summary')`)
-			if tb.eval(t, fmt.Sprintf(`(()=>{const b=document.getElementById('ask-banner'),e=b.querySelector('.ab-summary'),r=document.createRange();r.selectNodeContents(e);const tops=new Set([...r.getClientRects()].filter(x=>x.width>0).map(x=>Math.round(x.bottom/24)));const review=b.querySelector('.ab-review a');return e.getAttribute('aria-label').includes(%s) && e.querySelector('.ab-name').textContent===%s && e.querySelector('.ab-short-target').textContent===%s && getComputedStyle(e.querySelector('.ab-name')).textOverflow!=='ellipsis' && tops.size<=5 && ![...b.querySelectorAll('button[name=decision]')].some(x=>x.checkVisibility()) && !!review && review.checkVisibility() && review.textContent==='Review request';})()`, jsString(target), jsString(v.Phone.Agent), jsString(v.Phone.Target))) != "true" {
+			if tb.eval(t, fmt.Sprintf(`(()=>{const b=document.getElementById('ask-banner'),e=b.querySelector('.ab-summary'),r=document.createRange();r.selectNodeContents(e);const tops=new Set([...r.getClientRects()].filter(x=>x.width>0).map(x=>Math.round(x.bottom/24)));const review=b.querySelector('.ab-review a');return e.getAttribute('aria-label').includes(%s) && e.querySelector('.ab-name').textContent===%s && e.querySelector('.ab-short-target').textContent===%s && getComputedStyle(e.querySelector('.ab-name')).textOverflow!=='ellipsis' && tops.size<=5 && ![...b.querySelectorAll('button[name=decision]')].some(x=>x.checkVisibility()) && !!review && review.checkVisibility() && review.textContent==='Review request';})()`, jsString(target), jsString(v.Band.Agent), jsString(v.Band.Target))) != "true" {
 				t.Error("long request lacks its whole accessible target, its cut sentence with both ends, or Review request in place of the quick answers")
 			}
 			tb.eval(t, `document.querySelector('#ask-banner .ab-review a').click();''`)
@@ -465,6 +460,236 @@ func TestPhoneExactDetailsInChrome(t *testing.T) {
 			}
 			tb.clean(t, "exact Details recovery")
 			c.closeTarget(t, tb.target)
+		}
+	}
+}
+
+// shownIsAnnounced: what is shown is what is announced (WCAG 4.1.2). A disclosure whose summary is on the screen and
+// that is closed says "collapsed": none of its content is on the screen then. Where a page always shows the content
+// at some width, it has no disclosure control there.
+const shownIsAnnounced = `(()=>{for(const d of document.querySelectorAll('details:not([open])')){const s=d.querySelector(':scope > summary');
+ if(!s||!s.checkVisibility({visibilityProperty:true})||s.getBoundingClientRect().height<2)continue;
+ for(const c of d.children)if(c!==s&&c.checkVisibility({visibilityProperty:true})&&c.getBoundingClientRect().height>1)return 'the disclosure "'+s.innerText.trim().replace(/\s+/g,' ').slice(0,60)+'" says it is collapsed while its content is on the screen ('+Math.round(c.getBoundingClientRect().height)+' px)';}
+ return ''})()`
+
+// navMarked is the address of the one entry that the navigation marks as current above 600 px, or a sentence that
+// starts with "fault:". An entry the strip has no room for is marked in the More menu. An entry the navigation shows
+// carries the mark itself: its twin in the closed menu does not stand in for it.
+const navMarked = `(()=>{const marked=[...document.querySelectorAll('nav.side a[aria-current=page], .topbar a[aria-current=page]')],shown=marked.filter(e=>e.checkVisibility()),menu=marked.filter(e=>e.closest('#more-menu'));
+ if(shown.length>1)return 'fault: '+shown.length+' shown entries are marked: '+shown.map(e=>e.getAttribute('href')).join(' ');
+ if(shown.length===1)return shown[0].getAttribute('href');
+ if(menu.length!==1)return 'fault: no shown entry is marked and the More menu marks '+menu.length;
+ const href=menu[0].getAttribute('href'),twin=[...document.querySelectorAll('nav.side a[href="'+href+'"]')].find(e=>!e.closest('#more-menu')&&e.checkVisibility());
+ return twin?'fault: the navigation shows '+href+' without the mark, only its twin in the More menu has it':href})()`
+
+// TestNavigationMarksOnePageInChrome: every page marks exactly one entry of the navigation as the current one. On a
+// phone that is an entry of the bottom bar: the page's own, or More for a page the bar has no entry for. With the
+// Agents entry in the navigation the bar holds Agents and not Overview, so More is the Overview's entry there. At a
+// tablet's width the entries the strip has no room for are in the More menu, the Overview among them. On the desktop
+// it is an entry of the side navigation, or the top bar's "?" on the Glossary, which that link opens. The More page
+// itself is the phone's and has no entry above 600 px. On More the page's destinations come first: the guide's
+// button stands under them.
+func TestNavigationMarksOnePageInChrome(t *testing.T) {
+	c := placeChrome(t)
+	for _, withAgents := range []bool{false, true} {
+		s, addr, _ := liveServer(t, fixture(t), 10*time.Second, 30*time.Second)
+		home, overview, agentsPage := "/", "/", "/more"
+		if withAgents {
+			s.cfg.Agents = agentsFixture{v: agents.View{ScanStatus: "fresh", GuideDone: true, OverviewURL: "/overview"}}
+			home, overview, agentsPage = "/agents", "/more", "/agents"
+		}
+		for path, phone := range map[string]string{"/": home, "/overview": overview, "/agents": agentsPage, "/runs": "/runs", "/runs/" + harmRun: "/runs", "/approvals": "/approvals", "/logs": "/logs",
+			"/rules": "/more", "/detections": "/more", "/machine": "/more", "/more": "/more", "/glossary": "/more"} {
+			for _, width := range []int{360, 768, 1280} {
+				t.Run(fmt.Sprintf("agents=%t%s/%d", withAgents, path, width), func(t *testing.T) {
+					tb := sweepTab(t, c, t.Name(), width, 780, "light")
+					defer c.closeTarget(t, tb.target)
+					c.call(t, tb.session, "Page.navigate", map[string]any{"url": a1URL(addr, path)})
+					tb.until(t, "page", `document.readyState==='complete' && !!document.querySelector('nav.side a') && !!document.querySelector('main h1')`)
+					if width == 360 {
+						got := tb.eval(t, `[...document.querySelectorAll('nav.phone-nav a[aria-current=page]')].filter(e=>e.checkVisibility()).map(e=>e.getAttribute('href')).join(' ')`)
+						if got != fmt.Sprintf("%q", phone) {
+							t.Errorf("the bottom bar marks %s as current, want only %q", got, phone)
+						}
+						if path == "/more" && tb.eval(t, `(()=>{const b=document.querySelector('main form[action="/guide/preference"] button[value=yes]');return !b||b.getBoundingClientRect().top>=document.querySelector('.more-page').getBoundingClientRect().bottom})()`) != "true" {
+							t.Error("Show the guide again stands above More's destinations")
+						}
+						return
+					}
+					if path == "/more" {
+						// More is the phone's page of destinations. Above 600 px the navigation has no link to it (its More is a
+						// button that opens a menu of the same destinations), so the page has no entry to mark at this width.
+						if got := tb.eval(t, `[...document.querySelectorAll('nav a[href="/more"], .topbar a[href="/more"]')].filter(e=>e.checkVisibility()).length+' '+[...document.querySelectorAll('nav.side a[aria-current=page], .topbar a[aria-current=page]')].filter(e=>e.checkVisibility()).length`); got != `"0 0"` {
+							t.Errorf("above 600 px the navigation shows links to More and marked entries: %s, want none of either", got)
+						}
+						return
+					}
+					if path == "/agents" && !withAgents {
+						return // no entry of the navigation leads here at this width
+					}
+					if got := tb.eval(t, navMarked); strings.Contains(got, "fault:") {
+						t.Errorf("the navigation, its More menu and the top bar do not mark one entry as current: %s", got)
+					}
+					// Where the strip has no room for the page's entry (601 to 860 px), the More button that holds it carries the mark.
+					if got := tb.eval(t, `(()=>{const b=document.querySelector('.nav-more > button');if(!b||!b.checkVisibility())return '';
+ const marked=[...document.querySelectorAll('nav.side a[aria-current=page]')],held=!marked.some(e=>e.checkVisibility())&&marked.some(e=>e.closest('#more-menu'));
+ return (b.getAttribute('aria-current')==='true')===held?'':'the More button is '+(held?'not ':'')+'marked current and the page\'s entry is '+(held?'inside its closed menu':'not one it holds')})()`); got != `""` {
+						t.Errorf("at %d px: %s", width, got)
+					}
+					if path == "/glossary" && tb.eval(t, `document.querySelector('.topbar a[href="/glossary"]').getAttribute('aria-current')`) != `"page"` {
+						t.Error("the Glossary does not mark the top bar's link that opens it")
+					}
+				})
+			}
+		}
+	}
+}
+
+// stripFade holds the run's tab strip to its rule: the fade at the strip's right edge starts no further left than the
+// end of the words of the last tab whose words are whole in view, so it lies only over a tab that the edge cuts; the
+// strip does not fade at its end; and where more tabs follow, none is cut and there is room after the last tab, the
+// strip shows its mark in that room.
+const stripFade = `(()=>{const t=document.querySelector('.run-content nav.tabs'),box=t.getBoundingClientRect(),cs=getComputedStyle(t),m=cs.maskImage||cs.webkitMaskImage||'none';
+ const width=m==='none'?0:parseFloat((m.match(/100% - ([\d.]+)px/)||[0,0])[1]),from=box.right-width,more=t.scrollLeft+t.clientWidth<t.scrollWidth-4;
+ const tabs=[...t.children].map(a=>{const r=a.getBoundingClientRect();return {name:a.textContent.trim().replace(/\s+/g,' '),r:r,end:r.right-(parseFloat(getComputedStyle(a).paddingRight)||0)}}),whole=tabs.filter(x=>x.r.left>=box.left-0.5&&x.end<=box.right+0.5),cut=tabs.filter(x=>x.r.left<box.right-0.5&&x.end>box.right+0.5),last=whole[whole.length-1];
+ for(const x of whole)if(x.end>from+0.5)return 'the fade starts at '+from.toFixed(1)+' px and lies over "'+x.name+'", a tab whose words are whole in view (they end at '+x.end.toFixed(1)+' px; the strip at '+box.right.toFixed(1)+')';
+ if(!more&&width>0)return 'the strip fades at its end';
+ if(more&&cut.length&&width<1&&box.right-cut[0].r.left>=2)return 'the tab "'+cut[0].name+'" is cut by the strip\'s edge and does not fade';
+ const mark=t.classList.contains('more-gap')&&cs.backgroundImage!=='none';
+ if(mark&&(cut.length||!more||!last||box.right-last.r.right<6))return 'the mark that more tabs follow has no free room of its own';
+ if(more&&!cut.length&&last&&box.right-last.r.right>=6&&!mark)return 'more tabs follow, the edge cuts none, and the strip shows no mark';
+ return ''})()`
+
+// TestRunTabsFadeOnlyOverACutTabInChrome: on a phone the run's tab strip fades only over a tab that its edge cuts
+// (WCAG 1.4.3: a tab that is whole in view keeps its whole contrast), at rest and wherever the keyboard takes it; and
+// a tab that takes the keyboard's focus comes wholly into view, clear of the fade (2.4.7, 2.4.11). In pictures: the
+// fade changes no pixel of a tab that is whole in view, and that tab's words stand at 4.5:1 or more.
+func TestRunTabsFadeOnlyOverACutTabInChrome(t *testing.T) {
+	_, addr, _ := liveServer(t, fixture(t), 10*time.Second, 30*time.Second)
+	c := placeChrome(t)
+	frame := func(tb *tab) {
+		c.call(t, tb.session, "Runtime.evaluate", map[string]any{"expression": "new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))", "awaitPromise": true})
+	}
+	type rect struct{ X, Y, W, H float64 }
+	picture := func(tb *tab, clip rect) image.Image {
+		var shot struct {
+			Data string `json:"data"`
+		}
+		if err := json.Unmarshal(c.call(t, tb.session, "Page.captureScreenshot", map[string]any{"format": "png", "clip": map[string]any{"x": clip.X, "y": clip.Y, "width": clip.W, "height": clip.H, "scale": 1}}), &shot); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := base64.StdEncoding.DecodeString(shot.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := png.Decode(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return img
+	}
+	lum := func(img image.Image, x, y int) float64 {
+		r, g, b, _ := img.At(x, y).RGBA()
+		lin := func(v uint32) float64 {
+			f := float64(v) / 65535
+			if f <= 0.04045 {
+				return f / 12.92
+			}
+			return math.Pow((f+0.055)/1.055, 2.4)
+		}
+		return 0.2126*lin(r) + 0.7152*lin(g) + 0.0722*lin(b)
+	}
+	for _, width := range []int{320, 360, 390, 430} {
+		for _, scheme := range []string{"light", "dark"} {
+			t.Run(fmt.Sprintf("%d/%s", width, scheme), func(t *testing.T) {
+				tb := sweepTab(t, c, t.Name(), width, 780, scheme)
+				defer c.closeTarget(t, tb.target)
+				c.call(t, tb.session, "Page.navigate", map[string]any{"url": a1URL(addr, "/runs/"+harmRun)})
+				tb.until(t, "the run's tabs", `document.readyState==='complete' && document.querySelectorAll('.run-content nav.tabs a').length>3 && document.fonts.status==='loaded'`)
+				frame(tb)
+				check := func(at string) {
+					t.Helper()
+					a1Tabs := tb.eval(t, stripFade)
+					if a1Tabs != `""` {
+						t.Errorf("%s: %s", at, a1Tabs)
+					}
+					var geo struct {
+						Box   rect
+						Whole []struct {
+							Name string
+							R    rect
+						}
+					}
+					var text string
+					if err := json.Unmarshal([]byte(tb.eval(t, `(()=>{const t=document.querySelector('.run-content nav.tabs'),b=t.getBoundingClientRect(),q=r=>({X:r.left,Y:r.top,W:r.width,H:r.height});return JSON.stringify({Box:q(b),Whole:[...t.children].map(a=>{const r=a.getBoundingClientRect(),cs=getComputedStyle(a),l=parseFloat(cs.paddingLeft)||0,p=parseFloat(cs.paddingRight)||0;return {Name:a.textContent.trim().replace(/\s+/g,' '),R:{X:r.left+l,Y:r.top,W:r.width-l-p,H:r.height}}}).filter(x=>x.R.X>=b.left-0.5&&x.R.X+x.R.W<=b.right+0.5)})})()`)), &text); err != nil {
+						t.Fatal(err)
+					}
+					if err := json.Unmarshal([]byte(text), &geo); err != nil {
+						t.Fatal(err)
+					}
+					shown := picture(tb, geo.Box)
+					tb.eval(t, `document.querySelector('.run-content nav.tabs').style.setProperty('mask-image','none')`)
+					frame(tb)
+					plain := picture(tb, geo.Box)
+					tb.eval(t, `document.querySelector('.run-content nav.tabs').style.removeProperty('mask-image')`)
+					frame(tb)
+					for _, w := range geo.Whole {
+						x0, x1 := int(math.Ceil(w.R.X-geo.Box.X)), int(math.Floor(w.R.X+w.R.W-geo.Box.X))
+						y0, y1 := int(math.Ceil(w.R.Y-geo.Box.Y)), int(math.Floor(w.R.Y+w.R.H-geo.Box.Y))
+						if y1 > shown.Bounds().Dy() {
+							y1 = shown.Bounds().Dy()
+						}
+						ground, best, changed := lum(plain, x0, y0+2), 1.0, 0
+						for x := x0; x < x1; x++ {
+							for y := y0; y < y1; y++ {
+								a, b := lum(shown, x, y), lum(plain, x, y)
+								if math.Abs(a-b) > 0.004 {
+									changed++
+								}
+								hi, lo := math.Max(a, ground), math.Min(a, ground)
+								if ratio := (hi + 0.05) / (lo + 0.05); ratio > best {
+									best = ratio
+								}
+							}
+						}
+						if changed > 0 {
+							t.Errorf("%s: the fade changes %d pixels of %q, a tab whose words are whole in view", at, changed, w.Name)
+						}
+						if best < 4.5 {
+							t.Errorf("%s: the words of %q stand at %.2f:1 at best, under 4.5:1", at, w.Name, best)
+						}
+					}
+				}
+				check("at rest")
+				// The fade follows the strip when the window's width changes under it (a phone turned, a window dragged).
+				for _, w := range []int{width + 40, width} {
+					c.call(t, tb.session, "Emulation.setDeviceMetricsOverride", map[string]any{"width": w, "height": 780, "deviceScaleFactor": 1, "mobile": true})
+					frame(tb)
+					frame(tb)
+					if w != width {
+						check(fmt.Sprintf("after the window grew to %d px", w))
+					}
+				}
+				t.Log("at rest: " + tb.eval(t, `(()=>{const t=document.querySelector('.run-content nav.tabs'),b=t.getBoundingClientRect(),cs=getComputedStyle(t);return 'strip to '+b.right.toFixed(1)+', fade '+cs.getPropertyValue('--fade')+', mark '+t.classList.contains('more-gap')+', tabs '+[...t.children].map(a=>a.textContent.trim().replace(/\s+/g,' ')+' '+a.getBoundingClientRect().left.toFixed(0)+'-'+a.getBoundingClientRect().right.toFixed(0)).join(', ')})()`))
+				tabs := 0
+				if err := json.Unmarshal([]byte(tb.eval(t, `(()=>{const a=document.querySelectorAll('.run-content nav.tabs a');a[0].focus();return a.length})()`)), &tabs); err != nil {
+					t.Fatal(err)
+				}
+				for i := 0; i < tabs; i++ {
+					if i > 0 {
+						for _, typ := range []string{"keyDown", "keyUp"} {
+							c.call(t, tb.session, "Input.dispatchKeyEvent", map[string]any{"type": typ, "key": "Tab", "code": "Tab", "windowsVirtualKeyCode": 9})
+						}
+					}
+					frame(tb)
+					if got := tb.eval(t, `(()=>{const t=document.querySelector('.run-content nav.tabs'),a=document.activeElement,box=t.getBoundingClientRect(),r=a.getBoundingClientRect();if(a.parentElement!==t)return 'the focus left the strip';
+ const m=getComputedStyle(t).maskImage,from=box.right-(m==='none'?0:parseFloat((m.match(/100% - ([\d.]+)px/)||[0,0])[1]));
+ return r.left>=box.left-0.5&&r.right<=from+0.5?'':'the focused tab "'+a.textContent.trim().replace(/\s+/g,' ')+'" lies at '+r.left.toFixed(0)+' to '+r.right.toFixed(0)+' px in a strip that is clear from '+box.left.toFixed(0)+' to '+from.toFixed(0)+' px'})()`); got != `""` {
+						t.Errorf("tab %d with the focus: %s", i+1, got)
+					}
+					check(fmt.Sprintf("with the focus on tab %d", i+1))
+				}
+			})
 		}
 	}
 }

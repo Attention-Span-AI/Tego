@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -14,6 +14,7 @@ import (
 // refuses each of them, as `tego block` does: the launcher matches the file's identity, so a block on one applet of a
 // multi-call program refuses them all. A lone program's flash says nothing more.
 func TestBlockFlashNamesTheFileItMatches(t *testing.T) {
+	t.Parallel()
 	s, c, _ := liveFenceServer(t)
 	bin, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

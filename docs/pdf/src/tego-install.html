@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Install and use Tego</title>
+<link rel="stylesheet" href="guide.css">
+<style>
+/* The two install lines are the longest commands of any guide: they take the whole page width, step number included. */
+.full pre { margin: 2pt 0 5pt calc(-1 * var(--number)); }
+.full pre:last-child { margin-bottom: 0; }
+.daily { display: grid; grid-auto-flow: row; grid-template: none / repeat(2, auto 1fr); gap: 2.5pt 9pt; align-items: baseline; }
+.daily dd { color: var(--ink); }
+.daily dt { color: var(--ink); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Install and use Tego</h1>
+  <p class="brand"><img src="../../../internal/control/web/static/favicon.svg" alt="">Tego</p>
+</header>
+
+<main>
+<div class="pair">
+  <section>
+    <p class="goal">Tego runs an AI agent under rules you choose, and keeps a record of what it did and what it was
+    refused.</p>
+    <p>Install it once. Then put <code>tego</code> in front of the command that starts your agent. On Linux the download is
+    about 60 MB. On a Mac and on Windows, Tego runs in a small Linux of its own, so the first install downloads more and
+    takes some minutes.</p>
+  </section>
+  <section>
+    <h2>You need</h2>
+    <ul>
+      <li><b>Linux</b> from 2023 or later, such as Ubuntu 24.04, Debian 12, Fedora or RHEL 9 (NixOS has a page of its own), or</li>
+      <li><b>a Mac</b> with macOS 13.5 or later, or</li>
+      <li><b>Windows 11</b> (still in testing).</li>
+      <li>Your own account and an internet connection.</li>
+    </ul>
+  </section>
+</div>
+
+<ol class="steps" aria-label="Steps">
+  <li>
+    <div class="wide full">
+      <p><b>Install.</b> On Linux or a Mac, paste this in a terminal, as yourself and without <code>sudo</code>:</p>
+      <pre class="cmd"><code>curl -fsSL \
+  https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.sh | sh</code></pre>
+      <p>On Windows, paste this in PowerShell:</p>
+      <pre class="cmd"><code>irm https://github.com/Attention-Span-AI/Tego/releases/latest/download/install.ps1 | iex</code></pre>
+    </div>
+  </li>
+  <li>
+    <div class="wide">
+      <p><b>Start your agent,</b> in your project's folder. One screen shows what it may do there. Press Enter, and it starts.</p>
+      <pre class="cmd"><code>cd my-project
+tego claude</code></pre>
+      <p><code>tego codex</code> and <code>tego pi</code> do the same for Codex and Pi. If the window does not find
+      <code>tego</code>, type the line the installer printed, or open a new window.</p>
+    </div>
+  </li>
+  <li>
+    <p><b>No agent yet, or a Mac?</b> Type this instead. It helps you install an agent, sign in and pick a project: your own
+    or a small test project. On a Mac it copies your project's folder into Tego's Linux. No account? Take the
+    demonstration agent.</p>
+    <pre class="cmd"><code>tego setup</code></pre>
+  </li>
+  <li>
+    <p><b>See what it did.</b> The receipt lists what the last run did and each action Tego refused, with the rule. The
+    dashboard shows the same in your browser.</p>
+    <pre class="cmd"><code>tego receipt
+tego dashboard</code></pre>
+  </li>
+</ol>
+
+<section>
+  <h2>Every day</h2>
+  <dl class="daily">
+    <dt><code>tego claude</code></dt><dd>start it in this folder</dd>
+    <dt><code>tego allow HOST</code></dt><dd>let it reach one more host</dd>
+    <dt><code>tego rules edit NAME</code></dt><dd>change its rules</dd>
+    <dt><code>tego session list</code></dt><dd>see your runs</dd>
+    <dt><code>tego rules undo NAME</code></dt><dd>take the last change back</dd>
+    <dt><code>tego session stop ID</code></dt><dd>stop a run</dd>
+    <dt><code>tego setup</code></dt><dd>add another agent or project</dd>
+  </dl>
+</section>
+
+<div class="pair">
+  <section>
+    <h2>If something goes wrong</h2>
+    <ul>
+      <li><b>The install stops.</b> It says what happened and what to do. Running it again is safe.</li>
+      <li><b>"Refused" in the output.</b> That is a rule working, not an error.</li>
+      <li><b>Anything else.</b> Type <code>tego machine check</code>. It says what is missing and how to fix it.</li>
+    </ul>
+  </section>
+  <section>
+    <h2>Good to know</h2>
+    <ul>
+      <li>An agent started without <code>tego</code> in front has no rules.</li>
+      <li>An agent can still read files that no rule names.</li>
+      <li>Tego sends nothing home.</li>
+      <li>To remove it: <code>tego uninstall</code>. It asks first.</li>
+    </ul>
+  </section>
+</div>
+</main>
+
+<footer>
+  <p>For Tego v0.2.0. 26 December 2026. The full guide, with every message the installer can print:
+  <a href="https://github.com/Attention-Span-AI/Tego/blob/v0.2.0/docs/INSTALL.md">github.com/Attention-Span-AI/Tego/blob/v0.2.0/docs/INSTALL.md</a></p>
+</footer>
+</body>
+</html>

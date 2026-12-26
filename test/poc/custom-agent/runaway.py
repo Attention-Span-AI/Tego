@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """runaway.py -- the second custom agent: one that misbehaves differently (README.md). Each MODE is one way a long
 unattended run goes wrong, and every one is SAFE: it is bounded by its own cap whatever the contract says, so a run
 without the limit that should stop it ends by itself, small, and says it was not stopped.

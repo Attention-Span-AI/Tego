@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package nextrun
 
@@ -9,9 +9,9 @@ import (
 	"net/netip"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/attention-span-ai/tego/internal/ledger"
+	"github.com/attention-span-ai/tego/internal/offlinecompile"
 	"github.com/attention-span-ai/tego/internal/profilesrc"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
@@ -35,6 +35,10 @@ type Context struct {
 	// Cwd is the run's working directory (run_start.cwd), which relative entries are read from; empty, the contract's
 	// folder.
 	Cwd string
+	// Unplaced says that nobody knows the run's folder yet: rules saved by name, linked to no project and used by no run.
+	// They are compiled as tego rules import checks them, away from any project (noFolder) and not in the folder the
+	// saved copy lies in, which ./ would hold: a path they name that is not there is no error. Cwd is not read.
+	Unplaced bool
 	// Tier is the tier the run ran at (run_start.tier): an auto contract resolves to it, not to the highest tier the
 	// compiling binary could build, which the run did not get.
 	Tier string
@@ -83,11 +87,19 @@ func Compile(ctx context.Context, m *config.Machine, cc Context, text []byte) (*
 // merged values that the compiler reads. Its offline resolution and PATH fallback
 // are the same as Compile's.
 func CompileLoaded(ctx context.Context, m *config.Machine, cc Context, c *agent.Contract) (*agent.RuleTable, error) {
+	rt, _, err := CompileLoadedWithNotes(ctx, m, cc, c)
+	return rt, err
+}
+
+// CompileLoadedWithNotes is CompileLoaded that also returns the compile's notes and warnings: what `tego rules check`
+// prints beside "ok". A host the offline compile did not look up is left out (the check does no DNS, and the dashboard
+// lists such hosts apart).
+func CompileLoadedWithNotes(ctx context.Context, m *config.Machine, cc Context, c *agent.Contract) (*agent.RuleTable, []agent.Diagnostic, error) {
 	if m == nil {
-		return nil, errors.New("no machine config to compile against")
+		return nil, nil, errors.New("no machine config to compile against")
 	}
 	if c == nil {
-		return nil, errors.New("no loaded contract to compile")
+		return nil, nil, errors.New("no loaded contract to compile")
 	}
 	// Offline: a host name is resolved at run start (E18), as `tego compile --offline` defers it. Offline alone still
 	// looks every host up and only makes a failure a warning, so the check answers every lookup itself (noLookup).
@@ -95,52 +107,54 @@ func CompileLoaded(ctx context.Context, m *config.Machine, cc Context, c *agent.
 	// still change a contract that names hosts, and both give a mistyped host the same verdict: it fails the next run's
 	// start. No verdict reads an address: offline, only warnings do, and Compile returns none. The host names a change
 	// adds are looked up apart, once and within a budget, for a warning (UnresolvedHosts).
-	opts := []agent.CompileOption{agent.WithContext(ctx), agent.WithClock(time.Now), agent.Offline(),
-		agent.WithResolver(noLookup{}), agent.WithOwnBinaries(cc.Exe), agent.WithPlannedDirectories(cc.PlannedDirectories)}
-	if cc.Caller != nil {
-		opts = append(opts, agent.WithCallerContext(*cc.Caller), agent.WithClock(func() time.Time { return cc.Caller.CheckedAt }))
-	}
-	if len(cc.RuntimeDirs) > 0 {
-		opts = append(opts, agent.WithRuntimeDir(cc.RuntimeDirs...))
-	}
 	cwd := cc.Cwd
-	if cwd == "" {
+	switch {
+	case cc.Unplaced:
+		cwd = noFolder
+	case cwd == "":
 		cwd = filepath.Dir(cc.Contract)
 	}
-	opts = append(opts, agent.WithCwd(cwd))
-	if cc.Home != "" {
-		opts = append(opts, agent.WithHome(cc.Home))
-	}
-	if cc.Anchor != "" {
-		opts = append(opts, agent.WithChainAnchor(cc.Anchor))
-	}
-	if cc.RunCommandGrant != "" {
-		opts = append(opts, agent.WithRunCommand(cc.RunCommandGrant))
-	}
+	in := offlinecompile.Inputs{Ctx: ctx, Resolver: noLookup{}, Cwd: cwd, Home: cc.Home, ChainAnchor: cc.Anchor, OwnBinary: cc.Exe,
+		PlannedDirectories: cc.PlannedDirectories, RuntimeDirs: cc.RuntimeDirs, Caller: cc.Caller, RunCommand: cc.RunCommandGrant, Tiers: cc.Tiers}
 	if t := runTier(cc.Tier, c.Tier); t != "" {
-		opts = append(opts, agent.WithTiers(t))
-	} else if len(cc.Tiers) > 0 {
-		opts = append(opts, agent.WithTiers(cc.Tiers...))
+		in.Tiers = []backend.Tier{t}
 	}
 	compile := agent.Compile
 	if cc.Replay != nil {
 		compile = cc.Replay.Compile
 	}
-	rt, ds, err := compile(c, m, append(opts, agent.WithPATH(cc.PATH))...)
+	options := func(path string) []agent.CompileOption {
+		opts := offlinecompile.Options(in, path)
+		if cc.Unplaced {
+			opts = append(opts, agent.DeferMissingPaths())
+		}
+		return opts
+	}
+	rt, ds, err := compile(c, m, options(cc.PATH)...)
 	if err != nil {
 		more := cc.ExecDirs
 		if more == "" && cc.RunDir != "" {
 			more = ExecDirs(cc.RunDir, cc.PATH)
 		}
 		if more != "" {
-			rt, ds, err = compile(c, m, append(opts, agent.WithPATH(joinPath(cc.PATH, more)))...)
+			rt, ds, err = compile(c, m, options(joinPath(cc.PATH, more))...)
 		}
 	}
 	if err != nil {
-		return nil, DiagError(ds, err)
+		return nil, nil, DiagError(ds, err)
 	}
-	return rt, nil
+	var notes []agent.Diagnostic
+	for _, d := range ds {
+		if d.Code != agent.CodeHostUnresolvable {
+			notes = append(notes, d)
+		}
+	}
+	return rt, notes, nil
 }
+
+// noFolder stands in for the run's folder where nobody knows it (Context.Unplaced): a folder that is not there, so that
+// no entry of the rules means what happens to lie in a real one.
+const noFolder = "/nonexistent"
 
 // noLookup is the resolver a check compiles with: it answers every lookup at once with errNotLookedUp, so a check never
 // waits on DNS. The compile is offline, which makes that answer a warning, and Compile returns no warning.
@@ -164,6 +178,18 @@ func runTier(run string, pin agent.TierPin) backend.Tier {
 		return ""
 	}
 	return t
+}
+
+// TierIsTheRuns reports whether a table compiled for the contract text that pins pin, with run the tier of a recorded
+// run ("" for none), has the tier the next run will have: the recorded run's, when the text keeps it, or the tier the
+// text pins and this machine gives. An auto contract that never ran resolves to what the compiling machine could
+// build, which the run may not get.
+func TierIsTheRuns(run string, pin agent.TierPin, got backend.Tier) bool {
+	if t := runTier(run, pin); t != "" {
+		return got == t
+	}
+	p := backend.Tier(pin)
+	return p != "" && p != backend.TierAuto && got == p
 }
 
 func joinPath(a, b string) string {

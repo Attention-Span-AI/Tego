@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -12,6 +12,7 @@ import (
 )
 
 func TestAskScopeDoesNotGrantWriteAndKeepsProtectedConfiguration(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	configDir, work, home := filepath.Join(root, "config"), filepath.Join(root, "work"), filepath.Join(root, "home")
 	for _, path := range []string{configDir, work, home, filepath.Join(work, ".claude")} {

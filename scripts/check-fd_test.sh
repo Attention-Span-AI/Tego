@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # check-fd_test.sh — .golangci.yml's ADR 0023 rules against their fixture, scripts/testdata/fdlint (ADR 0023 C3):
 #   1. every primitive A4 forbids is reported once, on its marked line ("want ADR 0023"), and nothing else in the

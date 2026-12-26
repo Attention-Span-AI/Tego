@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/attention-span-ai/tego/internal/platform/whereami"
@@ -27,6 +28,8 @@ const MinLandlockABI = 2
 type Report struct {
 	// BusinessRules is separate from the kernel tier: a tier label proves no exclusive business route.
 	BusinessRules *BusinessRulesStatus `json:"business_rules,omitempty"`
+	// Notes are what features of this build say beside the probes (RegisterNote).
+	Notes []string `json:"notes,omitempty"`
 
 	// PendingWSL names containment proofs that this release has not completed on WSL.
 	// It qualifies readiness, not the measured kernel capabilities or run admission.
@@ -131,10 +134,12 @@ func Run(ctx context.Context, m *config.Machine, require backend.Tier) (*Report,
 	if st.root && pub != nil {
 		st.publishMachine(pub, uid)
 	}
+	st.checkNixStore()
 	r := st.report(m, require)
 	r.noteScope(ctx)
 	r.addMountWarnings(uid)
 	r.addWSLWarnings()
+	r.addNotes(ctx, m)
 	return r, nil
 }
 
@@ -296,7 +301,7 @@ func (r *Report) ExitCode() int {
 // stays after the table, where scripts read it.
 func (r *Report) WriteText(w io.Writer) error {
 	var fold repeatFold
-	if err := writeResults(w, r.Results, r.optionalOff, &fold); err != nil {
+	if err := writeResults(w, offeredResults(r.Results), r.optionalOff, &fold); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintf(w, "\n%s\n", r.summary()); err != nil {
@@ -355,7 +360,10 @@ func (r *Report) WriteText(w io.Writer) error {
 			return fmt.Errorf("doctor: write require: %w", err)
 		}
 	}
-	return writeBusinessRules(w, r.BusinessRules)
+	if err := writeBusinessRules(w, r.BusinessRules); err != nil {
+		return err
+	}
+	return writeNotes(w, r.Notes)
 }
 
 // Verdict is the line for a person who reads only the end of doctor's report, which `tego doctor` writes on stderr
@@ -570,6 +578,15 @@ func optionalTier(id CheckID) backend.Tier {
 	return ""
 }
 
+// offeredResults is rs without the checks that only a tier this edition has not reads (backend.RootLevelsHere): their
+// lines say what to change on the machine for a tier no change would bring. --json keeps every answer.
+func offeredResults(rs []Result) []Result {
+	return slices.DeleteFunc(slices.Clone(rs), func(res Result) bool {
+		t := optionalTier(res.ID)
+		return t != "" && t != backend.TierLandlock && !backend.RootLevelsHere()
+	})
+}
+
 // optionalOff reports whether the failed probe res is printed "off" rather than FAIL: it stands in the way
 // only of a tier above the one this machine reaches, and doctor exits 0 (a tier runs, and --require, when given, is
 // met). On a stock Ubuntu with no BPF LSM at boot, tier bpflsm is an option the machine does not offer, not a broken
@@ -633,6 +650,8 @@ type probeState struct {
 	keyBefore   runCacheKey
 	keyBeforeOK bool
 	keyUnstable bool
+	// bpffs is why a root-tier run's pins have no bpf filesystem to lie in, nil when they have one or it was not asked.
+	bpffs error
 }
 
 // planePin reads the machine's bpf.plane setting; an absent one is auto.

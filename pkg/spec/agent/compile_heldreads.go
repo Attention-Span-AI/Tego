@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -194,7 +194,7 @@ func (k *compiler) heldReads() {
 	if builtIn {
 		b := &fsBuilder{k: k, rules: k.rt.FS}
 		if scopes := b.envNameScopes(envScanRoots(k.rt.ContractPath, k.o.cwd)); len(scopes) > 0 {
-			h.Names = BuiltInEnvEntries(scopes)
+			h.Names = BuiltInEnvEntries(scopes, k.envTemplates...)
 			h.Exempt = b.nameExempts(h.Names)
 		}
 	}
@@ -204,8 +204,8 @@ func (k *compiler) heldReads() {
 }
 
 // nameAliases is HeldReads.Aliases: every other name of each name rule's scope root, by mountAliases' computation
-// (compiler.otherNamesOf, confirmed by device and inode). A root whose other names the table cannot all list refuses
-// the contract, as a deny entry's does (fail closed).
+// (compiler.otherNamesOf, confirmed by device and inode where the root can be looked at). A root whose other names the
+// table cannot all list refuses the contract, as a deny entry's does (fail closed).
 func (k *compiler) nameAliases(h *HeldReads) []NameAlias {
 	mt, err := k.mountTable()
 	if mt == nil || !mt.probed || err != nil {
@@ -229,14 +229,14 @@ func (k *compiler) nameAliases(h *HeldReads) []NameAlias {
 	var out []NameAlias
 	doubt, unsure := "", 0
 	for _, r := range roots {
-		ns, why := k.otherNamesOf(mt, r, true)
+		ns, unconfirmed, why := k.otherNamesOf(mt, r, true)
 		if why != "" {
 			if doubt == "" {
 				doubt = why + " (for " + r + ")"
 			}
 			unsure++
 		}
-		for _, a := range ns {
+		for _, a := range append(ns, unconfirmed...) {
 			if na := (NameAlias{Alias: a.alias, Original: a.original}); !slices.Contains(out, na) {
 				out = append(out, na)
 			}
@@ -259,6 +259,9 @@ func (k *compiler) heldPatterns(builtIn bool) []DenyReadPattern {
 		return slices.Clone(k.rt.DenyReadPatterns)
 	}
 	off := map[string]bool{}
+	for _, p := range k.existingSystemRows() {
+		off["fs."+string(FSDenyRead)+"["+p+"]"] = true
+	}
 	if home := k.o.home; home != "" {
 		for _, rel := range builtInDenyRead {
 			off["fs."+string(FSDenyRead)+"["+filepath.Join(home, rel)+"]"] = true
@@ -291,7 +294,8 @@ func (k *compiler) heldReadsDiagnostics() {
 			}
 			k.ds.warnf(n.Pos, CodeUnenforced, "deny_read %s%s is unenforced in the landlock tier: parent %s%s is writable",
 				n.Path, resolvedNote(n.Path, n.Resolved), n.Write, resolvedNote(n.Write, n.WriteResolved)).
-				fix("pin a root tier, move the secret outside the write entry, or remove fs.reads: direct").only(backend.TierLandlock)
+				fixByLevels("pin a root tier, move the secret outside the write entry, or remove fs.reads: direct",
+					"move the secret outside the write entry, or remove fs.reads: direct").only(backend.TierLandlock)
 		}
 		return
 	}
@@ -303,7 +307,7 @@ func (k *compiler) heldReadsDiagnostics() {
 			"so the open deputy completes every read open, %s; launch-pinned targets stay refused after rename or hard link; "+
 			"a file put at a protected name later is pinned in turn; a change that cannot be followed refuses held reads until restart",
 			n.Path, resolvedNote(n.Path, n.Resolved), n.Write, resolvedNote(n.Write, n.WriteResolved), h.Mode, HeldReadCost).
-			fix("move the secret outside the write entry to read directly, or pin a root tier").only(backend.TierLandlock)
+			fixByLevels("move the secret outside the write entry to read directly, or pin a root tier", "move the secret outside the write entry to read directly").only(backend.TierLandlock)
 	}
 	if h.Mode == ReadsHeld {
 		k.ds.warnf(k.pos("fs.reads"), CodeHeldReads, "fs.reads: held: the open deputy completes every read open of the run at every tier, %s, "+

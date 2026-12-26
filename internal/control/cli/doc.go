@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package cli is tego-control's command line (ADR 0100 (2)): one file per noun, each registering its command from
 // init, a usage generated from the registry and sorted, and a guard that refuses every command at euid 0 or with a
@@ -8,7 +8,7 @@
 //
 // serve checks a run's chain against the anchor ledger.AnchorPath names, the rule tego anchors by; it reads that
 // chain.log and never writes it. It resolves the ledger_root it shows itself, in ledgerRootOf, by the rule the
-// engine's LedgerRoot applies, since it may not import the engine. For an account with no home that root also places
+// engine's LedgerRoot applies (config.ResolveLedgerRoot, which both call), since it may not import the engine. For an account with no home that root also places
 // the chain.log serve reads: the one beside it, where tego anchors the account's runs.
 //
 // The private filesystem-helper mode is dispatched only after the same privilege refusal as ordinary commands.

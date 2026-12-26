@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package askproto is the wire format of a run's ask broker, <ledger_root>/<run>/ask.sock (ADR 0008, ADR 0057,
 // ADR 0100 (7)): the frames a person's client and the broker exchange, the error codes and their sentinel errors,

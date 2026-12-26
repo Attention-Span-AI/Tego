@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -50,9 +50,11 @@ func numberSurfaceFixtures(t *testing.T) []numberFixture {
 		t.Fatal("contract fixture has no selected-rule link")
 	}
 	out = append(out, numberFixture{"surface/selected-rule", getRaw(t, s, c, selected)})
-	routes := newServer(t, routesFixture(t))
-	rc := login(t, routes)
-	out = append(out, numberFixture{"surface/model-routes-preview", getRaw(t, routes, rc, "/routes/preview?run="+harmRun+"&endpoint=api.anthropic.com%3A443&route=local")})
+	if routesTest.fixture != nil {
+		routes := newServer(t, routesTest.fixture(t))
+		rc := login(t, routes)
+		out = append(out, numberFixture{"surface/model-routes-preview", getRaw(t, routes, rc, "/routes/preview?run="+harmRun+"&endpoint=api.anthropic.com%3A443&route=local")})
+	}
 
 	ds, dc, _, dp := detailServer(t)
 	ep := filepath.Join(ds.cfg.Ledger, detailRun, "events.jsonl")
@@ -105,6 +107,8 @@ func numberSurfaceFixtures(t *testing.T) []numberFixture {
 	out = append(out, numberFixture{"surface/rules-preview", getRaw(t, f.s, f.c, "/rules/change/preview?"+q.Encode())})
 	emit("approvals", approvalsData{Now: run.Start, Answered: &answered{Run: run.ID, Agent: numRichAgent, Target: "example.com:443", Op: "connect", Word: "Allowed after 4 s"}})
 	emit("approvals", approvalsData{Now: run.Start, Lost: []ledgerview.Ask{{Run: run.ID, Agent: numRichAgent, AskID: "lost-1", Seq: 7, TS: run.Start, Op: "connect", Target: "example.com:443"}}})
+	emit("approvals", approvalsData{Now: run.Start, Standing: []standingRun{{Run: run.ID, Agent: numRichAgent, More: 2, Rows: []standingRow{
+		{AskID: "q-" + strings.Repeat("a", 32), Allowed: true, What: "connection to example.com:443", Given: "given in " + run.ID + " on 2 Jan 09:14, kept until 9 Jan 09:13"}}}}})
 	emit("rules-change", changeData{Contracts: []rules.ContractRef{{Agent: numRichAgent, Path: "/work/agent12.yaml", Ref: "selected", Runs: 3}}})
 	emit("rules-saved", savedData{Contract: "/work/agent.yaml", Agent: "Counter", Applied: &rules.Applied{Plan: &rules.ChangePlan{Agent: "Counter", Summary: "Remove git", Direction: "narrows", Sentences: []rules.Sentence{{Before: "May run git", After: "Cannot run git"}}, Diff: "- git\n"}}, Headline: "Saved"})
 	empty := newServer(t, t.TempDir())
@@ -115,6 +119,7 @@ func numberSurfaceFixtures(t *testing.T) []numberFixture {
 }
 
 func TestNumberInventoryPageCatalog(t *testing.T) {
+	t.Parallel()
 	seen := map[string]bool{}
 	for _, f := range numberSurfaceFixtures(t) {
 		seen[strings.TrimPrefix(f.name, "surface/")] = true

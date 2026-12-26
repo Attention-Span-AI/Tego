@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -171,6 +171,44 @@ func TestIntegrationUDPPorts(t *testing.T) {
 	}
 	if got := gotDatagram(other, 300*time.Millisecond); got == refused {
 		t.Errorf("the undeclared port received a datagram: %v, want %v: a refused send delivers nothing, and an unrestricted one does", got, !refused)
+	}
+}
+
+// TestIntegrationResolverPort is ADR 0179's resolver port on a real kernel, with no net.allow entry at all. Where the
+// decision allows the run's resolver, a send to port 53 and an ephemeral bind go through; under net.dns.mode: off a send
+// to port 53 is refused like one to any other port (from ABI 10; below it Landlock leaves UDP alone). An unbound
+// socket takes a port at its first send, which the kernel holds to the bind right on port 0: a net.listen list takes
+// that right away unless it declares UDP port 0 (R22), so under one the send is refused (GAPS C57). Nothing need listen
+// on port 53: Landlock decides before the datagram is sent.
+func TestIntegrationResolverPort(t *testing.T) {
+	_, otherPort := listenUDP(t)
+	for _, tc := range []struct {
+		name            string
+		dns             agent.DNSPolicy
+		listen          []agent.ListenRule
+		lookup, binding bool
+	}{
+		{"the run has its resolver", agent.DNSPolicy{Mode: "system"}, nil, true, true},
+		{"the run has its resolver and listen: []", agent.DNSPolicy{Mode: "system"}, []agent.ListenRule{}, false, false},
+		{"the run has its resolver and a listen entry for UDP port 0", agent.DNSPolicy{Mode: "system"},
+			[]agent.ListenRule{{Proto: agent.ProtoUDP}}, true, true},
+		{"mode: off", agent.DNSPolicy{Mode: "off"}, nil, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := tempDir(t)
+			rt := integrationTable(t, root)
+			rt.DNS, rt.Listen = tc.dns, tc.listen
+			h := realPrepare(t, rt)
+			requireRowABI(t, h.abi)
+			fd, _ := h.LandlockRuleset()
+			r := runHelper(t, "net", fd, helperRoot+"="+root, helperUDPDeclared+"="+strconv.Itoa(resolverPort),
+				helperUDPOther+"="+strconv.Itoa(otherPort), helperUDPFixed+"=0")
+			udp := h.abi >= 10
+			wantRefused(t, r, "udp_send_declared", udp && !tc.lookup)
+			wantRefused(t, r, "udp_bind_ephemeral", udp && !tc.binding)
+			wantRefused(t, r, "udp_send_undeclared", udp)
+			wantRefused(t, r, "udp_connect_undeclared", udp)
+		})
 	}
 }
 

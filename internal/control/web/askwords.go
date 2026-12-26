@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -61,12 +61,20 @@ func askVerb(op, rule, hold string) string {
 		// A tools/call Tego's MCP relay holds (ADR 0126 §4); its target is "<server> <tool>".
 		return "call the MCP tool"
 	case "":
-		if hold != "" {
-			return "go on with a held " + hold
+		// The line names no operation: the family that held it says what the agent wants to do.
+		switch hold {
+		case "net", "connect":
+			return "connect to"
+		case "exec":
+			return "run"
+		case "fs", "open":
+			return askVerb("open", rule, "")
+		case "":
+			return "go on"
 		}
-		return "go on"
+		return "go on with a held " + hold
 	}
-	return op
+	return opWords(op, rule)
 }
 
 // askNoun is askVerb as a noun phrase, for "Denied: read of ~/.ssh/id_rsa".
@@ -149,7 +157,7 @@ func who(by string) string {
 		return ""
 	}
 	if strings.HasPrefix(by, "standing:") {
-		return "an earlier answer for the rest of this run"
+		return linewords.StandingBy
 	}
 	f := strings.Fields(by)
 	name, rest := "", []string{}
@@ -180,6 +188,9 @@ func who(by string) string {
 	case "cli", "terminal":
 		return name + ", from a terminal"
 	default:
+		if id, ok := strings.CutPrefix(strings.Join(rest, " "), "cli inside run "); ok {
+			return name + ", from inside run " + id // tego block from the agent's own run (blockVia)
+		}
 		return name + " (" + strings.Join(rest, " ") + ")"
 	}
 }
@@ -244,18 +255,19 @@ func answersOf(snap *ledgerview.Snapshot, n int) []answered {
 			}
 			var p struct {
 				record.AnswerAuthority
-				Approved *bool   `json:"approved"`
-				By       string  `json:"by"`
-				After    float64 `json:"after_s"`
-				Reason   string  `json:"answer_reason"`
-				Op       string  `json:"op"`
-				Rule     string  `json:"ask_rule"`
+				Approved  *bool   `json:"approved"`
+				By        string  `json:"by"`
+				After     float64 `json:"after_s"`
+				Reason    string  `json:"answer_reason"`
+				Alternate string  `json:"alternate"`
+				Op        string  `json:"op"`
+				Rule      string  `json:"ask_rule"`
 			}
-			// A standing answer is Tego repeating a person's "for this run" answer: the person's own is listed.
+			// A standing answer is Tego repeating a person's "always" answer: the person's own is listed.
 			if json.Unmarshal([]byte(e.Raw), &p) != nil || p.Approved == nil || strings.HasPrefix(p.By, "standing:") {
 				continue
 			}
-			word := answerPhrase(*p.Approved, p.Reason, p.By, p.After)
+			word := answerPhrase(*p.Approved, p.Reason, p.By, p.After, p.Alternate)
 			a := record.AnswerAuthorityOf(json.RawMessage(e.Raw), e.RecordMinor, e.LocalFloor)
 			if a.Actor != nil && *p.Approved {
 				word = "approval recorded; operation completion is separate"
@@ -263,7 +275,7 @@ func answersOf(snap *ledgerview.Snapshot, n int) []answered {
 			if a.Actor != nil || a.SystemCause != "" {
 				word += "; " + ledgerview.ApprovalIdentity(a)
 			}
-			out = append(out, answered{Seq: e.Seq, Run: r.ID, Agent: r.Agent, AskID: e.AskID, Op: p.Op, Rule: p.Rule, Target: e.AskTarget(),
+			out = append(out, answered{Seq: e.Seq, Run: r.ID, Agent: r.Agent, AskID: e.AskID, Op: p.Op, Rule: p.Rule, Target: record.AskTargetWords(p.Rule, e.AskTarget()),
 				Word: word, Approved: *p.Approved, Managed: a.Actor != nil,
 				TimedOut:  !*p.Approved && p.Reason == string(record.ReasonAskTimeout),
 				Withdrawn: !*p.Approved && p.By == linewords.WithdrawnBy, TS: e.TS})
@@ -278,7 +290,7 @@ func answersOf(snap *ledgerview.Snapshot, n int) []answered {
 
 // hlAsks is the run page's Highlights Approvals card cut for reading: Head is the asks a person answers or answered
 // (a waiting one first), up to n; More the rest of those; Repeats the asks Tego answered at once from a person's
-// earlier "for this run" answer, which a long run repeats hundreds of times and the card folds under one line.
+// earlier "always" answer, which a long run repeats hundreds of times and the card folds under one line.
 type hlAsks struct {
 	Head, More, Repeats []ledgerview.Approval
 }
@@ -305,9 +317,52 @@ func splitAsks(apps []ledgerview.Approval, n int) hlAsks {
 	return out
 }
 
-// harnessWait is how long an agent's own client waits on a held request before it gives up: Codex's, about 30 s.
-// Other agents' limits are not known here; past the same 30 s the card stops saying they may still be waiting.
+// harnessWait is how long the note on an agent whose limit is not known here says it may still wait: Codex's limit.
 const harnessWait = 30 * time.Second
+
+// clientWait is how long an agent's own client waits on a held action before it gives up: Limit, 0 for none, with what
+// the card says until then (Soon) and after (Late).
+type clientWait struct {
+	Limit      time.Duration
+	Soon, Late string
+}
+
+// anyClient is the note for an agent whose limit is not known.
+var anyClient = clientWait{Limit: harnessWait, Soon: "some agents give up after about 30 s", Late: "some agents give up after about 30 s"}
+
+// clientWaits are the limits that are known, by the run's harness (run_start's harness). Codex: seen in its runs. Claude
+// Code: its documentation gives a command 2 minutes where nothing else is set (BASH_DEFAULT_TIMEOUT_MS), and then can move
+// it to the background, where it still waits for the answer; it stops the command in bare mode or with
+// CLAUDE_CODE_DISABLE_BACKGROUND_TASKS. Pi, 1.6.0 and 1.11.0: its shell tool has no limit but the one the model asks for,
+// and its file tools have none.
+var clientWaits = map[string]clientWait{
+	"codex":       {Limit: harnessWait, Soon: "Codex gives up at about 30 s", Late: "Codex has likely given up"},
+	"claude-code": {Limit: 2 * time.Minute, Soon: claudeCodeWaits, Late: claudeCodeWaits},
+	"pi":          {Soon: "Pi waits for you, unless it gave its command a time limit"},
+}
+
+// claudeCodeWaits holds for both endings of a command that reaches Claude Code's limit: in the background, or stopped.
+const claudeCodeWaits = "Claude Code goes on without a command after about 2 m, and may leave it waiting"
+
+// piToolServer is Pi's limit on a call of a tool server (its mcp.json's timeout has this default), which a held one behind
+// Tego's relay is too.
+var piToolServer = clientWait{Limit: time.Minute, Soon: "Pi gives up on a tool server at about 1 m", Late: "Pi has likely given up"}
+
+// clientWaitOf is the wait of harness for a held action op. The two limits on a command are not a tool server's.
+func clientWaitOf(harness, op string) clientWait {
+	if op == "mcp_tool" {
+		switch harness {
+		case "pi":
+			return piToolServer
+		case "claude-code":
+			return anyClient
+		}
+	}
+	if w, ok := clientWaits[harness]; ok {
+		return w
+	}
+	return anyClient
+}
 
 // askMeta is what the banner, Overview's Waiting on you and the ask card know about a waiting request's run: its
 // harness (whose wait the note names), its home (a path reads ~/.config/telemetry/token, as Highlights shows it)
@@ -347,34 +402,48 @@ func metaOf(v any) askMeta {
 }
 
 // askWait is the note on how long a waiting request is held, as of the page's time. While the agent's own client
-// may still wait (harnessWait after the ask) Text is giveUp's and Late the words live.js puts in its place at LateAt;
-// past it Text is those words already and Late is "".
+// may still wait (clientWait's Limit after the ask) Text says how long and Late is the words live.js puts in its place at
+// LateAt; past it Text is those words already and Late is "". A client with no limit has the one note.
 type askWait struct {
 	Text, Late string
 	LateAt     time.Time
 }
 
-// waitOf is the askWait of a request asked at asked, read at now.
-func waitOf(m askMeta, asked, now time.Time) askWait {
-	late := lateWords(m)
-	at := asked.Add(harnessWait)
+// waitOf is the askWait of a request a, read at now.
+func waitOf(m askMeta, a ledgerview.Ask, now time.Time) askWait {
+	refuses := "; Tego refuses it when its time runs out"
+	if m.Timeout > 0 {
+		refuses = "; Tego refuses it at " + minutes(m.Timeout)
+	}
+	w := clientWaitOf(m.Harness, a.Op)
+	if w.Limit == 0 {
+		return askWait{Text: w.Soon + refuses}
+	}
+	late := w.Late + refuses
+	at := a.TS.Add(w.Limit)
 	if !now.Before(at) {
 		return askWait{Text: late}
 	}
-	return askWait{Text: giveUp(m.Harness), Late: late, LateAt: at}
+	return askWait{Text: w.Soon, Late: late, LateAt: at}
 }
 
-// lateWords is the note once the agent has likely stopped waiting: "Codex has likely given up; Tego refuses it at
-// 5 m". Before it, the card said "Codex gives up at about 30 s" minutes after the fact.
-func lateWords(m askMeta) string {
-	refuses := "Tego refuses it when its time runs out"
-	if m.Timeout > 0 {
-		refuses = "Tego refuses it at " + minutes(m.Timeout)
+// sharedWait is the one wait note of a banner that lists several requests: the note every row would repeat, said once
+// under the rows. It is nil for one request and when the rows' notes differ; each row then keeps its own. Its time
+// is the first row's, the first to change.
+func sharedWait(asks []ledgerview.Ask, metas map[string]askMeta, now time.Time) *askWait {
+	if len(asks) < 2 {
+		return nil
 	}
-	if m.Harness == "codex" {
-		return "Codex has likely given up; " + refuses
+	first := waitOf(metas[asks[0].Run], asks[0], now)
+	for _, a := range asks[1:] {
+		if w := waitOf(metas[a.Run], a, now); w.Text != first.Text || w.Late != first.Late {
+			return nil
+		}
 	}
-	return "some agents give up after about 30 s; " + refuses
+	// One row's note says "it" of its request; under several rows the note speaks of a request.
+	first.Text = strings.ReplaceAll(first.Text, "Tego refuses it", "Tego refuses a request")
+	first.Late = strings.ReplaceAll(first.Late, "Tego refuses it", "Tego refuses a request")
+	return &first
 }
 
 // minutes is a timeout as a person reads it: "5 m" for whole minutes, human's form otherwise.

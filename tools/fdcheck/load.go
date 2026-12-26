@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -40,7 +40,7 @@ type buildConfig struct {
 }
 
 // lintTagSet is the tag set of the tagged lint run and of the KVM suites' binaries (.golangci.yml's build-tags).
-const lintTagSet = "integration,tegobpf,tegotesthooks"
+const lintTagSet = "integration,tegotesthooks"
 
 // mainConfigs are the builds every package is checked under: the two architectures the project ships, each with
 // the lint's tag set (the KVM suites' binaries and the integration tests), with the release binary's (`make
@@ -48,10 +48,8 @@ const lintTagSet = "integration,tegobpf,tegotesthooks"
 // as the binary is built.
 var mainConfigs = []buildConfig{
 	{"linux/amd64 " + lintTagSet, "linux", "amd64", lintTagSet, false},
-	{"linux/amd64 tegobpf", "linux", "amd64", "tegobpf", false},
 	{"linux/amd64", "linux", "amd64", "", false},
 	{"linux/arm64 " + lintTagSet, "linux", "arm64", lintTagSet, false},
-	{"linux/arm64 tegobpf", "linux", "arm64", "tegobpf", false},
 	{"linux/arm64", "linux", "arm64", "", false},
 }
 
@@ -409,6 +407,53 @@ type measured struct {
 	decls     declSet  // each package's declarations, under any configuration (moveCheck)
 }
 
+// worldsAtOnce is how many configurations are checked side by side: each holds the syntax and the types of the tree,
+// about 750 MB of them.
+const worldsAtOnce = 2
+
+// eachWorld type-checks and judges the packages patterns name under each of cs, worldsAtOnce at a time, and hands every
+// world with its findings to use, in cs's order whichever was ready first. The first error in that order ends it.
+func eachWorld(root string, cs []buildConfig, ov overlay, prod Producers, patterns []string, use func(*typedWorld, []Finding)) error {
+	type judged struct {
+		w        *typedWorld
+		findings []Finding
+		err      error
+	}
+	ready := make([]chan judged, len(cs))
+	start := func(i int) {
+		if i >= len(cs) {
+			return
+		}
+		ready[i] = make(chan judged, 1)
+		go func() {
+			w, err := typeCheck(root, cs[i], ov, patterns)
+			if err != nil {
+				ready[i] <- judged{err: err}
+				return
+			}
+			ready[i] <- judged{w: w, findings: analyzeWorld(w, prod)}
+		}()
+	}
+	for i := range worldsAtOnce {
+		start(i)
+	}
+	var failed error
+	for i := range cs {
+		if ready[i] == nil {
+			break // an earlier one failed, and nothing was started after it
+		}
+		switch j := <-ready[i]; {
+		case failed != nil:
+		case j.err != nil:
+			failed = j.err
+		default:
+			use(j.w, j.findings)
+			start(i + worldsAtOnce)
+		}
+	}
+	return failed
+}
+
 // measureFiles type-checks the packages patterns name (the tree: ./...) at root under the main configurations,
 // then under the extra ones for the packages that hold a file of scope the main ones do not build, and returns
 // every finding (a site found under several configurations once) and the files of scope no configuration builds.
@@ -421,7 +466,7 @@ func measureFiles(root string, ov overlay, scope []string, prod Producers, patte
 	for _, f := range scope {
 		judged[f] = true
 	}
-	add := func(w *typedWorld) {
+	add := func(w *typedWorld, findings []Finding) {
 		for _, p := range w.pkgs {
 			for _, n := range p.names {
 				covered[n] = true
@@ -435,7 +480,7 @@ func measureFiles(root string, ov overlay, scope []string, prod Producers, patte
 				}
 			}
 		}
-		for _, f := range analyzeWorld(w, prod) {
+		for _, f := range findings {
 			if !judged[f.File] {
 				continue // a file git does not list (ignored); its package is checked with it, as go builds it
 			}
@@ -445,13 +490,11 @@ func measureFiles(root string, ov overlay, scope []string, prod Producers, patte
 			}
 		}
 	}
-	for _, c := range mainConfigs {
-		w, err := typeCheck(root, c, ov, patterns)
-		if err != nil {
-			return m, err
-		}
-		add(w)
+	if err := eachWorld(root, mainConfigs, ov, prod, patterns, func(w *typedWorld, findings []Finding) {
+		add(w, findings)
 		es.add(w)
+	}); err != nil {
+		return m, err
 	}
 	m.edges = es.lines()
 	uncovered := func() []string {
@@ -483,11 +526,9 @@ func measureFiles(root string, ov overlay, scope []string, prod Producers, patte
 					continue
 				}
 			}
-			w, err := typeCheck(root, c, ov, pkgs)
-			if err != nil {
+			if err := eachWorld(root, []buildConfig{c}, ov, prod, pkgs, add); err != nil {
 				return m, err
 			}
-			add(w)
 		}
 	}
 	m.uncovered = uncovered()

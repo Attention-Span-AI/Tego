@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -107,7 +107,7 @@ func TestFavicon(t *testing.T) {
 	}
 }
 
-// finishRules is a rules file with the four terminal devices, no net and no env keys (both wide open).
+// finishRules is a rules file with the four terminal devices, net: {mode: open} and no env key (both wide open).
 const finishRules = `version: 0
 name: dev-agent
 command: [sh]
@@ -115,12 +115,14 @@ fs:
   write: ["./out/", "/dev/null", "/dev/tty", "/dev/ptmx", "/dev/pts/"]
 exec:
   allow: [sh]
+net: {mode: open}
 `
 
 // TestRulesFoldAndOpen: on the Rules page the terminal devices fold into one row whose expander keeps each device's
 // rule, line and hits; an open default (any address, every variable) is marked Open with a Narrow this link; an
 // allowed rule's chip is neutral, not green; and each rule names its actual enforcement.
 func TestRulesFoldAndOpen(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	src := filepath.Join(f.proj, "dev.yaml")
 	run := "r-aaaaaaaa-0000000000034-devfol"
@@ -137,7 +139,7 @@ func TestRulesFoldAndOpen(t *testing.T) {
 	for _, want := range []string{"Can change terminal devices (4)", "Can change /dev/null", "Can change /dev/tty", "Can change /dev/ptmx",
 		"Can change files in /dev/pts/", "dev.yaml:5", "Can change files in ./out/",
 		`<span class="b b-neutral" title="Wide open: a contract usually narrows this">`, "Can connect to any address",
-		"Gets every variable in your shell, secrets included.", "Narrow this", "#rc-net.allow",
+		"Gets every variable in your shell except those that look like credentials", "Narrow this", "#rc-net.allow",
 		"exceptions named below", `<span class="b b-neutral b-allow">`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("rules page lacks %q", want)
@@ -164,6 +166,7 @@ func TestRulesFoldAndOpen(t *testing.T) {
 // TestRulesDefaultHits: a group's last line counts the run's lines it decided (the lines no rule named, by kind) and
 // links to them in Logs: one exec line on the programs default, two net lines on the network's.
 func TestRulesDefaultHits(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	src := filepath.Join(f.proj, "dhits.yaml")
 	run := "r-aaaaaaaa-0000000000035-dhitsx"
@@ -279,7 +282,7 @@ func TestReceiptFilesTile(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("receipt: %d %s", w.Code, w.Body.String())
 	}
-	const tile = `<span class="rc-k">Files written</span><span class="rc-v">2</span><span class="rc-s">1 new · 1 deleted · 1 renamed</span>`
+	const tile = `<span class="rc-k">Files written</span><span class="rc-v">2</span><span class="rc-s dots"><span>1 new</span><span>1 deleted</span><span>1 renamed</span></span>`
 	if body := w.Body.String(); !strings.Contains(body, tile) {
 		t.Errorf("the files tile is not %s:\n%s", tile, body)
 	}

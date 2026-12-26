@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # The same boundary with the model reached through the forwarder (capture: forwarder). The real interactive Claude
 # Code starts, shows its welcome screen, then exits 1: its startup connectivity check goes directly to

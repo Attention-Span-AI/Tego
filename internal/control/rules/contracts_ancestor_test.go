@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -15,6 +15,7 @@ import (
 // mode, owner), so the view changes with a link above it and again when the folder is put back. The save path does not
 // rely on the view: every plan and write reads the file through the guards (readView's comment).
 func TestContractsViewFollowsAnAncestor(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	up := filepath.Dir(f.proj) // a folder above the contract's own
 	if got := f.ref(t, f.contract); !got.Writable {

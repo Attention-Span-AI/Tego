@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -296,6 +296,9 @@ func tlsMultiLifecycle(t *testing.T, python, mode string) {
 	if len(pending) != len(placed) {
 		t.Fatalf("last holder handed%d jobs, want%d", len(pending), len(placed))
 	}
+	if separate {
+		pairReplacedWhenNobodyHoldsIt(t, root, hash, build, attacher, placed)
+	}
 	for _, j := range pending {
 		if err := detachAfter(j, 0); err != nil {
 			t.Fatal(err)
@@ -305,6 +308,53 @@ func tlsMultiLifecycle(t *testing.T, python, mode string) {
 		t.Fatalf("idle TLS links remain: %v", left)
 	}
 	t.Logf("actual%s: %d libraries, two isolated exchanges, no-ring miss counted, adoption/lifetime/cleanup proved", mode, len(placed))
+}
+
+// pairReplacedWhenNobodyHoldsIt attaches a run without the dispatchers to each library a pair is still pinned on, now
+// that its last run has left: it cannot prove the pair is the build's, the library's lock shows nobody else holds it,
+// and so the pair's links are gone from the kernel and the run's own individual probes are pinned in their place.
+func pairReplacedWhenNobodyHoldsIt(t *testing.T, root, hash, build string,
+	attacher func(*ebpf.Collection) *sharedAttacher, placed map[string][]link.ID) {
+	t.Helper()
+	bare, err := LoadCollection(root, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bare.Close()
+	for _, n := range []string{bpf.ProgSSLMultiEnter, bpf.ProgSSLMultiReturn} {
+		_ = bare.Programs[n].Close()
+		delete(bare.Programs, n)
+	}
+	replaced := 0
+	for _, path := range systemLibraries("/", nil) {
+		id, err := candidateIdentity(path)
+		if err != nil || placed[libKey(id)] == nil {
+			continue
+		}
+		bin, err := readBinary(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probes := probesFor(bin)
+		links, err := attacher(bare).AttachBinary(path, id, probes)
+		if err != nil {
+			t.Fatalf("%s: a pair nobody holds was not replaced: %v", path, err)
+		}
+		now := pinnedLinkIDs(t, build)[libKey(id)]
+		closeProbes(links)
+		if len(now) != len(probes) {
+			t.Errorf("%s: %d links pinned after the replacement, want the %d individual probes", path, len(now), len(probes))
+		}
+		for _, old := range placed[libKey(id)] {
+			if slices.Contains(now, old) {
+				t.Errorf("%s: link %d of the pair is still pinned", path, old)
+			}
+		}
+		replaced++
+	}
+	if replaced == 0 {
+		t.Fatal("no placed library was found to replace the pair of")
+	}
 }
 
 // programID is the kernel's id of one program of a loaded collection.

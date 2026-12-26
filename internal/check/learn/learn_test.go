@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package learn
 
@@ -58,6 +58,47 @@ func TestWritesStayUnderTheWorkspace(t *testing.T) {
 		if !strings.Contains(c, want) {
 			t.Errorf("the proposal lacks %q\n%s", want, c)
 		}
+	}
+	load(t, c)
+}
+
+// TestWritesInASharedTempFolderAreNotAllowedAndTheRunGetsItsOwn (NixOS round 24, case 3): a C build in a Nix dev shell wrote
+// its temporary files in /tmp/nix-shell-1234-0/, outside the workspace. Learn grants nothing there (an entry for a folder
+// every user can write lets the agent write over other programs' files, and the shell's folder has another name next
+// session). It gives the run ./.tego/tmp/ in its place, and says so on the line that lists the shell's folder.
+func TestWritesInASharedTempFolderAreNotAllowedAndTheRunGetsItsOwn(t *testing.T) {
+	r := newRun(t, ws)
+	r.open(ws+"/out/a.o", wronly|creat)
+	r.open("/tmp/nix-shell-1234-0/ccAbC.s", wronly|creat)
+	r.open("/tmp/nix-shell-1234-0/ccAbC.o", wronly|creat)
+	r.open("/etc/passwd", wronly)
+	r.open("/tmp/codex-daemon-1000/sock", wronly|creat)
+	c := r.propose(Options{}).Contract()
+	if got, want := entries(c, "fs"), []string{ws + "/out/", "./.tego/tmp/"}; !slices.Equal(got, want) {
+		t.Errorf("fs.write = %q, want %q\n%s", got, want, c)
+	}
+	var tmpLine, etcLine, userLine string
+	for _, l := range strings.Split(c, "\n") {
+		switch {
+		case strings.Contains(l, "observed, not allowed: writes under /tmp/nix-shell-1234-0/"):
+			tmpLine = l
+		case strings.Contains(l, "observed, not allowed: writes under /tmp/codex-daemon-1000/"):
+			userLine = l
+		case strings.Contains(l, "observed, not allowed: writes under /etc/"):
+			etcLine = l
+		}
+	}
+	for _, want := range []string{"(seen 2 times)", "outside the workspace " + ws, "every user can write", "the next run's folder is another one",
+		"The proposal gives the run ./.tego/tmp/ in its place", "TMPDIR, TMP, TEMP and TEMPDIR in env.set"} {
+		if !strings.Contains(tmpLine, want) {
+			t.Errorf("the line for the shell's temporary folder lacks %q:\n%s", want, tmpLine)
+		}
+	}
+	if !strings.Contains(userLine, "every user can write") || strings.Contains(userLine, "TMPDIR") || strings.Contains(userLine, "next run") {
+		t.Errorf("a per-user folder in /tmp is told it is a session's temporary folder:\n%s", userLine)
+	}
+	if strings.Contains(etcLine, "TMPDIR") {
+		t.Errorf("a folder that is not a temporary folder is told to set TMPDIR:\n%s", etcLine)
 	}
 	load(t, c)
 }
@@ -376,6 +417,9 @@ func TestDangerousSocketsAreNeverAllowed(t *testing.T) {
 		{"podman", "/run/podman/podman.sock"},
 		{"containerd", "/run/containerd/containerd.sock"},
 		{"docker anywhere", "/opt/engine/docker.sock"},
+		{"the Nix daemon", "/nix/var/nix/daemon-socket/socket"},
+		{"the Nix daemon with a moved state directory", "/srv/nix/daemon-socket/socket"},
+		{"the Guix daemon", "/var/guix/daemon-socket/socket"},
 		// These shapes may overlap the enforcing machine's built-ins. With no captured context,
 		// withhold conservatively and explain how to check there.
 		{"an unrelated socket under the runtime directory", "/run/user/1000/some-service/sock"},
@@ -414,12 +458,11 @@ func TestDangerousSocketsAreNeverAllowed(t *testing.T) {
 // entry, and one the run created is marked so.
 func TestOrdinarySocketsAreAllowed(t *testing.T) {
 	r := newRun(t, ws)
-	r.net("unix", "unix:/var/run/nscd/socket")
 	r.net("unix", "unix:"+ws+"/mcp.sock")
 	r.fs(record.FSChmod, ws+"/mcp.sock", "", 0)
 	r.net("unix", "unix:@my-service")
 	c := r.propose(Options{}).Contract()
-	want := []string{"unix:/var/run/nscd/socket", "unix:" + ws + "/mcp.sock", "unix:@my-service"}
+	want := []string{"unix:" + ws + "/mcp.sock", "unix:@my-service"}
 	if got := entries(c, "net"); !slices.Equal(got, want) {
 		t.Errorf("net.allow = %q, want %q\n%s", got, want, c)
 	}
@@ -615,8 +658,12 @@ func TestBoundedMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !p.Truncated || len(l.nets) != maxDistinct || !strings.Contains(p.Contract(), "exceeded learn's bounds") {
+	if !p.Truncated || len(l.nets) != maxDistinct || !strings.Contains(p.render(), "exceeded learn's bounds") {
 		t.Errorf("truncated=%v, %d nets kept", p.Truncated, len(l.nets))
+	}
+	// That many entries are more than a contract may hold, which is not a fault of learn's.
+	if text, err := p.Text(); text != "" || !errors.Is(err, ErrTooLarge) {
+		t.Errorf("a proposal over the size of a contract: %d bytes, %v", len(text), err)
 	}
 }
 
@@ -685,5 +732,80 @@ func TestRecordedBuiltinSocketRefusalRemainsAFact(t *testing.T) {
 	got := p.Contract()
 	if p.Refused != 1 || len(entries(got, "net")) != 0 || !strings.Contains(got, "1 actions the record shows refused") || strings.Contains(got, "may be refused") {
 		t.Fatalf("recorded refusal was weakened or proposed: %s", got)
+	}
+}
+
+// TestNameServiceSocketIsLeftOutAndSaysWhy (ADR 0174 D13): a learned contract never allows the name-service daemon's socket, as it never
+// allows the Nix daemon's. Programs ask it first for every lookup and fall back to their own when it is refused, so the recording cannot
+// say which lookup needed it, and an entry for it lets the run ask the daemon about any user, group or host name (and compile would
+// carry a note on it for as long as the contract lives). Round eight's learned contract held "a useless unix:/var/run/nscd/socket".
+func TestNameServiceSocketIsLeftOutAndSaysWhy(t *testing.T) {
+	for _, sock := range []string{"unix:/var/run/nscd/socket", "unix:/run/nscd/socket", "unix:/var/lib/sss/pipes/nss"} {
+		r := newRun(t, ws)
+		r.net("unix", sock)
+		c := r.propose(Options{}).Contract()
+		if got := entries(c, "net"); len(got) != 0 {
+			t.Fatalf("%s: net.allow = %q, want nothing\n%s", sock, got, c)
+		}
+		for _, want := range []string{"observed, not allowed: " + sock, "name-service daemon's socket", "fall back to their own lookup", "any user, group or host name", "add it by hand"} {
+			if !strings.Contains(c, want) {
+				t.Errorf("%s: the proposal lacks %q\n%s", sock, want, c)
+			}
+		}
+		load(t, c)
+	}
+}
+
+// TestNixDaemonSocketIsLeftOutAndSaysWhy: a learned contract never allows the Nix daemon's socket, as it never allows
+// Docker's, and its output says what the socket would give (round two measured the entry written without a word).
+func TestNixDaemonSocketIsLeftOutAndSaysWhy(t *testing.T) {
+	r := newRun(t, ws)
+	r.net("unix", "unix:/nix/var/nix/daemon-socket/socket")
+	c := r.propose(Options{}).Contract()
+	if got := entries(c, "net"); len(got) != 0 {
+		t.Fatalf("net.allow = %q, want nothing\n%s", got, c)
+	}
+	for _, want := range []string{"observed, not allowed: unix:/nix/var/nix/daemon-socket/socket", "the Nix daemon", "outside the run's rules", "a trusted Nix user is root"} {
+		if !strings.Contains(c, want) {
+			t.Errorf("the proposal lacks %q\n%s", want, c)
+		}
+	}
+	load(t, c)
+}
+
+// TestSessionNameRule: the folder names directly under a shared temporary root that a shell or a build makes for one session
+// (the advice for the temporary folder is printed for them), and the ones that are not.
+func TestSessionNameRule(t *testing.T) {
+	for name, want := range map[string]bool{
+		"nix-shell.jwKfXm":      true, // the dev shell's folder on NixOS 26.11
+		"nix-shell-1234-0":      true,
+		"nix-build-hello.drv-0": true,
+		"tmp.Xy3kQ9aB":          true,
+		"systemd-private-0a1b2c3d4e5f60718293a4b5c6d7e8f9-foo.service-AbC123": true,
+		"pytest-of-tego":    false,
+		"codex-daemon-1000": false,
+		"newroot":           false,
+		"Backup":            false,
+		"my-Backup":         false,
+	} {
+		if got := sessionName(name); got != want {
+			t.Errorf("sessionName(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// TestWritesInTheGuestsDevShellFolderGetTheirOwnFolder: NixOS 26.11's dev shell makes /tmp/nix-shell.jwKfXm (a dot and six
+// random characters), which the first patterns missed.
+func TestWritesInTheGuestsDevShellFolderGetTheirOwnFolder(t *testing.T) {
+	r := newRun(t, ws)
+	r.open("/tmp/nix-shell.jwKfXm/ccAbC.s", wronly|creat)
+	c := r.propose(Options{}).Contract()
+	for _, want := range []string{"writes under /tmp/nix-shell.jwKfXm/", "The proposal gives the run ./.tego/tmp/ in its place", "\nenv:\n  # The run wrote its temporary files in /tmp/nix-shell.jwKfXm,"} {
+		if !strings.Contains(c, want) {
+			t.Errorf("the proposal lacks %q:\n%s", want, c)
+		}
+	}
+	if p := r.propose(Options{}); len(p.Write) != 1 || !strings.Contains(p.Write[0].Note, "it is the only place in the project this entry lets the agent write") {
+		t.Errorf("the entry's note does not say it is the only write entry: %+v", p.Write)
 	}
 }

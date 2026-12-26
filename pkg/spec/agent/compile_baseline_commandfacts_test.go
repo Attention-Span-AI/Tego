@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -144,6 +144,7 @@ func TestBaselineCommandFactsScriptInterpreters(t *testing.T) {
 }
 
 func TestBaselineCommandLoaderCLIConflict(t *testing.T) {
+	t.Parallel()
 	f, _, loader := baselineCommandTable(t, "git push")
 	c := f.load("version: 0\nname: cli-loader\ncommand: [static-tool]\n")
 	m := baselineMachine(t, f, "  exec: {deny: ['git push']}\n")

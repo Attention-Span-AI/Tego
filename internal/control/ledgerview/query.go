@@ -1,19 +1,18 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
 import (
 	"bytes"
 	"path"
-	"runtime"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/attention-span-ai/tego/internal/ledger"
 )
 
 // Filter selects log lines. Empty fields match everything; set fields all apply (AND), and a list field matches a
@@ -77,7 +76,7 @@ const NoStep = -1
 
 // Exclude is what a Filter leaves out: lines that match any entry (the query's -key:value and -word).
 type Exclude struct {
-	Kinds, Verdicts, Rules, Hosts, Runs, Agents, Words, Programs, Targets []string
+	Kinds, Verdicts, Rules, Paths, Hosts, Runs, Agents, Words, Programs, Targets []string
 }
 
 // Row is a log row: one line, or identical refusals (same run, kind, rule, reason and target) folded into one.
@@ -198,7 +197,7 @@ func (f *Filter) plain() bool {
 func (f *Filter) lineFilters() bool {
 	n := &f.Not
 	return len(f.Kinds) > 0 || len(f.Agents) > 0 || f.PID != 0 || len(f.Rules) > 0 || f.PathPrefix != "" ||
-		len(f.Hosts) > 0 || len(f.Steps) > 0 || len(f.Programs) > 0 || len(n.Programs) > 0 || len(f.Targets) > 0 || len(n.Targets) > 0 || f.Source != "" || !f.Since.IsZero() || !f.Until.IsZero() || f.After != "" ||
+		len(f.Hosts) > 0 || len(f.Steps) > 0 || len(f.Programs) > 0 || len(n.Programs) > 0 || len(n.Paths) > 0 || len(f.Targets) > 0 || len(n.Targets) > 0 || f.Source != "" || !f.Since.IsZero() || !f.Until.IsZero() || f.After != "" ||
 		len(f.Words) > 0 || len(n.Kinds) > 0 || len(n.Verdicts) > 0 || len(n.Rules) > 0 || len(n.Hosts) > 0 ||
 		len(n.Agents) > 0 || len(n.Words) > 0 || f.none
 }
@@ -346,22 +345,7 @@ func (m *matcher) warmText(runs []*Run) {
 	if len(todo) < 2 || events < warmMinEvents {
 		return
 	}
-	var next atomic.Int64
-	var wg sync.WaitGroup
-	for range min(runtime.GOMAXPROCS(0), 8, len(todo)) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				i := int(next.Add(1)) - 1
-				if i >= len(todo) {
-					return
-				}
-				todo[i].r.memo.buildHay(todo[i].evs)
-			}
-		}()
-	}
-	wg.Wait()
+	ledger.ForEach(len(todo), func(i int) { todo[i].r.memo.buildHay(todo[i].evs) })
 }
 
 // runMatch is a matcher made ready for one run: the text searches' hits and the path prefix with ~ expanded.
@@ -371,6 +355,8 @@ type runMatch struct {
 	wordHits        [][]bool
 	notHits         [][]bool
 	path            string
+	notPaths        []string // the -path: values, ~ expanded
+	home            string   // the run's home, for a prog: path under ~
 	mirrors         bool
 	progOf          []int32 // the run's program per line, when the filter names programs
 	progWant        []int8  // per program name: 1 wanted, -1 left out, 0 neither
@@ -392,6 +378,16 @@ func (m *matcher) forRun(r *Run) (*runMatch, bool) {
 		}
 		rm.path = home + rest
 	}
+	for _, p := range f.Not.Paths {
+		if rest, ok := strings.CutPrefix(p, "~"); ok {
+			home := RunHome(r)
+			if home == "" {
+				continue // nothing of this run is under ~, so there is nothing to leave out
+			}
+			p = home + rest
+		}
+		rm.notPaths = append(rm.notPaths, p)
+	}
 	if len(m.text) > 0 && !m.perLine {
 		rm.hits = r.textMatches(m.text)
 	}
@@ -399,6 +395,7 @@ func (m *matcher) forRun(r *Run) (*runMatch, bool) {
 		names, paths, of := r.progsFull()
 		rm.progOf, rm.progWant = of, make([]int8, len(names))
 		home := RunHome(r)
+		rm.home = home
 		for k, n := range names {
 			n = strings.ToLower(n)
 			switch {
@@ -433,7 +430,7 @@ func (rm *runMatch) match(i int32, e *Event) (ok, sys bool) {
 	if e.Mirror && !rm.mirrors {
 		return false, false
 	}
-	if !f.matchFields(e) || !rm.matchQuery(e) || !rm.matchProgram(i) {
+	if !f.matchFields(e) || !rm.matchQuery(e) || !rm.matchProgram(i, e) {
 		return false, false
 	}
 	if len(rm.text) > 0 {
@@ -499,13 +496,22 @@ func progWanted(values []string, name, full, home string) bool {
 }
 
 // matchProgram is the prog: key on line i: a line whose program is not known matches no prog: and is never left out.
-func (rm *runMatch) matchProgram(i int32) bool {
+func (rm *runMatch) matchProgram(i int32, e *Event) bool {
 	if rm.progOf == nil {
 		return true
 	}
 	want := int8(0)
 	if p := rm.progOf[i]; p >= 0 {
 		want = rm.progWant[p]
+	}
+	// A refused start ran in its caller; it is also a line of the program it tried to start.
+	if name, full := triedProgram(e); name != "" && want != -1 {
+		switch name = strings.ToLower(name); {
+		case progWanted(rm.f.Not.Programs, name, full, rm.home):
+			want = -1
+		case progWanted(rm.f.Programs, name, full, rm.home):
+			want = 1
+		}
 	}
 	return want == 1 || (want == 0 && len(rm.f.Programs) == 0)
 }
@@ -561,6 +567,9 @@ func (rm *runMatch) matchQuery(e *Event) bool {
 		return false
 	}
 	if rm.path != "" && !pathHas(e, rm.path) {
+		return false
+	}
+	if slices.ContainsFunc(rm.notPaths, func(p string) bool { return pathHas(e, p) }) {
 		return false
 	}
 	if len(f.Targets) > 0 || len(f.Not.Targets) > 0 {
@@ -847,7 +856,45 @@ func (s *Snapshot) Agents() []string {
 // noisePrefixes are the system folders a program reads on its own all the time: its process status, devices,
 // libraries and locale files.
 var noisePrefixes = []string{"/proc/", "/sys/", "/dev/", "/usr/lib/", "/usr/lib64/", "/lib/", "/lib64/",
-	"/usr/share/locale/", "/usr/share/zoneinfo/", "/etc/ld.so."}
+	"/usr/share/locale/", "/usr/share/zoneinfo/", "/etc/ld.so.",
+	"/etc/zoneinfo/", "/etc/static/"} // the last two are NixOS's: its time zones, and the links that make up /etc
+
+// storeNoiseDirs are the folders of a Nix package that hold only what a program loads on its own, under
+// /nix/store/<hash>-<name>/. A bare /nix/store/ prefix would hide the programs and scripts an agent read.
+var storeNoiseDirs = []string{"lib/", "lib64/", "share/locale/", "share/zoneinfo/"}
+
+// nixStoreNoise reports whether target is a library, locale or time-zone file inside a Nix package. The path must be
+// clean, so "lib/../bin/curl" is not one.
+func nixStoreNoise(target string) bool {
+	rest, ok := strings.CutPrefix(target, "/nix/store/")
+	if !ok || path.Clean(target) != target {
+		return false
+	}
+	pkg, within, ok := strings.Cut(rest, "/")
+	if !ok || !nixStoreName(pkg) {
+		return false
+	}
+	for _, d := range storeNoiseDirs {
+		if strings.HasPrefix(within, d) {
+			return true
+		}
+	}
+	return false
+}
+
+// nixStoreName reports whether name is a store entry's: 32 characters of Nix's base-32 alphabet, a dash, a name.
+func nixStoreName(name string) bool {
+	const alphabet = "0123456789abcdfghijklmnpqrsvwxyz"
+	if len(name) < 34 || name[32] != '-' {
+		return false
+	}
+	for _, c := range name[:32] {
+		if !strings.ContainsRune(alphabet, c) {
+			return false
+		}
+	}
+	return true
+}
 
 // SystemNoise reports whether e is an allowed plain read under one of noisePrefixes: the Logs page hides these unless
 // asked to show them (Filter.HideNoise). A refused line is never noise (a refused action is kind fs too, with its
@@ -864,7 +911,7 @@ func SystemNoise(e *Event) bool {
 			return true
 		}
 	}
-	return false
+	return nixStoreNoise(e.Target)
 }
 
 // hostIn reports whether a line's host is one a filter names. A filter names an address with its zone to mean that

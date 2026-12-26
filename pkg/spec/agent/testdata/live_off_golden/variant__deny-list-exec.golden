@@ -1,7 +1,9 @@
 load:
-warning: $STARTER/deny-list-exec/agent.yaml:5:34: deny_read: [] disables the built-in list (~/.ssh, ~/.aws, ~/.netrc, ~/.gnupg, npm/git/gh/docker/kube/gcloud credentials, browser profiles, .env files) [deny-read-disabled]
+warning: $STARTER/deny-list-exec/agent.yaml:5:34: deny_read: [] disables the built-in list (~/.ssh, ~/.aws, ~/.netrc, ~/.gnupg, npm/git/gh/docker/kube/gcloud credentials, browser profiles, .env files, and the places a secret manager decrypts to when they exist: /run/secrets, /run/agenix, /run/keys, /var/lib/sops-nix, their .d folders and the per-user ones under /run/user/<uid>) [deny-read-disabled]
   fix: remove deny_read: to keep the built-in list
 compile:
+warning: $STARTER/deny-list-exec/agent.yaml:1: this contract sets neither limits.pids nor limits.memory: a process tree that keeps multiplying, or a program that eats the machine's memory, is bounded only by the machine [limits-unbounded]
+  fix: add a limits: block with pids and memory (`tego setup` writes pids: 4096 and three quarters of the machine's memory), or set a ceiling in the machine config
 warning: $STARTER/deny-list-exec/agent.yaml:6:7: command rules read every image's #! line: at tier landlock, run unprivileged, the supervisor reads as the agent's user, so every exec of an image that user cannot read (an execute-only file, such as RHEL's sudo, mode 4111) is refused image-unreadable with EACCES, even an image no rule names (ADR 0048 R13); a supervisor running as root (sudo tego run, tiers cgroup and bpflsm) reads every image on a local file system, but an NFS export with root_squash serves it as the anonymous user and a FUSE mount without allow_other or allow_root refuses it [exec-rule-coverage]
   fix: make such images readable by the agent's user, or run at a root tier
 warning: $STARTER/deny-list-exec/agent.yaml:6:7: exec: is a deny-list beside fs.write: the agent can write files and run them; a copy of git under another name is not git to these rules, and neither is a copy run from a memfd or from a file it deleted [exec-rule-coverage]
@@ -82,6 +84,7 @@ table:
   "AskConfig": null,
   "AskDenyWrite": null,
   "AskReadRelaxes": null,
+  "BuiltInRows": null,
   "Builtins": {
    "IPCDirs": [
     "/tmp/tmux-4242",
@@ -285,6 +288,7 @@ table:
    },
    "Env": {
     "Deny": null,
+    "Keep": null,
     "Mask": null,
     "Pass": [
      "PATH",
@@ -455,6 +459,14 @@ table:
     "Rule": "fs.deny_read[$HOME/.gemini/mcp-oauth-tokens.json]"
    },
    {
+    "Pattern": "$HOME/.pi/agent/auth.json",
+    "Rule": "fs.deny_read[$HOME/.pi/agent/auth.json]"
+   },
+   {
+    "Pattern": "$HOME/.pi/agent/mcp-auth.json",
+    "Rule": "fs.deny_read[$HOME/.pi/agent/mcp-auth.json]"
+   },
+   {
     "Pattern": "$HOME/.copilot/config.json",
     "Rule": "fs.deny_read[$HOME/.copilot/config.json]"
    },
@@ -579,8 +591,24 @@ table:
     "Rule": "fs.deny_read[$HOME/.oci]"
    },
    {
+    "Pattern": "$HOME/.config/sops/age",
+    "Rule": "fs.deny_read[$HOME/.config/sops/age]"
+   },
+   {
+    "Pattern": "$HOME/.config/sops-nix/secrets",
+    "Rule": "fs.deny_read[$HOME/.config/sops-nix/secrets]"
+   },
+   {
     "Pattern": "$HOME/.config/tego/agent.env",
     "Rule": "fs.deny_read[$HOME/.config/tego/agent.env]"
+   },
+   {
+    "Pattern": "$HOME/.local/share/tego/codex-chatgpt",
+    "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-chatgpt]"
+   },
+   {
+    "Pattern": "$HOME/.local/share/tego/codex-api-key",
+    "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-api-key]"
    },
    {
     "Pattern": "$HOME/.mozilla/firefox",
@@ -1170,6 +1198,8 @@ table:
    "PATH",
    "HOME"
   ],
+  "EnvKeep": null,
+  "EnvWhole": false,
   "Exec": [
    {
     "Basename": "python3",

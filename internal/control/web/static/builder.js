@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 /* Server forms remain the source of truth. The enhancement refreshes only a compiled preview. */
 (() => {
   'use strict';
@@ -28,7 +28,9 @@
     form.addEventListener('focusin', e => {
       if (matchMedia('(max-width:600px)').matches) e.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     });
-    form.addEventListener('input', () => {
+    form.addEventListener('input', e => {
+      // The "I checked this text" box confirms the text just checked: ticking it changes nothing to check again.
+      if (e.target.name === 'ack') return;
       dirty = true; invalidatePreview();
       document.querySelectorAll('#builder-save button, #builder-change-save button[value=save]').forEach(b => { b.disabled = true; });
     });

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package claudecode
 
@@ -47,7 +47,7 @@ func told(t *testing.T, outputs []string) (listed map[string]int, notListed uint
 		if out == "" {
 			continue
 		}
-		for _, line := range strings.Split(strings.TrimSuffix(context(t, out, EventPostToolUse), "\n"), "\n") {
+		for _, line := range strings.Split(strings.TrimSuffix(additionalContext(t, out, EventPostToolUse), "\n"), "\n") {
 			switch {
 			case strings.HasPrefix(line, "Tego, "), strings.HasPrefix(line, "Scope: "):
 			case strings.HasPrefix(line, "- "):

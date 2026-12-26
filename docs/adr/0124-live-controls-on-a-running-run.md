@@ -23,8 +23,8 @@ effect, what is recorded, and what they cannot promise.
    `run-paused`, `run-resumed`, `pause-failed` or `resume-failed`, carrying `live_block` or `live_control
    {op, by, serial, at}` (record minor 24, `spec/record/v1/README.md`). Nothing writes the kernel state on the
    launcher's behalf, so the ledger line and the effect cannot disagree about which change took.
-2. **Pause is the run's own cgroup freezer.** The launcher writes `cgroup.freeze` of the run's `run-<id>.scope`
-   and nothing above it, and writes `run-paused` only after `cgroup.events` says `frozen 1`. A freeze it cannot
+2. **Pause is the run's own cgroup freezer.** The launcher writes `cgroup.freeze` of the run's `agent/` leaf, under its
+   `run-<id>.scope` (the scope itself for an adopted run, ADR 0161), and nothing above it, and writes `run-paused` only after `cgroup.events` says `frozen 1`. A freeze it cannot
    apply writes `pause-failed` (the agent keeps running) and is retried with backoff until withdrawn. A run whose
    request waits for a person cannot be frozen (the waiting thread sits in the kernel), so the dashboard offers no
    Pause then. `tego stop` thaws first, so SIGTERM reaches a handler; a run that ends paused is thawed with no
@@ -394,6 +394,21 @@ how it ended follows. When the second line cannot be written, the first stays, a
 end not recorded, which is the truth, and the answer says the outcome is missing. A begun line is replaced in History by the
 line that finishes it (`rulefile.Fold`).
 
+**An answer that does not come (added 2026-12-24).** The write is made by a helper process with a time limit, and the overlay
+is renamed into place before the helper answers, so on a busy disk a block can be in force whose answer is lost
+(`runact.ErrNoAnswer`). Such a placement, lift or putting back is not said to have failed: its begun line stays the
+journal's word, and the page asks the run's overlay each time it is shown. It shows the block with its state when the run
+holds it, says that no answer came when it does not, and "Not known" when the overlay cannot be read. The Undo cannot show
+that the change made the block, so it leaves it in force and says so.
+The same holds for every write the dashboard makes with a helper or a time limit: a save, an undo or a new contract
+(`rules.LostAnswer`), Apply now, and an answer to a held request. No page says that such a write failed. A save, an undo
+and a new contract go to a page that reads the contract file and its history in its own request, each time it is shown
+(`rules.Service.Became`): the journal entry with the texts of that write, made since it was asked, is the evidence, and the
+file's own text where the journal has no line. The same change confirmed in another window a moment earlier is found by that
+window's entry, while no later one follows it. A change that is there is shown as saved, with its Undo; one that is not is
+said not to be there now, with the words to look again before a second save; "Not known" when they cannot be read. A write is
+never asked again by itself. A helper that never started changed nothing, and that is said as before.
+
 **Older readers.** The journal stays at version 1, the record at minor 41, and every new outcome field (`by`, `serial`,
 `held`, `pending`) is optional (`internal/rulefile/doc.go`, "Live outcomes and older readers"). A tego that knows only
 `run`, `block`, `ok`, `err` and `lift` reads a new line as follows: a placement (by a change or a Redo) as placed, which
@@ -481,7 +496,7 @@ in the kernel, on the objects the block's path names when it lands.
    the plane's root-test budget grows by 8,000 for it (ADR 0024, verifier budget amendment 2026-11-21).
 5. **Bound and overflow.** A block the plane cannot hold whole (the map full, a path the walk budget cannot resolve, a
    descriptor that cannot be opened, a mount point beneath a target that cannot be opened (one gone since Prepare holds
-   nothing), other names of the file the mount table could not list in full, more than `TEGO_PLANE_BLOCK_ID_MAX`, 16383,
+   nothing), other names of the file the mount table could not list in full, more than `TEGO_PLANE_BLOCK_ID_MAX`, 8191,
    ids in a run) sets the slot state's overflow bit for its class
    (read, write): every plane-decided action of that class is then refused under the block's rule, so the block is
    in force, broader than asked, never narrower. The bit is cleared only after every row it stood for is in.
@@ -608,3 +623,54 @@ how many instants a row holds, and this note amends the item and the residual ab
    `live-plane-clock` mark; a run of an earlier build is judged as before.
 
 A differential oracle holds the userspace rows to the supervisor's matcher (`liveblock_plane_oracle_test.go`).
+
+## Amendment 2026-12-24: a watched run's block says "marked"
+
+Old: `tego block` on a `tego watch` run printed `<run>: blocked live.block[...]` and said on the next line that nothing
+is enforced there. The first line was kept so for scripts that read it.
+
+New: its first line reads `<run>: marked live.block[...]`, or `already marked`. Nothing is refused on that run, and the
+first word now says so. A script that reads the second word of that line must take `marked` too. An enforcing run's
+line is unchanged, and no contract changes.
+
+## Amendment 2026-12-24: Block now offers reads and changes
+
+Old: the run page's Block now form offered a program, a destination, or a file or folder; a block on a path's reads
+only or changes only was placed from the Rules page or with `tego block`.
+
+New: the form offers "Reads of" and "Changes to" too, with the same checks as `tego block`: a read block is refused
+on a run whose reads are not seen. No contract changes.
+
+The line after the button claims no more than the run enforces. On a run whose kernel decides file changes and whose
+launcher holds no blocks there, a path or changes block says "Partly in force" and names the changes it does not cover,
+as `tego block` does; a second block and a permanent one say it too. Old: it said the path was blocked. A second block
+on a watched run says "already marked". The line after a read block no longer says that changing still works, since a
+read block also refuses renames and links.
+
+## Amendment 2026-12-24: `live_blocks` counts the blocks in force
+
+Old: `live_blocks` in `tego rules <run> --json` was every block the run's overlay held: one waiting for the launcher,
+one past its time limit, a watched run's marks and an ended run's blocks included.
+
+New: it counts the blocks that refuse something now. A script that reads it as the number of blocks a person placed
+counts the entries of the view's live group (a running run) or `ended_live` (an ended one). No contract changes.
+
+## Amendment 2026-12-24: the record's check holds live blocks to revision 21
+
+Old: `Event.ValidateAt` accepted a `live.block[...]` rule of kind exec, net, path or name, and a gap's `live_block`, in a
+ledger below revision 21, which has neither. Only the kinds of revision 24 were held to their revision.
+
+New: both are refused there, `[below-minor]`. Every released build that writes them writes revision 29 or later, so no
+record a release wrote is refused. A reader that meets a hand-made ledger below 21 with such a line now reports it. No
+contract changes.
+
+## Amendment 2026-12-24: a program folder written through a link
+
+Old: `tego block <run> exec /opt/link/`, where `/opt/link` leads to `/data/tools`, refused a program by the name under
+`/opt/link/`. A program started by its own path under `/data/tools/` was not refused.
+
+New: the writer resolves the folder once, as it resolves a path block's value, and the block refuses the programs of
+both folders under the rule `live.block[exec:/opt/link/]`. `tego block` and the dashboard name both folders in their
+answer, as for a path block. The overlay keeps the real folder as `real`, at version 8, and only for a run whose
+launcher made the `live-exec-real` mark. A run started by an older tego keeps the value alone, and the writer names the
+folder left uncovered. No contract changes.

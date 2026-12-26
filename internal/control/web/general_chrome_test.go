@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
@@ -52,8 +52,8 @@ func TestGeneralSourceInChrome(t *testing.T) {
 					target := srv.URL + "/rules?state=" + state + "&case=" + url.QueryEscape(name)
 					c.call(t, tb.session, "Page.navigate", map[string]any{"url": target})
 					tb.until(t, name, `location.href === `+strconv.Quote(target)+` && document.readyState === 'complete' && document.fonts.status === 'loaded' && document.querySelector('.general-contract') !== null`)
-					// Expand decisive provenance with the browser's normal details element.
-					tb.eval(t, `document.querySelector('.general-contract details').open=true`)
+					// Expand decisive provenance with the browser's normal details element, and on a phone the fold it stands in.
+					tb.eval(t, `document.querySelectorAll('.general-contract details').forEach(d=>d.open=true)`)
 					if got := tb.eval(t, `document.documentElement.scrollWidth <= window.innerWidth`); got != "true" {
 						t.Errorf("%s: horizontal scroll", name)
 					}
@@ -63,7 +63,7 @@ func TestGeneralSourceInChrome(t *testing.T) {
 					if got := tb.eval(t, `document.querySelector('.general-contract').innerText.includes('`+shownStateWord(state)+`')`); got != "true" {
 						t.Errorf("%s: wrong state", name)
 					}
-					if got := tb.eval(t, `document.querySelector('.general-contract summary').getBoundingClientRect().height >= 30`); got != "true" {
+					if got := tb.eval(t, `document.querySelector('.general-contract .general-sources > summary').getBoundingClientRect().height >= 30`); got != "true" {
 						t.Errorf("%s: provenance control collapsed", name)
 					}
 				}

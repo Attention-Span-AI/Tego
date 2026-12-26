@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package mcptools is the run's live MCP tool overlay and its tools-seen file (ADR 0126 §4): the two files a person
 // (through `tego mcp` or the dashboard's MCP tools page) and the run's MCP relay share. The overlay,
@@ -11,6 +11,6 @@
 // is a person's, never the agent's. Writes are a read-modify-write under a lock file with an atomic rename (the
 // internal/liveblock pattern, copied rather than imported, so this leaf links neither binary's other packages).
 //
-// Imports: the standard library, golang.org/x/sys/unix and internal/platform/sys (descriptor leases, ADR 0023).
+// Imports: the standard library, golang.org/x/sys/unix, internal/platform/sys (descriptor leases, ADR 0023) and internal/platform/beneath (the writers open beneath the run folder they hold).
 // Must not import: internal/runtime, internal/control, internal/liveblock, pkg/spec.
 package mcptools

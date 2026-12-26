@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # A detached part beneath an fs.ask scope. Root tiers refuse startup before an actor or allow-once request exists,
 # for both rename and exchange. Landlock keeps its normal timeout refusal; it has no listener startup check.
 version: 2

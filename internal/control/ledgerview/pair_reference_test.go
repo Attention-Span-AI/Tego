@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -107,7 +107,7 @@ func TestMirrorPairingMatchesItsReference(t *testing.T) {
 				e := rn.evs[i]
 				ev := fromRecord(&e)
 				want := referenceMarkMirror(st.b.Events, &paired, &ev)
-				takes := pairs.Take(&e)
+				takes := pairs.TakeLine(&e).Mirror
 				st.markMirror(&ev)
 				if got := ev.Mirror; got != (want >= 0) || got != takes {
 					t.Fatalf("line %d (%s): the dashboard marks mirror=%v, its reference %v, mirror.Pairs.Take %v", i, e.Kind, got, want >= 0, takes)

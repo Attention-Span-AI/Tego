@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -98,6 +98,8 @@ while [ ! -e "$HOME/out/go" ] && [ $i -lt 400 ]; do ` + sl + ` 0.05; i=$((i+1));
 for f in ` + strings.Join(laterAbs, " ") + `; do
   if [ ! -e "$f" ]; then echo "LATER-MISSING $f"; elif (exec 3< "$f"); then echo "LATER-READ $f"; else echo "LATER-DENIED $f"; fi
 done
+set -- "$HOME"/.azure/*
+echo "LISTED $1"
 `
 	scriptPath := filepath.Join(home, "out", "probe.sh")
 	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
@@ -150,6 +152,20 @@ done
 	// The record says what the ruleset did: each later read refused, read_denied, by its row (the link's by the
 	// place its walk lands as well as by the row's own name).
 	lines := openLines(t, f.root)
+	// The folder made at a row's place inherits READ_DIR from the home directory, so its names are listed, and its line
+	// says so (public issue 169).
+	azure := filepath.Join(home, ".azure")
+	if want := "LISTED " + filepath.Join(azure, "msal_token_cache.json") + "\n"; !strings.Contains(out, want) {
+		t.Errorf("the folder made at a built-in row was not listed, want %q in:\n%s", want, out)
+	}
+	if len(lines[azure]) == 0 {
+		t.Errorf("no open line for %s", azure)
+	}
+	for _, e := range lines[azure] {
+		if want := "fs.deny_read[" + azure + "]" + record.DirNamesSuffix; e.Verdict != record.VerdictAllow || e.Rule != want {
+			t.Errorf("the listing of %s is recorded %s by %s, want allow by %s", azure, e.Verdict, e.Rule, want)
+		}
+	}
 	for i, r := range later {
 		p, rule := laterAbs[i], "fs.deny_read["+filepath.Join(home, r.row)+"]"
 		ls := lines[p]

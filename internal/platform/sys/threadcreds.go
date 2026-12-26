@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package sys
 
@@ -24,8 +24,9 @@ var ErrCredentials = errors.New("sys: task credentials")
 // walk and of the socket inode read the filesystem ids and the supplementary groups; a stream listener's
 // SO_PEERCRED reports the effective ids; and CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH in the effective set
 // bypass the DAC checks. The real and saved ids take part in none of those, which is what lets RunAs keep
-// them (see there).
+// them (see there): only a signal is judged by them (MaySignal).
 type TaskCreds struct {
+	RUID, SUID   uint32
 	EUID, EGID   uint32
 	FSUID, FSGID uint32
 	// Groups is the supplementary group list, sorted.
@@ -38,6 +39,14 @@ type TaskCreds struct {
 func (c TaskCreds) Equal(o TaskCreds) bool {
 	return c.EUID == o.EUID && c.EGID == o.EGID && c.FSUID == o.FSUID && c.FSGID == o.FSGID &&
 		c.CapEff == o.CapEff && slices.Equal(c.Groups, o.Groups)
+}
+
+// MaySignal reports whether the kernel lets a task holding c send a signal to one holding to (kill(2), "Permissions"):
+// CAP_KILL, or the sender's real or effective user is the receiver's real or saved one. It does not compare their user
+// namespaces: CAP_KILL held in one beneath the receiver's counts here and not to the kernel.
+func (c TaskCreds) MaySignal(to TaskCreds) bool {
+	return c.CapEff&(1<<unix.CAP_KILL) != 0 ||
+		c.RUID == to.RUID || c.RUID == to.SUID || c.EUID == to.RUID || c.EUID == to.SUID
 }
 
 // ReadTaskCreds reads /proc/<tid>/status. tid may name any thread, not only a thread-group leader:
@@ -89,7 +98,7 @@ func ParseStatusCreds(b []byte) (TaskCreds, error) {
 				ids[i] = uint32(n)
 			}
 			if key == "Uid" {
-				c.EUID, c.FSUID = ids[1], ids[3]
+				c.RUID, c.EUID, c.SUID, c.FSUID = ids[0], ids[1], ids[2], ids[3]
 			} else {
 				c.EGID, c.FSGID = ids[1], ids[3]
 			}
@@ -138,10 +147,11 @@ func ParseStatusCreds(b []byte) (TaskCreds, error) {
 // A euid change from 0 clears the effective capability set and keeps the permitted one, since a saved id is
 // still 0 (capabilities(7), "Effect of user ID changes on capabilities"); what the thread still holds in
 // its effective set is then narrowed to want.CapEff with capset. The kernel also resets the process's
-// dumpable flag to fs.suid_dumpable when a thread's effective or filesystem ids change (commit_creds), which
-// makes the whole process undumpable for good; that closes /proc/<pid> and ptrace to anyone but root, and
-// nothing in this process reads its own /proc through a path the flag guards. A filesystem id that differs
-// from the effective one is not reproduced: it is refused.
+// dumpable flag to fs.suid_dumpable when a thread's effective or filesystem ids change (commit_creds). That is 0
+// by default and 1 or 2 on some hosts, so the thread sets it to 0 again before it runs fn (MakeUndumpable), which
+// may take a secret into this memory. The whole process stays undumpable for good; that closes /proc/<pid> and
+// ptrace to anyone but root, and nothing in this process reads its own /proc through a path the flag guards. A
+// filesystem id that differs from the effective one is not reproduced: it is refused.
 func RunAs(want TaskCreds, fn func()) error {
 	have, err := ThreadCreds()
 	if err != nil {
@@ -194,10 +204,18 @@ func runLockedAs(want TaskCreds, fn func(), done chan<- runResult) {
 		}
 		done <- res
 	}()
-	if res.err = assume(want); res.err == nil {
-		fn()
+	if res.err = takeCreds(want); res.err != nil {
+		return
 	}
+	if err := MakeUndumpable(); err != nil {
+		res.err = fmt.Errorf("%w: %w", ErrCredentials, err)
+		return
+	}
+	fn()
 }
+
+// takeCreds is assume; a test without root replaces it.
+var takeCreds = assume
 
 // assume gives the calling, locked thread want's groups and effective ids, narrows its effective
 // capabilities to want's, and reads the result back rather than trusting the calls' return values.

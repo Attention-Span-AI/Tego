@@ -1,5 +1,2 @@
-    Agent       tego-sample · python3
-    Project     ~/tego-sample
-    Rules       Base development
-    Rules file  ~/.config/tego/agents/tego-sample.yaml
-    Dashboard   tego dashboard opens it
+    Dashboard   tego dashboard prints the link to open
+

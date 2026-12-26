@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -14,6 +14,7 @@ import (
 // Mount identity cannot identify a FUSE mirror as the same data. A visible FUSE
 // mount gets a warning, rather than a guessed refusal or a protection claim.
 func TestCompileWarnsAboutVisibleFUSEMounts(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	profiles := filepath.Join(f.root, "profiles")
 	mirror := filepath.Join(f.project, "out", "mirror")

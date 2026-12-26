@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulesview
 
@@ -34,11 +34,9 @@ type Pending struct {
 	// from other bytes (a copy put back with its own older time, a change while the run was starting). The next run
 	// gets the file's rules all the same. Set only from a comparison, so never with Unchecked.
 	Differs bool `json:"differs,omitempty"`
+	// Extends: with Differs, the file extends a profile, so a change there may be why.
+	Extends bool `json:"extends,omitempty"`
 }
-
-// editSlack is how much later than the newest journaled write the file's mtime may be and still be that write: the
-// journal line is appended after the rename that set the mtime.
-const editSlack = 2 * time.Second
 
 // pendingOf is the Pending of a run that started at started under the ledger root root, whose rules file is path
 // and checkSource found src. A file that still loads to the run's contract_hash has nothing pending, even when the
@@ -56,13 +54,13 @@ func pendingOf(root, path string, started time.Time, src source) *Pending {
 		byID[e.ID] = e
 	}
 	since := func(e rulefile.Entry) bool { return e.At.After(started) }
-	var newest time.Time
+	var newest rulefile.Entry
 	for i := len(hist) - 1; i >= 0; i-- {
 		e := hist[i]
 		if !since(e) || (e.Op != rulefile.OpChange && e.Op != rulefile.OpRevert) {
 			continue
 		}
-		newest = e.At // every journaled write since the start, shown or not, accounts for the file's time
+		newest = e // every journaled write since the start, shown or not, accounts for the text it wrote
 		if e.UndoneBy != "" {
 			continue // undone since: not what the next run gets
 		}
@@ -74,7 +72,8 @@ func pendingOf(root, path string, started time.Time, src source) *Pending {
 		}
 		p.Changes = append(p.Changes, e)
 	}
-	if src.mtime.After(started) && (newest.IsZero() || src.mtime.After(newest.Add(editSlack))) {
+	// The digest, not the time: an edit by hand may follow the journaled write at once, and a touch changes no rule.
+	if src.mtime.After(started) && (newest.At.IsZero() || rulefile.Sum(src.text) != newest.NewSHA256) {
 		p.Edited = src.mtime
 	}
 	if len(p.Changes) == 0 && p.Edited.IsZero() {
@@ -85,7 +84,7 @@ func pendingOf(root, path string, started time.Time, src source) *Pending {
 		// It loads to other rules than the run ran, yet nothing dates a change after the start: a profile it extends
 		// changed, or the run started from other bytes. The next run still gets the file's rules, so the page says the
 		// file differs, without a time.
-		p.Differs = true
+		p.Differs, p.Extends = true, src.extends
 	}
 	return p
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runscope
 
@@ -209,10 +209,8 @@ type Words struct {
 	RootCaller string
 }
 
-// Why is the sentence part that says why a is not Outside, with the failed read when there is one. "" for Outside.
-func Why(a Answer) string { return WhyWith(a, Words{}) }
-
-// WhyWith is Why with the sentences of words in place of the table's where it has them.
+// WhyWith is the sentence part that says why a is not Outside, with the failed read when there is one, "" for Outside;
+// words' sentences stand in place of the table's where it has them (Words{} keeps the table's).
 func WhyWith(a Answer, words Words) string {
 	if a.Outside() {
 		return ""

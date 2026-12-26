@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -96,7 +96,7 @@ func (g *windowRig) start(limits agent.ResolvedLimits, retention time.Duration) 
 	if g.tier != "" {
 		r.deps.Enforce = tierBackend{tier: g.tier}
 	}
-	g.t.Cleanup(r.closeWindow)
+	g.t.Cleanup(r.closeAgent)
 	if err := r.openWindow(context.Background()); err != nil {
 		return nil, nil, nil, err
 	}
@@ -120,7 +120,7 @@ func (g *windowRig) end(r *runner) {
 	if err := r.writer.Close(record.RunEndPayload{Reason: record.RunEndExit}); err != nil {
 		g.t.Fatal(err)
 	}
-	r.closeWindow()
+	r.closeAgent()
 }
 
 func windowLimits(tokens int64) agent.ResolvedLimits {
@@ -421,8 +421,8 @@ func TestAWindowNeedsANamedContractAndRetention(t *testing.T) {
 func TestNoWindowIsNoCheck(t *testing.T) {
 	g := newWindowRig(t)
 	r, _, _, err := g.start(agent.ResolvedLimits{Tokens: 1000, Set: agent.BudgetTokens}, 0)
-	if err != nil || r.window != nil || r.windowLock != nil {
-		t.Fatalf("err %v, window %v, lock %v", err, r.window, r.windowLock)
+	if err != nil || r.window != nil || r.agentLock != nil {
+		t.Fatalf("err %v, window %v, lock %v", err, r.window, r.agentLock)
 	}
 }
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package profilesrc
 
@@ -139,18 +139,22 @@ func (s Dir) resolve(ctx context.Context, name string, max int64) (string, []byt
 	return path, data, nil
 }
 
+// uid is the account whose profiles are trusted beside root's.
+func (s Dir) uid() int {
+	if s.UID != nil {
+		return *s.UID
+	}
+	uid, _ := config.InvokingUID()
+	return uid
+}
+
 // trusted applies the machine config's trust rule (config.CheckTrusted, spec/config/v0 R20) to the profile f opened
 // as rel under r, to every directory between it and root, and to root itself, wherever the machine config's
 // profiles: puts root: a profile is merged into every contract that extends it, so
 // whoever may rewrite one, or swap one in, widens those contracts. Each directory is opened through r, as the file
 // was, so a link cannot send the check somewhere the read did not go.
 func (s Dir) trusted(r *os.Root, root, rel string, f *os.File) error {
-	uid := 0
-	if s.UID != nil {
-		uid = *s.UID
-	} else {
-		uid, _ = config.InvokingUID()
-	}
+	uid := s.uid()
 	if err := config.CheckTrusted(f, filepath.Join(root, rel), uid); err != nil {
 		return err
 	}

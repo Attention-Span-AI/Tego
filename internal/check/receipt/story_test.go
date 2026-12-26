@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package receipt
 
@@ -196,7 +196,7 @@ func TestStoryOfTheEnforcedRun(t *testing.T) {
 	_ = rc.Text(&text)
 	out := text.String()
 	for _, want := range []string{"127.0.0.1:9822  2  refused", "chatgpt.com:443  1  allowed",
-		"2  not allowed by any rule (net-not-allowed)", "connect 127.0.0.1:9822  not allowed by any rule (net-not-allowed)",
+		"2  no rule allows it (net-not-allowed)", "connect 127.0.0.1:9822  no rule allows it (net-not-allowed)",
 		"open ~/.ssh/id_rsa  fs.deny_read[~/.ssh/] (read-denied)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("text lacks %q:\n%s", want, out)
@@ -392,9 +392,10 @@ func TestRoutineSocketsAreNotPlaces(t *testing.T) {
 		return line{kind: record.KindNet, at: time.Second, verdict: verdict, rule: rule, payload: record.NetPayload{Proto: "udp", Dst: dst}}
 	}
 	lines := []line{watchedStart()}
-	for range 6 {
+	for range 5 {
 		lines = append(lines, net("unspec", "net.unspec", obs))
 	}
+	lines = append(lines, net("203.0.113.9:0", "net.lookup-probe", record.VerdictAllow)) // an address, on a socket that cannot send
 	lines = append(lines, net("family(16)", "route-query", record.VerdictAllow), net("unix:/run/nscd/socket", "unmatched", obs))
 	for range 3 {
 		lines = append(lines, net("151.101.0.223:443", "unmatched", obs))
@@ -414,7 +415,7 @@ func TestRoutineSocketsAreNotPlaces(t *testing.T) {
 	_ = rc.Text(&text)
 	for _, want := range []string{"\nConnections\n  5 connections to 3 places.\n",
 		"  Also 1 routine system lookup (the name and user lookups any program makes), not counted above.\n",
-		"  Also 7 routine socket calls that name no place (disconnects with AF_UNSPEC, the kernel's netlink socket), not counted above.\n"} {
+		"  Also 7 routine socket calls that name no place (disconnects with AF_UNSPEC, the kernel's netlink socket, address lookups that cannot send), not counted above.\n"} {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("receipt lacks %q:\n%s", want, text.String())
 		}
@@ -433,7 +434,7 @@ func TestRoutineSocketsAreNotPlaces(t *testing.T) {
 	rc = compute(t, []line{watchedStart(), net("unspec", "net.unspec", obs), end(time.Second, 0)}, Options{})
 	text.Reset()
 	_ = rc.Text(&text)
-	if want := "\nConnections\n  None, besides 1 routine socket call that names no place (disconnects with AF_UNSPEC, the kernel's netlink socket).\n"; !strings.Contains(text.String(), want) {
+	if want := "\nConnections\n  None, besides 1 routine socket call that names no place (disconnects with AF_UNSPEC, the kernel's netlink socket, address lookups that cannot send).\n"; !strings.Contains(text.String(), want) {
 		t.Errorf("receipt lacks %q:\n%s", want, text.String())
 	}
 	rc = compute(t, []line{watchedStart(), net("unix:/run/nscd/socket", "unmatched", obs), net("family(16)", "route-query", record.VerdictAllow),
@@ -441,7 +442,7 @@ func TestRoutineSocketsAreNotPlaces(t *testing.T) {
 	text.Reset()
 	_ = rc.Text(&text)
 	if want := "\nConnections\n  None, besides 1 routine system lookup (the name and user lookups any program makes) and 1 routine " +
-		"socket call that names no place (disconnects with AF_UNSPEC, the kernel's netlink socket).\n"; !strings.Contains(text.String(), want) {
+		"socket call that names no place (disconnects with AF_UNSPEC, the kernel's netlink socket, address lookups that cannot send).\n"; !strings.Contains(text.String(), want) {
 		t.Errorf("receipt lacks %q:\n%s", want, text.String())
 	}
 	rc = compute(t, []line{watchedStart(), net("151.101.0.223:443", "unmatched", obs), end(time.Second, 0)}, Options{})
@@ -486,7 +487,7 @@ func TestARefusedCallThatNamesNoPlaceIsNoRoutineSocket(t *testing.T) {
 	}
 	var text bytes.Buffer
 	_ = rc.Text(&text)
-	if want := "  Also 1 routine socket call that names no place (disconnects with AF_UNSPEC, the kernel's netlink socket), " +
+	if want := "  Also 1 routine socket call that names no place (disconnects with AF_UNSPEC, the kernel's netlink socket, address lookups that cannot send), " +
 		"not counted above.\n"; !strings.Contains(text.String(), want) {
 		t.Errorf("receipt lacks %q:\n%s", want, text.String())
 	}
@@ -645,6 +646,7 @@ func TestSensitiveReadsWithCallerContext(t *testing.T) {
 		fs(record.FSPayload{Op: record.FSOpen, Path: path}),
 		fs(record.FSPayload{Op: record.FSOpen, Path: path, Flags: 1}),
 		fs(record.FSPayload{Op: record.FSOpen, Path: path, Errno: 2}),
+		fs(record.FSPayload{Op: record.FSOpen, Path: path, Absent: true}),
 		fs(record.FSPayload{Op: record.FSOpen, Path: path, Created: true}),
 		end(2*time.Second, 0)}
 	plain := compute(t, events, Options{})
@@ -678,11 +680,15 @@ func TestSensitiveRefusedOnlyWithCallerContext(t *testing.T) {
 // cause it names no level. Never more than the fact.
 func TestUnlistedReadsSaysTheFactWithoutAlarm(t *testing.T) {
 	caps := map[string]bool{string(backend.CapRecordExecOpenNet): true, string(backend.CapRecordReads): false}
+	basic := "A stronger level records them, and so does tego run --record full."
+	if !backend.RootLevelsHere() {
+		basic = "tego run --record full records them." // this edition has no stronger level
+	}
 	for _, tc := range []struct {
 		tier, want string
 		not        []string
 	}{
-		{"landlock", "Not listed. Basic protection does not record each file a run reads, so this receipt cannot show that no secret file was read. A stronger level records them, and so does tego run --record full.", []string{"Not known", "may have been read", "Plus protection", "Max protection"}},
+		{"landlock", "Not listed. Basic protection does not record each file a run reads, so this receipt cannot show that no secret file was read. " + basic, []string{"Not known", "may have been read", "Plus protection", "Max protection"}},
 		{"cgroup", "Not listed. Tego did not record each file this run read, so this receipt cannot show that no secret file was read. tego run --record full records them.", []string{"Basic protection", "stronger level"}},
 	} {
 		rc := compute(t, []line{{kind: record.KindRunStart, payload: record.RunStartPayload{Tier: tc.tier, Capture: "off", Capabilities: caps}}, end(time.Second, 0)}, Options{})

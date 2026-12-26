@@ -38,7 +38,7 @@ root-owned entry point, which decodes only after entering a systemd user scope. 
 argument binder sits between the native command and WSL. Standard input/output/error pass through; Linux
 nonzero exit statuses cause no repair message. Empty and quoted arguments remain subject to the calling
 shell's own native-command rules, measured separately in the guest and documented in the install guide.
-Executable certificate signing remains an owner decision; a signed checksums file is a separate boundary.
+The executable has no signing certificate; a signed checksums file is a separate boundary.
 
 The `tego` user has uid/gid 26743, outside the common first-user 1000, and receives no sudo grant. Provisioning
 checks that numeric identity and startup configuration for repeatability. All WSL2 distributions belonging to

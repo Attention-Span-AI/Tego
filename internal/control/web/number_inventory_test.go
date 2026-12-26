@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -608,6 +608,7 @@ func numberPages() []struct{ path, kind string } {
 		{"/runs/" + cleanRun, "other run"}, {"/runs/" + cleanRun + "/receipt", "other run"}, {"/runs/" + cleanRun + "/refusals", "other run"}, {"/runs/" + harmRun, "other run"}, {"/runs/" + harmRun + "/receipt", "other run"},
 		{r + "/rows?after=0", "run"}, {"/logs/rows", "snapshot"}, {"/logs/line?run=" + numRichRun + "&seq=43", "run"}, {"/logs?sys=hide", "snapshot"}, {"/logs?where=prog%3Acurl", "snapshot"}, {"/logs?q=nscd&group=target", "snapshot"},
 	}
+	pages = slices.DeleteFunc(pages, func(pg struct{ path, kind string }) bool { return absentPage(pg.path) })
 	for _, pg := range append([]struct{ path, kind string }(nil), pages...) {
 		if !strings.Contains(pg.path, "/rows") && !strings.Contains(pg.path, "/line?") {
 			pages = append(pages, struct{ path, kind string }{"regions:" + pg.path, pg.kind})

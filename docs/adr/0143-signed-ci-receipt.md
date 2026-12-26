@@ -249,7 +249,7 @@ HOME and `ledger_root` (`internal/runtime/anchor.go`). Its directory is created 
 0600; a root launcher hands newly created anchor entries to the owning runner account immediately.
 Existing entries retain their ownership and mode. Preparation resolves the passwd home separately from
 the original environment HOME and protects both state locations. After return, the runner collector reads the ledger
-and anchor through Tego, produces `receipt.json`, `verify.json`, `run_start.json`, `agent-check.json`
+and anchor through Tego, produces `receipt.json`, `verify.json`, `run_start.json` (the display copy of the start line, without its `exec_path`, the PATH the run's names were resolved on, which names the runner's tool cache; the copied ledger holds the line whole and `handoff.py` compares the two with that member set aside), `agent-check.json`
 and `tego-ci.json`, and copies `run/events.jsonl` and `anchor-line.txt` into `evidence/`. It also keeps
 the prepared `contract.yaml`, `compile.json`, `compile.txt`, `doctor.json` and `eligibility.json` there.
 The generated Markdown display is not a receipt authority. Inventory checks bind these copied

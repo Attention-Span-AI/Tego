@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
@@ -43,6 +43,9 @@ func TestRequestShownOnceInChrome(t *testing.T) {
 					if pg.name == "unchecked" {
 						if tb.eval(t, `document.querySelector('main h1').textContent`) != `"Record not checked"` {
 							t.Error("the headline over an unchecked record is not the record's")
+						}
+						if tb.eval(t, `!document.querySelector('.overview-summary .record-copy strong') && !!document.querySelector('.overview-summary .record-failure-details summary')?.checkVisibility()`) != "true" {
+							t.Error("under the record's headline the card repeats the state as its title, or does not start with its reason")
 						}
 					}
 					pageChecks(t, tb, pg.name, w, fmt.Sprintf("dash-%s-request-%d-%s", pg.name, w, scheme), "")

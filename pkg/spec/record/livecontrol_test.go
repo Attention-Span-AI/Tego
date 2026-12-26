@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package record
 
@@ -139,8 +139,8 @@ func TestLiveFieldFixtures(t *testing.T) {
 }
 
 // TestLiveChangesAtEachRevision: each pause why, live_control and read or write kind passes at 24 and later and is
-// refused [below-minor] at 23; the kinds of revision 21 pass at every revision (no check holds them to 21); a gap with neither field and another why passes
-// at every revision, as before 24.
+// refused [below-minor] at 23; the kinds of revision 21 pass from 21; a gap with neither field and another why passes
+// at every revision.
 func TestLiveChangesAtEachRevision(t *testing.T) {
 	at := time.Date(2026, 10, 27, 12, 3, 0, 0, time.UTC)
 	ctl := func(why, op string) GapPayload {
@@ -161,9 +161,9 @@ func TestLiveChangesAtEachRevision(t *testing.T) {
 		{"resume-failed", ctl(GapResumeFailed, LiveOpResume), MinorLiveControl},
 		{"read", blk(LiveKindRead, "/p/.env"), MinorLiveControl},
 		{"write", blk(LiveKindWrite, "/p/src/"), MinorLiveControl},
-		{"exec", blk(LiveKindExec, "curl"), 0},
-		{"net", blk(LiveKindNet, "example.com:443"), 0},
-		{"path", blk(LiveKindPath, "/p/.env"), 0},
+		{"exec", blk(LiveKindExec, "curl"), MinorLiveBlock},
+		{"net", blk(LiveKindNet, "example.com:443"), MinorLiveBlock},
+		{"path", blk(LiveKindPath, "/p/.env"), MinorLiveBlock},
 		{"unreadable", GapPayload{What: GapEnforce, Why: GapLiveBlockUnreadable}, 0},
 		{"record gap", GapPayload{What: GapRecord, Why: "dropped", Count: 12}, 0},
 	}
@@ -194,11 +194,38 @@ func TestLiveChangesAtEachRevision(t *testing.T) {
 			t.Errorf("%s at 23: %v, want [below-minor]", rule, err)
 		}
 	}
-	// Revision 21's kinds are not held to 21: the check adds no rule below 24's.
-	e := &Event{V: Version, Kind: KindRefused, Source: SourceSeccomp, Run: "r-00000000-000000000000a-aaaaaa",
-		Agent: "retriever", TS: at, Rule: "live.block[exec:ls]", Reason: ReasonExecNotAllowed}
-	if err := e.ValidateAt(0); err != nil {
-		t.Errorf("live.block[exec:ls] at 0: %v", err)
+}
+
+// TestLiveBlockIsRefusedBelowItsRevision: no rule is live.block[...] and no gap names live_block below revision 21,
+// which brought both; a field the Writer moved to a blob is the field.
+func TestLiveBlockIsRefusedBelowItsRevision(t *testing.T) {
+	at := time.Date(2026, 10, 27, 9, 0, 0, 0, time.UTC)
+	line := func(rule string) *Event {
+		return &Event{V: Version, Kind: KindRefused, Source: SourceSeccomp, Run: "r-00000000-000000000000a-aaaaaa",
+			Agent: "retriever", TS: at, Rule: rule, Reason: ReasonExecNotAllowed}
+	}
+	for _, rule := range []string{"live.block[exec:ls]", "live.block[net:example.test:443]", "live.block[path:/p/x]"} {
+		if err := line(rule).ValidateAt(MinorLiveBlock); err != nil {
+			t.Errorf("%s at 21: %v", rule, err)
+		}
+		for _, m := range []int{0, MinorLiveBlock - 1} {
+			if err := line(rule).ValidateAt(m); FieldCode(err) != "below-minor" {
+				t.Errorf("%s at %d: %v, want [below-minor]", rule, m, err)
+			}
+		}
+	}
+	for name, body := range map[string]string{
+		"the field": `"live_block":{"op":"add","kind":"exec","value":"ls","rule":"live.block[exec:ls]","serial":1},`,
+		"its blob":  `"live_block_blob":"sha256:00",`,
+	} {
+		e := &Event{V: Version, Kind: KindGap, Source: SourceSupervisor, Run: "r-00000000-000000000000a-aaaaaa",
+			Agent: "retriever", TS: at, Payload: []byte(`{` + body + `"what":"enforce","why":"live-block-added"}`)}
+		if err := e.ValidateAt(MinorLiveBlock); err != nil {
+			t.Errorf("%s at 21: %v", name, err)
+		}
+		if err := e.ValidateAt(MinorLiveBlock - 1); FieldCode(err) != "below-minor" {
+			t.Errorf("%s at 20: %v, want [below-minor]", name, err)
+		}
 	}
 }
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/ledger"
+	"github.com/attention-span-ai/tego/internal/liveblock"
 	"github.com/attention-span-ai/tego/internal/platform/dns"
 	"github.com/attention-span-ai/tego/internal/platform/startphase"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
@@ -154,6 +155,9 @@ type Deps struct {
 	// ContractSource is the contract file the launching user named, by path or by registry name, which run_start
 	// records; nil for a contract tego generated.
 	ContractSource *record.ContractSource
+	// StartOptions are the options the launching command line gave, which run_start records
+	// (record.RunStartPayload.StartOptions); nil for a launcher whose line a reader does not repeat (a watch).
+	StartOptions *[]string
 	// RunStartExtras are the reserved run_start blocks (record minors 32 to 34). Run copies them,
 	// checks the copy at record.Minor (record.RunStartPayload.ValidateFields) and writes it into run_start as given; a
 	// block Minor does not reach, or a malformed one, is ErrDeps before the run exists. The zero value adds nothing,
@@ -180,10 +184,10 @@ type Deps struct {
 	Prices *limits.PriceTable
 	// Warn prints one line per call where the user sees it (the CLI's stderr, before the agent runs), for a
 	// condition the run also records (a gap, run_start's best_effort, or run_start's deny_read_frozen), under its own
-	// diagnostic code (WarnSwapUncapped, WarnHeldUnavailable, WarnHeldLabel, WarnHarnessHookRefused,
-	// WarnDenyReadFrozen). The CLI leads
-	// WarnHeldLabel and WarnDenyReadFrozen with "note:", since neither weakens a rule, and prints them with or without
-	// -v; nil prints nothing.
+	// diagnostic code (WarnSwapUncapped, WarnHeldUnavailable, WarnHeldLabel, WarnHeldLabelRoutine,
+	// WarnHarnessHookRefused, WarnDenyReadFrozen). The CLI leads
+	// WarnHeldLabel, WarnHeldLabelRoutine and WarnDenyReadFrozen with "note:", since none weakens a rule; a terminal's
+	// quiet start leaves out the routine one and the frozen-directory one. nil prints nothing.
 	Warn func(code, what string)
 	// StopNotice is told once, while the agent runs, when a person's key (Ctrl-C or Ctrl-\) is the first signal that
 	// starts the stop, with the stop_grace this run gives the agent (launch.SignalPolicy.OnStop). The CLI prints
@@ -204,8 +208,9 @@ type Deps struct {
 }
 
 // AskPending is what Deps.AskPending is told of one held request: the run, the ask id `tego approve` takes and the
-// operation tego named. The target and the rule are left out on purpose: the agent chooses its target, and a notice
-// shown outside the run must not carry text the agent wrote (ADR 0122).
+// operation tego named, as the word every page shows it with (record.AskOpWord: a held open is a read or a write).
+// The target and the rule are left out on purpose: the agent chooses its target, and a notice shown outside the run
+// must not carry text the agent wrote (ADR 0122).
 type AskPending struct {
 	Run   identity.RunID
 	AskID string
@@ -218,6 +223,11 @@ type StartedRun struct {
 	ID identity.RunID
 	// Dir is the run's directory, whose events.jsonl holds run_start.
 	Dir string
+	// Kept is how many standing answers the run started with from the agent's earlier runs (ask.remember), the run the
+	// newest of them came from, and how long answers stand; zero when it started with none.
+	Kept     int
+	KeptFrom string
+	KeptFor  time.Duration
 }
 
 // Build is the binary's identity as run_start records it (spec/record/v1 run_start).
@@ -243,6 +253,9 @@ type Result struct {
 	RunID    string
 	ExitCode int
 	Reason   string // exit | signal | stopped | oom | pids | limit | exec-failed | error
+	// StopRequested is that a person had asked for this run to be stopped (`tego stop`, the dashboard's Stop) by the
+	// time it ended. Reason can still name something else: a memory kill or a limit that came first.
+	StopRequested bool
 	// RecordErr is the ledger's Close error, nil when run_end, the fsyncs and the chain anchor all landed.
 	// It is not the agent's outcome, and the caller reports it apart: a run whose record is incomplete, or
 	// is complete but unanchored (ledger.ErrAnchorWrite), is never reported as a plain exit.
@@ -321,10 +334,16 @@ type runner struct {
 	dir     string
 
 	writer *ledger.Writer
-	// window is what limits.window carries into this run (openWindow), nil for a contract with none; windowLock holds
-	// the agent's window for the run's life and is released with the run (closeWindow).
-	window     *limits.Window
-	windowLock *budgetwindow.Lock
+	// window is what limits.window carries into this run (openWindow), nil for a contract with none. agentLock holds
+	// the agent's lock for the run's life, for a window and for ask.remember alike, and is released with the run
+	// (closeAgent).
+	window    *limits.Window
+	agentLock *budgetwindow.Lock
+	// standing is the run's standing answers across restarts (openStanding), nil for a contract without ask.remember.
+	standing *standingRun
+	// liveSet reads the live blocks in force, set once they are started; the summary of standing answers is written with
+	// it (standingSummary).
+	liveSet    func() *liveblock.Set
 	windowRuns int
 	// windowUnanchored and windowUnattributed count the runs the window counted with no chain.log line and the run directories it
 	// left out, for their gaps (emitWindowGap).
@@ -388,7 +407,12 @@ type runner struct {
 	// failure: the pipeline keeps reading the queue while awaitExit kills and reaps the tree.
 	pipeStop context.CancelFunc
 	sup      *supervisor.Loop
-	budget   *limits.Watcher
+	// pauseSup is the loop as the live-block goroutine's pause reads it (storeSupervisor): sup is set on the start
+	// goroutine after that goroutine began, so a pause reads this one. supComing is set before that goroutine begins,
+	// on a run that will have a loop, so a pause that lands before pauseSup is stored is told the run is starting.
+	pauseSup  atomic.Pointer[supervisor.Loop]
+	supComing atomic.Bool
+	budget    *limits.Watcher
 	// activity is the run directory's activity sidecar the watcher publishes to (newBudget), nil when it could
 	// not be made; closed once the workers have stopped (closeActivity).
 	activity *ledger.Activity
@@ -643,7 +667,7 @@ func newRunner(rt *agent.RuleTable, cmd []string, deps Deps) (*runner, error) {
 // run is the §4.1 sequence: prepare (everything before the first ledger line), run_start, ack, wait,
 // shutdown. Only prepare can fail the whole call; after run_start every outcome is a run_end.
 func (r *runner) run(ctx context.Context) (Result, error) {
-	defer r.closeWindow()
+	defer r.closeAgent()
 	group, gctx := newGroup(ctx)
 	r.group = group
 	if err := r.prepare(gctx); err != nil {
@@ -728,10 +752,12 @@ var postStartGaps = []func(*runner){
 	(*runner).emitBudgetUnmeteredGaps,
 	(*runner).emitWatchedReadGap,
 	(*runner).emitCodexUnroutedGap,
+	(*runner).emitPiUnroutedGap,
 	(*runner).emitReasonUnavailableGap,
 	(*runner).emitLandlockAuditGap,
 	(*runner).emitLimitsGap,
 	(*runner).emitWindowGap,
+	(*runner).emitStandingGap,
 }
 
 // emitPostStartGaps queues every gap of postStartGaps, in order.
@@ -748,7 +774,7 @@ func (r *runner) notifyStarted() error {
 	if r.deps.Started == nil {
 		return nil
 	}
-	if herr := r.deps.Started(StartedRun{ID: r.id, Dir: r.dir}); herr != nil {
+	if herr := r.deps.Started(r.startedRun()); herr != nil {
 		return fmt.Errorf("started hook: %w", herr)
 	}
 	return nil
@@ -786,6 +812,9 @@ func (r *runner) prepare(ctx context.Context) error {
 		return err
 	}
 	if err := r.openWindow(ctx); err != nil {
+		return err
+	}
+	if err := r.openStanding(ctx); err != nil {
 		return err
 	}
 	if err := r.createCgroup(); err != nil {

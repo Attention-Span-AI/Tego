@@ -5,7 +5,7 @@ internal/platform/sys IsTerminal internal/runtime
 internal/platform/sys LandlockAddRule internal/runtime/enforce/landlock
 internal/platform/sys LandlockRestrictSelf -
 internal/platform/sys PidfdGetfd internal/runtime/supervisor
-internal/platform/sys PidfdGetfdFD internal/runtime/launch
+internal/platform/sys PidfdGetfdFD internal/doctor,internal/runtime/launch
 internal/platform/sys PidfdSendSignal internal/runtime/launch
 internal/platform/sys PollPidfd internal/runtime/launch
 internal/platform/sys RestrictSelf internal/runtime/launch

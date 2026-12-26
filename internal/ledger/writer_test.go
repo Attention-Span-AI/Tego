@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
@@ -467,8 +467,10 @@ func refusedEvent(target string) *record.Event {
 // TestLastRefusalIsCoalescedOffTheAppendPath: every refused line rewrote
 // last-refusal.json (create, write, rename, twice with the mirror) on the pipeline goroutine under the
 // Writer's lock, so an agent choosing its refusal rate cut the ledger's throughput 3.7x. A flood of refusals
-// now costs at most one write per refusalWindow, the file ends as the latest refusal while the Writer is
+// now costs a few writes per refusalWindow, the file ends as the latest refusal while the Writer is
 // open, Close writes the latest one, and nothing is written after Close. The mirror holds the same bytes.
+// This runs by the real clock, so it holds refusalBurst's bound for any rhythm; the tests of reasonburst_test.go hold
+// the exact counts on a clock of their own.
 func TestLastRefusalIsCoalescedOffTheAppendPath(t *testing.T) {
 	w, dir, _ := openTestWriter(t)
 	startRun(t, w, 0)
@@ -494,8 +496,9 @@ func TestLastRefusalIsCoalescedOffTheAppendPath(t *testing.T) {
 	w.refusal.fileMu.Lock()
 	writes := w.refusal.writes
 	w.refusal.fileMu.Unlock()
-	// One write at once, then at most one per window while the flood lasted, and the trailing one.
-	if limit := 2 + int(elapsed/refusalWindow) + 1; writes > limit {
+	// At most refusalBurst+1 in any one window the flood touched, and the trailing one. One write a window is no bound
+	// here: a machine that stops this loop for a window gives the next refusals their burst again.
+	if limit := (refusalBurst+1)*(int(elapsed/refusalWindow)+1) + 1; writes > limit {
 		t.Errorf("%d refusals in %v wrote the file %d times, want at most %d", n, elapsed, writes, limit)
 	}
 	t.Logf("%d refusals in %v: %d writes", n, elapsed, writes)

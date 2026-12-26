@@ -1,10 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // logs.js: the Logs page's own behaviour, on top of a page that works without it (a GET form, links, an Older lines
 // link, each row's line link). It never reloads the page:
 // - the live tail: when the ledger moves (live.js's "tego:moved" event) it asks GET /logs/rows for the rows newer than
 //   the newest one shown (by an append cursor, not by sort key) and puts them at the top when the reader is there, or else counts them in a "N new lines"
 //   pill that brings them in; with more than a page of new lines the pill loads the newest page instead. While it
-//   follows, the rows region is its own (live.js no longer re-renders it), so rows opened in place stay open;
+//   follows, the rows region is its own (live.js no longer re-renders it), so rows opened in place stay open, and the
+//   words of a row that changed after it was shown (a block's refusal named later, a run that ended) are put in again;
 // - the rule-change rows follow the rule changes (live.js's "tego:changes", from the rule-change journal's revision):
 //   it asks GET /logs/changes and places them among the rows shown, with no new line needed;
 // - older lines come in place under the rows (the Older lines link, or on its own as it scrolls into view, up to
@@ -109,6 +110,12 @@
       if (shownN) shownN.textContent = grouped(tbody.querySelectorAll('tr.lq-r').length);
       if (totalN && total !== null && total !== undefined && total !== '') totalN.textContent = grouped(total);
       // the word after the total follows it, as the page writes it (plural): 1 row, 3 rows
+      var count = shownN && shownN.closest('.lq-count');
+      if (count && totalN) {
+        var whole = /^[\d,]+$/.test(shownN.textContent) && /^[\d,]+$/.test(totalN.textContent) && shownN.textContent === totalN.textContent;
+        count.classList.toggle('lq-all', whole);
+        count.classList.toggle('sr', whole);
+      }
       if (rowsW && total !== null && total !== undefined && total !== '') rowsW.textContent = Number(total) === 1 ? 'row' : 'rows';
     }
     function frag(html) {
@@ -262,12 +269,42 @@
       }).catch(function () { /* the next change asks again */ })
         .then(function () { changing = false; if (changeAgain) changes(); });
     }
+    // relabel asks for the first page again and puts the words of a row that changed after it was shown (a live
+    // block's refusal named later, a run that ended and lost its Block links) into the row held, cell by cell: the
+    // row itself, an open panel, the reader's place and the cell with focus stay. At most one ask is on the way, and
+    // one more follows at most two seconds after the last, so a busy ledger is not asked at every line.
+    var relabeling = false, relabelAgain = false, relabelAt = 0, relabelTimer = 0;
+    function relabel() {
+      if (dead) return;
+      if (relabeling || Date.now() - relabelAt < 2000) {
+        relabelAgain = true;
+        if (!relabeling && !relabelTimer) relabelTimer = setTimeout(function () { relabelTimer = 0; if (relabelAgain) relabel(); }, 2000);
+        return;
+      }
+      relabeling = true;
+      relabelAgain = false;
+      relabelAt = Date.now();
+      get(tbody.dataset.rows).then(function (x) {
+        frag(x.html).querySelectorAll('tr.lq-r').forEach(function (n) {
+          var o = tbody.querySelector('tr.lq-r[data-k="' + n.dataset.k + '"]');
+          if (!o) return;
+          // the time cell holds the open button, whose state the page keeps; the other cells are words
+          ['c-verdict', 'c-what', 'c-proc', 'c-rule', 'c-line'].forEach(function (c) {
+            var oc = o.querySelector('td.' + c), nc = n.querySelector('td.' + c);
+            if (oc && nc && oc.innerHTML !== nc.innerHTML && !oc.contains(document.activeElement)) oc.innerHTML = nc.innerHTML;
+          });
+        });
+      }).catch(function () { /* the next move asks again */ })
+        .then(function () { relabeling = false; if (relabelAgain) relabel(); });
+    }
     if (region && !onOlderPage) {
       // The rows are followed here: live.js leaves this region alone (it would re-render the rows and close the open
       // ones), and still refreshes the counts and facets around them.
       region.removeAttribute('data-live');
       on(document, 'tego:moved', tail);
+      on(document, 'tego:moved', relabel);
       on(document, 'tego:changes', changes);
+      on(document, 'tego:changes', relabel);
     }
     if (pill) on(pill, 'click', takeWaiting);
     on(window, 'scroll', function () { if (atTop() && waiting && !more) takeWaiting(); }, { passive: true });

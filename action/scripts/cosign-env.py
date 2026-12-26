@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Exec cosign with only reviewed state and an explicitly supplied signing token."""
 import os
 import sys

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -24,6 +24,7 @@ const credentialComparisonRefusal = "credentials: Tego does not support this sec
 // warning and acknowledgement path. The original comparison omitted net.limits
 // and ask, and had no exhaustive family registry.
 func TestCompiledComparisonReviewsOmittedFamilies(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, old, new, want string
 		classified           bool
@@ -100,6 +101,7 @@ func TestCompiledComparisonReviewsOmittedFamilies(t *testing.T) {
 }
 
 func TestCompiledSimpleFamilies(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, old, new, family string }{
 		{"remove write", "fs:\n  write: [./out/]\n", "fs:\n  write: []\n", "filesystem"},
 		{"remove program", "exec:\n  allow: [sh, cat]\n", "exec:\n  allow: [sh]\n", "programs"},

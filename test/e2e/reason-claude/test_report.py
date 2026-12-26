@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # report.py's own tests: python3 -I -m unittest   (run in this directory; discovery puts it on sys.path)
 import contextlib
@@ -185,7 +185,7 @@ class ReportTest(unittest.TestCase):
 
 # ---- e2e: a scenario's next request against the ledger --------------------------------------------
 W = "/w"
-WRITE = f'Tego refused open "{W}/out/x.tmp.12.ab": this run may not write to that path (rule unmatched).'
+WRITE = f'Tego refused open "{W}/out/x.tmp.12.ab": this run may not write to that path (no rule allows it).'
 ISO = 'Tego refused open "/h/.claude/skills": files under that path are not readable in this run (rule fs.deny_read[/h/.claude]).'
 
 
@@ -253,7 +253,7 @@ ERR = {"type": "tool_result", "tool_use_id": "o", "is_error": True, "content": f
 
 class E2ETest(unittest.TestCase):
     def test_a_delivered_refusal_passes_and_matches_its_golden(self):
-        golden = {"notes": ["system"], "refusals": ['Tego refused open "@W@/out/x.tmp.@TMP@": this run may not write to that path (rule unmatched).'],
+        golden = {"notes": ["system"], "refusals": ['Tego refused open "@W@/out/x.tmp.@TMP@": this run may not write to that path (no rule allows it).'],
                   "tool_results": [{"is_error": True, "content": "EACCES: open '@W@/out/x.tmp.@TMP@'"}]}
         code, out = run_e2e([TURN0, TURN1, tentry(2, [ERR, note(WRITE)]), tentry(3, [txt("done")])], LEDGER_A, golden=golden)
         self.assertEqual(code, 0, out)
@@ -268,7 +268,7 @@ class E2ETest(unittest.TestCase):
     def test_a_refusal_told_one_request_later_passes_and_matches_the_golden(self):
         # Its line landed after the next request's hooks ran: the request after it carries it (the turn after the
         # refused one waits a second), and the golden, which is the next request's, holds it all the same.
-        golden = {"notes": ["system"], "refusals": ['Tego refused open "@W@/out/x.tmp.@TMP@": this run may not write to that path (rule unmatched).'],
+        golden = {"notes": ["system"], "refusals": ['Tego refused open "@W@/out/x.tmp.@TMP@": this run may not write to that path (no rule allows it).'],
                   "tool_results": [{"is_error": True, "content": "EACCES: open '@W@/out/x.tmp.@TMP@'"}]}
         late = [TURN0, TURN1, tentry(2, [ERR]), tentry(3, [res("s"), note(WRITE, label="PostToolUse:Bash")]), tentry(4, [txt("done")])]
         code, out = run_e2e(late, LEDGER_A, golden=golden)
@@ -286,9 +286,9 @@ class E2ETest(unittest.TestCase):
         self.assertIn("FAIL  no refusal line is told twice in the run", out)
 
     def test_a_refusal_told_with_the_wrong_rule_or_sentence_fails(self):
-        golden = {"notes": ["system"], "refusals": ['Tego refused open "@W@/out/x.tmp.@TMP@": this run may not write to that path (rule unmatched).'],
+        golden = {"notes": ["system"], "refusals": ['Tego refused open "@W@/out/x.tmp.@TMP@": this run may not write to that path (no rule allows it).'],
                   "tool_results": [{"is_error": True, "content": "EACCES: open '@W@/out/x.tmp.@TMP@'"}]}
-        wrong_rule = WRITE.replace("(rule unmatched)", "(rule fs.write[./work/])")
+        wrong_rule = WRITE.replace("(no rule allows it)", "(rule fs.write[./work/])")
         for told_in in (2, 3):
             tails = {2: [ERR], 3: [res("s")]}
             tails[told_in] = tails[told_in] + [note(wrong_rule)]

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
@@ -36,10 +36,11 @@ func (r *Reader) takeVerifier() *Verifier {
 	return v
 }
 
-// feed steps the walk over one scanned line, or over the error that ended the scan.
-func (v *Verifier) feed(l rawLine, scanErr error) {
+// feed steps the walk over one scanned line, or over the error that ended the scan, and returns what the walk linked, so
+// the binder and the view beside it decode and check no line again; ok is false when it linked nothing.
+func (v *Verifier) feed(l rawLine, scanErr error) (linked chaincheck.Linked, ok bool) {
 	if v == nil || v.done {
-		return
+		return chaincheck.Linked{}, false
 	}
 	stop, err := v.w.Step(chaincheck.Line{Data: l.data, Terminated: l.terminated}, scanErr)
 	switch {
@@ -48,6 +49,7 @@ func (v *Verifier) feed(l rawLine, scanErr error) {
 	case stop:
 		v.done = true
 	}
+	return v.w.Linked()
 }
 
 // finished marks the pass as having read the record to its end.

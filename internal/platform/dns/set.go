@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package dns
 
@@ -36,6 +36,7 @@ type Match struct {
 type Options struct {
 	// MaxStale bounds the time after TTL expiry during which an old hostname
 	// answer remains usable. Nil preserves compatibility; zero expires at TTL.
+	// Set, it also bounds an earlier answer's addresses below KeepEarlier (keep).
 	MaxStale *time.Duration
 	// Lookup resolves host names; nil uses net.DefaultResolver.
 	Lookup agent.Resolver
@@ -84,6 +85,23 @@ const (
 	DefaultInterval = 15 * time.Second
 )
 
+// The bounds on what a host entry holds of its earlier answers (ADR 0176). A program of the run resolves the name
+// itself and may connect minutes later, from a resolver cache or a connection pool, to an address the set's own
+// lookups have since stopped getting.
+const (
+	// KeepEarlier is how long an entry still admits an address after the last lookup that answered it. With
+	// Options.MaxStale set, the entry's TTL plus MaxStale bounds it as well.
+	KeepEarlier = 5 * time.Minute
+	// MaxEarlier is how many addresses of earlier answers one entry holds. Four earlier answers are alive at a
+	// time (60 s lookups, KeepEarlier), so only answers of more than eight addresses that change completely at
+	// every lookup reach it. Lookups out of turn (Again) come as often as every AgainSpacing, and a name that answers
+	// each with another address then keeps its last 32, for less than KeepEarlier.
+	MaxEarlier = 32
+	// MaxEarlierPerSet is how many a whole set holds over its entries: at tier 2 each costs up to four rows of the
+	// machine's 4096-row exact map, so this bounds what earlier answers add to a run's rows at a quarter of it.
+	MaxEarlierPerSet = 256
+)
+
 // Stats are a Set's cumulative refresh counters, for the run's own log and tests.
 type Stats struct {
 	// Refreshes is the number of completed Refresh calls.
@@ -92,11 +110,10 @@ type Stats struct {
 	Lookups uint64
 	// Failures is the number of lookups that failed; each one kept the previous addresses (R8a).
 	Failures uint64
-	// Replaced is the number of rules whose address set a successful lookup replaced.
+	// Replaced is the number of rules whose latest answer a successful lookup replaced.
 	Replaced uint64
-	// Changed is the number of those replacements that brought a different set of addresses. Only a change
-	// is something a kernel copy of the set has to follow (Refreshed), so it is counted apart from the
-	// replacements that brought the same answer back.
+	// Changed is the number of those replacements that brought a different answer, counted apart from the ones
+	// that brought the same answer back.
 	Changed uint64
 }
 
@@ -104,34 +121,52 @@ type Stats struct {
 // into each snapshot, so a stored snapshot is immutable (I9).
 type rule struct {
 	// src is the entry's index in the slice NewSet was given, which is how Refreshed finds it again.
-	src        int
-	raw        string
-	name       string
-	host       string
-	proto      string
-	port       uint16
-	anyPort    bool // port 0: the entry matches ICMP/raw at any port (R7)
-	cidr       netip.Prefix
-	addrs      []netip.Addr
+	src     int
+	raw     string
+	name    string
+	host    string
+	proto   string
+	port    uint16
+	anyPort bool // port 0: the entry matches ICMP/raw at any port (R7)
+	cidr    netip.Prefix
+	// addrs is the latest answer, sorted.
+	addrs []netip.Addr
+	// earlier is the addresses of earlier answers that addrs no longer holds, the one answered longest ago first,
+	// at most MaxEarlier (ADR 0176). A stored slice is never written again: a refresh builds a new one or reslices.
+	earlier    []answered
 	static     bool // literal address or cidr: never re-resolved
 	ttl        time.Duration
 	resolvedAt time.Time
-	verdict    agent.Verdict
+	// moving says an answer differed from the one before it.
+	moving  bool
+	verdict agent.Verdict
+}
+
+// answered is an address with the time of the last lookup that answered it.
+type answered struct {
+	addr netip.Addr
+	at   time.Time
 }
 
 // snapshot is the immutable table a Match reads; Refresh swaps a whole new one in (RCU, R27).
 type snapshot struct {
 	rules []rule
+	// earlier says some rule holds an address of an earlier answer, so a Match has to read the clock.
+	earlier bool
 }
 
 // Set is the live IP set of one run's net.allow entries: lock-free matching against an atomically
-// swapped snapshot, single-writer refreshes that keep stale addresses when a lookup fails (R8a).
+// swapped snapshot, refreshes that keep stale addresses when a lookup fails (R8a) and, for
+// KeepEarlier, the addresses a successful one no longer answers (ADR 0176).
 // The zero value is not usable; call NewSet.
 type Set struct {
 	snap      atomic.Pointer[snapshot]
 	resolvers []netip.AddrPort // immutable after NewSet
 
-	mu       sync.Mutex // serializes refreshes: one writer, many lock-free readers
+	refreshing sync.Mutex                                                 // one Refresh at a time; held over its lookups
+	mu         sync.Mutex                                                 // one writer of snap at a time (merge); never held over a lookup
+	before     func(ctx context.Context, hosts []string) (written func()) // waitBefore; mu guards it
+
 	lookup   agent.Resolver
 	timeout  time.Duration
 	minTTL   time.Duration
@@ -219,6 +254,13 @@ func NewSet(rules []agent.NetRule, resolvers []netip.AddrPort, opts Options) *Se
 // under the entry's name, net.denied_resolved[<entry>], which a miss here would
 // turn into unmatched. Refreshed, which kernel rows follow, is where the filter applies.
 //
+// A host entry covers its latest answer and, for KeepEarlier after the lookup that last answered each, the
+// addresses of its earlier answers (holds). That time is read here, at the decision, not at the next refresh.
+// Two names can share an address, so an entry that covers dst by its latest answer, or by its literal address or
+// cidr, comes before one that holds it only as an earlier answer: the event's host and a live block by name are
+// matched to the entry Match names, and a program that connects to an address now most likely asked for the name
+// that answers it now. An entry that is neither allow nor ask decides whatever answer holds the address.
+//
 // Match is safe for any number of goroutines and never blocks.
 func (s *Set) Match(dst netip.AddrPort, proto string) *Match {
 	if !dst.IsValid() {
@@ -234,9 +276,9 @@ func (s *Set) Match(dst netip.AddrPort, proto string) *Match {
 		return nil
 	}
 	snap := s.snap.Load()
-	var first *rule
+	var first, earlier *rule
 	var now time.Time
-	if s.maxStale != nil {
+	if s.maxStale != nil || snap.earlier {
 		now = s.now()
 	}
 	for i := range snap.rules {
@@ -254,28 +296,45 @@ func (s *Set) Match(dst netip.AddrPort, proto string) *Match {
 		} else if r.port != dst.Port() {
 			continue
 		}
+		latest := containsAddr(r.addrs, addr)
 		if r.cidr.IsValid() {
-			if !r.cidr.Contains(addr) {
-				continue
+			latest = r.cidr.Contains(addr)
+		}
+		if latest {
+			if r.verdict != agent.VerdictAllow {
+				return r.match()
 			}
-		} else if !containsAddr(r.addrs, addr) {
+			if first == nil {
+				first = r
+			}
 			continue
 		}
-		if r.verdict != agent.VerdictAllow {
-			return &Match{Rule: r.name, Host: r.host, Raw: r.raw, Verdict: r.verdict, Proto: r.proto}
+		if !s.holdsEarlier(r, addr, now) {
+			continue
 		}
-		if first == nil {
-			first = r
+		if r.verdict != agent.VerdictAllow && r.verdict != agent.VerdictAsk {
+			return r.match()
 		}
+		if earlier == nil || (earlier.verdict == agent.VerdictAllow && r.verdict != agent.VerdictAllow) {
+			earlier = r
+		}
+	}
+	if first == nil {
+		first = earlier
 	}
 	if first == nil {
 		return nil
 	}
-	return &Match{Rule: first.name, Host: first.host, Raw: first.raw, Verdict: first.verdict, Proto: first.proto}
+	return first.match()
 }
 
-// GateHosts reports every current declared hostname covering the copied destination.
-// A shared IP does not prove which DNS name the task intended; escalations must
+// match is r as Match reports it.
+func (r *rule) match() *Match {
+	return &Match{Rule: r.name, Host: r.host, Raw: r.raw, Verdict: r.verdict, Proto: r.proto}
+}
+
+// GateHosts reports every current declared hostname covering the copied destination, by the addresses Match
+// reads (holds). A shared IP does not prove which DNS name the task intended; escalations must
 // consider all matching names, rather than only Match's first attribution. The
 // boolean reports whether the complete result fits the 256-name gate bound.
 func (s *Set) GateHosts(dst netip.AddrPort, proto string) ([]string, bool) {
@@ -306,7 +365,7 @@ func (s *Set) GateHosts(dst netip.AddrPort, proto string) ([]string, bool) {
 			if !r.cidr.Contains(addr) {
 				continue
 			}
-		} else if !containsAddr(r.addrs, addr) {
+		} else if !s.holds(&r, addr, now) {
 			continue
 		}
 		if !slices.Contains(hosts, r.host) {
@@ -325,7 +384,9 @@ func (s *Set) ResolverAddrs() []netip.AddrPort { return s.resolvers }
 
 // Refreshed returns base, the entries NewSet was given, with each host entry's addresses and resolution time
 // replaced by the live ones. It is how a second enforcer of the same entries follows the refreshes: tier 2's
-// kernel rows decide every connect the supervisor relays, so they must admit the addresses this set admits now.
+// kernel rows decide every connect the supervisor relays, so they must admit the addresses this set admits now:
+// the latest answer and the earlier ones still inside their time (held). An earlier address leaves the result
+// when its time is up, with no lookup, so a caller that follows the set compares the result on every poll.
 // A literal-address or cidr entry is never re-resolved, and a unix
 // entry carries no address, so those are returned as given. base is not modified; an entry that no longer
 // sits where NewSet found it (another slice, or one reordered) is returned as given rather than guessed at.
@@ -339,15 +400,16 @@ func (s *Set) ResolverAddrs() []netip.AddrPort { return s.resolvers }
 func (s *Set) Refreshed(base []agent.NetRule) []agent.NetRule {
 	out := append([]agent.NetRule(nil), base...)
 	snap := s.snap.Load()
+	now := s.now()
 	for i := range snap.rules {
 		r := &snap.rules[i]
 		if r.static || r.host == "" || r.src >= len(out) || out[r.src].RuleName() != r.name || out[r.src].Proto != r.proto {
 			continue
 		}
 		e := &out[r.src]
-		e.IPs, e.ResolvedAt = append([]netip.Addr(nil), r.addrs...), r.resolvedAt
+		e.IPs, e.ResolvedAt = s.held(r, now), r.resolvedAt
 		e.ExpiresAt = s.deadline(r)
-		if !e.ExpiresAt.IsZero() && !s.now().Before(e.ExpiresAt) {
+		if !e.ExpiresAt.IsZero() && !now.Before(e.ExpiresAt) {
 			e.IPs = nil
 		}
 		if s.denied == nil || !e.FiltersResolved() {
@@ -413,34 +475,141 @@ func (s *Set) deadline(r *rule) time.Time {
 	return r.resolvedAt.Add(r.ttl).Add(*s.maxStale)
 }
 
+// keep is how long r admits an address after the last lookup that answered it: KeepEarlier, or r's TTL plus
+// MaxStale where that is less, since a contract that bounds how long an answer may be used past its TTL has
+// bounded this use of one too.
+func (s *Set) keep(r *rule) time.Duration {
+	if s.maxStale == nil {
+		return KeepEarlier
+	}
+	return min(KeepEarlier, r.ttl+*s.maxStale)
+}
+
+// holds reports whether r admits addr at now: an address of its latest answer, or one of an earlier answer whose
+// time (keep) is not up. now may be the zero time when r has no earlier address.
+func (s *Set) holds(r *rule, addr netip.Addr, now time.Time) bool {
+	return containsAddr(r.addrs, addr) || s.holdsEarlier(r, addr, now)
+}
+
+// holdsEarlier reports whether addr is one of r's earlier addresses and its time (keep) is not up at now.
+func (s *Set) holdsEarlier(r *rule, addr netip.Addr, now time.Time) bool {
+	for i := range r.earlier {
+		if r.earlier[i].addr == addr {
+			return now.Before(r.earlier[i].at.Add(s.keep(r)))
+		}
+	}
+	return false
+}
+
+// held is every address r admits at now, sorted: holds, as a list.
+func (s *Set) held(r *rule, now time.Time) []netip.Addr {
+	out := append([]netip.Addr(nil), r.addrs...)
+	keep := s.keep(r)
+	for _, e := range r.earlier {
+		if now.Before(e.at.Add(keep)) {
+			out = append(out, e.addr)
+		}
+	}
+	if len(out) > len(r.addrs) {
+		slices.SortFunc(out, netip.Addr.Compare)
+	}
+	return out
+}
+
+// earlierAfter is r's earlier addresses once a lookup at now has answered latest: the ones it held and the
+// addresses of the answer latest replaces, without those latest holds again and those whose time is up, and
+// without the ones answered longest ago past MaxEarlier. An answer whose time is unknown (a table that never
+// resolved) is not kept. r's own slices are left as they are: a Match may be reading them.
+func (s *Set) earlierAfter(r *rule, latest []netip.Addr, now time.Time) []answered {
+	keep := s.keep(r)
+	var out []answered
+	for _, e := range r.earlier {
+		if !containsAddr(latest, e.addr) && now.Before(e.at.Add(keep)) {
+			out = append(out, e)
+		}
+	}
+	if !r.resolvedAt.IsZero() && now.Before(r.resolvedAt.Add(keep)) {
+		for _, a := range r.addrs {
+			if !containsAddr(latest, a) {
+				out = append(out, answered{addr: a, at: r.resolvedAt})
+			}
+		}
+	}
+	if over := len(out) - MaxEarlier; over > 0 {
+		out = out[over:]
+	}
+	return out
+}
+
+// earlierWith is r's earlier addresses once addrs has come from a lookup begun at began, before the one that brought r's
+// latest answer: what they would be had the two ended in the order they began, in the order of their times and within
+// MaxEarlier. r's own slices are left as they are.
+func earlierWith(r *rule, addrs []netip.Addr, began time.Time) []answered {
+	out := slices.Clone(r.earlier)
+	for _, a := range addrs {
+		switch i := slices.IndexFunc(out, func(e answered) bool { return e.addr == a }); {
+		case containsAddr(r.addrs, a):
+		case i < 0:
+			out = append(out, answered{addr: a, at: began})
+		case out[i].at.Before(began):
+			out[i].at = began
+		}
+	}
+	slices.SortStableFunc(out, func(x, y answered) int { return x.at.Compare(y.at) })
+	return out[max(0, len(out)-MaxEarlier):]
+}
+
+// capEarlier drops the earlier addresses answered longest ago, whichever rule holds them, until rules hold at
+// most MaxEarlierPerSet, and reports whether any is left. It reslices and never writes a stored slice.
+func capEarlier(rules []rule) bool {
+	total := 0
+	for i := range rules {
+		total += len(rules[i].earlier)
+	}
+	for ; total > MaxEarlierPerSet; total-- {
+		oldest := -1
+		for i := range rules {
+			if len(rules[i].earlier) == 0 {
+				continue
+			}
+			if oldest < 0 || rules[i].earlier[0].at.Before(rules[oldest].earlier[0].at) {
+				oldest = i
+			}
+		}
+		rules[oldest].earlier = rules[oldest].earlier[1:]
+	}
+	return total > 0
+}
+
 // Refresh re-resolves every host entry that is due (due) and swaps the merged result in atomically.
-// A failed lookup keeps that entry's previous addresses and leaves its deadline in the past so the next
-// Refresh retries (R8a, E29); Refresh returns nil in that case — a DNS failure is not a run failure — and
-// only ctx's own error stops it. It is safe to call concurrently with Match; two concurrent Refreshes
-// serialize.
+// A successful lookup makes its answer the entry's latest and moves the addresses that answer no longer holds
+// to the entry's earlier ones (earlierAfter). A failed lookup keeps that entry's previous addresses and leaves
+// its deadline in the past so the next Refresh retries (R8a, E29); Refresh returns nil in that case — a DNS
+// failure is not a run failure — and only ctx's own error stops it. It is safe to call concurrently with Match;
+// two concurrent Refreshes serialize. In a Set that an Again follows, the refused names on the same ports are looked up
+// beside it and their answers written first (Follower.Refuses).
 func (s *Set) Refresh(ctx context.Context) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.refreshing.Lock()
+	defer s.refreshing.Unlock()
 	old := s.snap.Load()
 	now := s.now()
 	// Two entries for one host share one lookup; hosts keeps the order deterministic for the tests.
 	var hosts []string
-	byHost := map[string][]int{}
 	for i := range old.rules {
 		r := &old.rules[i]
 		if !s.due(r, now) {
 			continue
 		}
-		if _, ok := byHost[r.host]; !ok {
+		if !slices.Contains(hosts, r.host) {
 			hosts = append(hosts, r.host)
 		}
-		byHost[r.host] = append(byHost[r.host], i)
 	}
 	if len(hosts) == 0 {
 		s.refreshes.Add(1)
 		return nil
 	}
-	results := make([]lookupResult, len(hosts))
+	written := s.beforeRefresh(ctx, hosts)
+	results := make([]looked, len(hosts))
 	sem := make(chan struct{}, s.par)
 	var wg sync.WaitGroup
 	for i, host := range hosts {
@@ -452,35 +621,129 @@ func (s *Set) Refresh(ctx context.Context) error {
 			lctx, cancel := context.WithTimeout(ctx, s.timeout)
 			defer cancel()
 			addrs, err := s.lookup.LookupNetIP(lctx, "ip", host)
-			results[i] = lookupResult{addrs: addrs, err: err}
+			results[i] = looked{host: host, addrs: addrs, err: err}
 		}(i, host)
 	}
 	wg.Wait()
+	written()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	s.merge(now, results)
+	s.refreshes.Add(1)
+	return nil
+}
+
+// waitBefore has every Refresh call before with the names it is about to look up, and wait for what that returns before it
+// writes their answers.
+func (s *Set) waitBefore(before func(ctx context.Context, hosts []string) (written func())) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.before = before
+}
+
+func (s *Set) beforeRefresh(ctx context.Context, hosts []string) (written func()) {
+	s.mu.Lock()
+	before := s.before
+	s.mu.Unlock()
+	if before == nil {
+		return func() {}
+	}
+	return before(ctx, hosts)
+}
+
+// merge writes the answers of lookups begun at began into every entry of their names. An entry whose latest answer comes
+// from a lookup begun later keeps it and holds this one as an earlier answer: two lookups of a name can be under way at a
+// time (Again), and the first to begin can be the last to end. Without the late answer's addresses a set that refuses would
+// lack one that a set that allows took from the same lookups.
+func (s *Set) merge(began time.Time, answers []looked) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	// Merge onto a copy of the old table, then store it whole: no reader ever sees a half-updated rule.
-	next := &snapshot{rules: append([]rule(nil), old.rules...)}
-	for i, host := range hosts {
+	next := &snapshot{rules: append([]rule(nil), s.snap.Load().rules...)}
+	took := false
+	for _, res := range answers {
+		if !s.has(res.host) {
+			continue
+		}
+		if res.cut {
+			continue // it says nothing of the name
+		}
 		s.lookups.Add(1)
-		res := results[i]
 		if res.err != nil || len(res.addrs) == 0 {
 			s.failures.Add(1)
 			continue // keep the stale address set, keep the deadline in the past (R8a)
 		}
 		addrs := unmap(res.addrs)
-		for _, idx := range byHost[host] {
-			if !slices.Equal(next.rules[idx].addrs, addrs) {
-				s.changed.Add(1) // both sides are unmap's sorted, deduplicated form
+		for i := range next.rules {
+			r := &next.rules[i]
+			if !r.named() || r.host != res.host {
+				continue
 			}
-			next.rules[idx].addrs = addrs
-			next.rules[idx].resolvedAt = now
+			differs := !slices.Equal(r.addrs, addrs) // both sides are unmap's sorted, deduplicated form
+			r.moving = r.moving || differs && len(r.addrs) > 0
+			if began.Before(r.resolvedAt) {
+				r.earlier = earlierWith(r, addrs, began)
+				took = true
+				continue
+			}
+			if differs {
+				s.changed.Add(1)
+			}
+			r.earlier = s.earlierAfter(r, addrs, began)
+			r.addrs = addrs
+			r.resolvedAt = began
 			s.replaced.Add(1)
+			took = true
 		}
 	}
-	s.snap.Store(next)
-	s.refreshes.Add(1)
-	return nil
+	if took {
+		next.earlier = capEarlier(next.rules)
+		s.snap.Store(next)
+	}
+}
+
+// named reports whether r's addresses come from lookups of a name.
+func (r *rule) named() bool { return !r.static && r.host != "" }
+
+// has reports whether an entry of s names host.
+func (s *Set) has(host string) bool {
+	return slices.ContainsFunc(s.snap.Load().rules, func(r rule) bool { return r.named() && r.host == host })
+}
+
+// names adds to hosts the names s's entries give a port that wanted takes, each once. An entry without a port has 0.
+func (s *Set) names(hosts []string, wanted func(port uint16) bool) []string {
+	rules := s.snap.Load().rules
+	for i := range rules {
+		r := &rules[i]
+		if r.named() && wanted(r.port) && !slices.Contains(hosts, r.host) {
+			hosts = append(hosts, r.host)
+		}
+	}
+	return hosts
+}
+
+// ports adds to ports those s's entries give one of hosts.
+func (s *Set) ports(ports []uint16, hosts []string) []uint16 {
+	rules := s.snap.Load().rules
+	for i := range rules {
+		if r := &rules[i]; r.named() && slices.Contains(hosts, r.host) {
+			ports = append(ports, r.port)
+		}
+	}
+	return ports
+}
+
+// lastAnswer returns how long ago host's last answer was asked for, and whether an answer in the life of s differed from
+// the one before. ok is false when no entry of s names host.
+func (s *Set) lastAnswer(host string) (age time.Duration, moving, ok bool) {
+	rules := s.snap.Load().rules
+	for i := range rules {
+		if r := &rules[i]; r.named() && r.host == host {
+			return s.now().Sub(r.resolvedAt), r.moving, true
+		}
+	}
+	return 0, false, false
 }
 
 // Run refreshes on every tick until ctx is cancelled, at which point it returns nil: a cancelled
@@ -507,12 +770,6 @@ func (s *Set) Run(ctx context.Context, every time.Duration) error {
 			}
 		}
 	}
-}
-
-// lookupResult is one host's resolution outcome.
-type lookupResult struct {
-	addrs []netip.Addr
-	err   error
 }
 
 // containsAddr reports whether addr is in addrs.

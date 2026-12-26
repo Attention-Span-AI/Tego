@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -64,6 +65,7 @@ func TestNameDenyClassification(t *testing.T) {
 // contract's directory is dropped as a scope its parent covers, one beneath a dependency directory is kept (the
 // parent does not cover it), and the entries come last in NameDeny's deciding order (ADR 0043 Terms, D3).
 func TestBuiltInNameEntries(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	c := f.load("version: 0\nname: a\ncommand: [python]\nfs:\n  write: [\"out/\"]\n  deny_read: [\"secrets/*/api.key\"]\n")
 	rt, ds := f.compile(c)
@@ -135,7 +137,7 @@ func TestLandlockOnlyReachPrintsNothingNew(t *testing.T) {
 // they cannot drift.
 func FuzzEnvNameRuleMatchesScan(f *testing.F) {
 	for _, s := range []string{".env", ".env.local", ".ENV", ".Env.Local", ".env.example", ".ENV.EXAMPLE", ".env.", ".envrc",
-		"env", ".env.sample", ".env.dist.x", ".env.template", "x.env", ".env..", ".env/", "\x00.env"} {
+		"env", ".env.sample", ".env.dist.x", ".env.template", "x.env", ".env..", ".env/", "\x00.env", ".env.a.example", ".ENV.a.dist"} {
 		f.Add(s)
 	}
 	entries := BuiltInEnvEntries([]NameScope{{Canonical: "/p", Spelling: "/p"}})
@@ -155,6 +157,14 @@ func checkEnvNameRule(t *testing.T, entries []NameDenyRule, name string) {
 	}
 	n := min(len(name), len(builtInEnvPrefix))
 	literalFolded := FoldName(name[:n]) + name[n:]
+	// A template is excepted by the entry only where the scan found it and named it to BuiltInEnvEntries.
+	if isEnvTemplate(literalFolded) {
+		given := BuiltInEnvEntries(entries[0].Scopes, literalFolded)
+		if given[1].Matches(name) || !match {
+			t.Fatalf("template %q: matched %v before the scan names it, %v after", name, match, given[1].Matches(name))
+		}
+		return
+	}
 	if match != isEnvFile(literalFolded) {
 		t.Fatalf("%q (literal part folded: %q): entries match=%v, the scan %v", name, literalFolded, match, isEnvFile(literalFolded))
 	}
@@ -293,25 +303,24 @@ func TestNameDenyScopeOnAliasingFilesystemWarns(t *testing.T) {
 	}
 }
 
-// TestCompactionFactsBoundedByTheScanBudget: the casefold facts are read inside the .env scan's own time limit (I6);
-// past it no directory is opened, and every row keeps its unknown fact, which keeps the row.
-func TestCompactionFactsBoundedByTheScanBudget(t *testing.T) {
+// TestCompactionFactsHaveNoClock: the casefold fact of every row's directory is read whatever time the scans took,
+// one flag per directory of rows the .env scan's count already bounds. Until 2026-12-18 the reading stopped at the
+// scan's time limit in silence and the rows left kept an unknown fact, so the table differed with the machine's
+// speed; here the scans' guard is already over and every row still holds what its directory says. (Where the
+// directory's flags cannot be read, an unread fact and a read one are the same, false, and the test holds nothing.)
+func TestCompactionFactsHaveNoClock(t *testing.T) {
 	f := newFixture(t)
-	k := &compiler{rt: &RuleTable{NameDeny: BuiltInEnvEntries([]NameScope{{Canonical: f.project}})}}
-	b := &fsBuilder{k: k, envEnd: time.Now().Add(-time.Second)}
+	want, _ := dirCaseExact(f.project)
+	k := &compiler{rt: &RuleTable{NameDeny: BuiltInEnvEntries([]NameScope{{Canonical: f.project}})}, o: compileOptions{scanGuard: -time.Second}}
+	b := &fsBuilder{k: k}
 	for i := 0; i <= NameCompactAt; i++ {
 		b.rules = append(b.rules, FSRule{Kind: FSDenyRead, Path: filepath.Join(f.project, ".env"), Resolved: filepath.Join(f.project, ".env"), Regular: true, Filesystem: "ext4"})
 	}
 	b.compactionFacts()
-	for _, r := range b.rules {
-		if r.DirCaseExact {
-			t.Fatal("a casefold fact was read past the scan's time limit")
+	for i, r := range b.rules {
+		if r.DirCaseExact != want {
+			t.Fatalf("row %d of %d: DirCaseExact = %v, the directory says %v: the reading stopped at a clock", i, len(b.rules), r.DirCaseExact, want)
 		}
-	}
-	b.envEnd = time.Now().Add(time.Minute)
-	b.compactionFacts()
-	if want, _ := dirCaseExact(f.project); b.rules[0].DirCaseExact != want {
-		t.Errorf("inside the limit: DirCaseExact = %v, the directory says %v", b.rules[0].DirCaseExact, want)
 	}
 }
 
@@ -378,6 +387,7 @@ func TestWriteEntryDropsBuiltInEnv(t *testing.T) {
 // declared link to a .env file exempts the target's name in the target's directory, and the target leaves the built-in
 // list, not the link's spelling.
 func TestSymlinkedWriteEntryExemptsItsTarget(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	target := filepath.Join(f.project, "config", ".env.local")
 	f.file(target, "X=1", 0o600)
@@ -397,6 +407,7 @@ func TestSymlinkedWriteEntryExemptsItsTarget(t *testing.T) {
 // contradiction it was (ADR 0043 D3: a profile cannot remove a built-in protection), and a declared deny_read at a
 // write entry's path stays one too.
 func TestProfileWriteEntryKeepsTheContradiction(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	env := filepath.Join(f.project, ".env")
 	src := writeProfile(t, f, "envw", "fs:\n  write: [\""+env+"\"]\n")
@@ -455,9 +466,41 @@ func TestCompactionFactsRecorded(t *testing.T) {
 	}
 }
 
+// TestAFolderRowHoldsNoLinkCount: the link count is a regular file's fact, the one its row may be compacted on. A
+// folder's is its number of subfolders, which moves whenever a folder is made in it, as a run does where the contract
+// lets it write: two compiles of one contract with such a folder made between them hold the same table, and so does a
+// write entry whose folder is still to be made, whose row is filled from the folder above it.
+func TestAFolderRowHoldsNoLinkCount(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	c := f.load("version: 0\nname: a\ncommand: [python]\nfs:\n  write: [\"out/\", \"out/later/\"]\n  watch: [\"config/\"]\n")
+	first, _ := f.compile(c)
+	if again, _ := f.compile(c); !reflect.DeepEqual(first, again) {
+		t.Fatal("two compiles of one contract on an unchanged machine hold different tables")
+	}
+	if err := os.Mkdir(filepath.Join(f.project, "out", "made-by-the-run"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := f.compile(c)
+	for i := range min(len(first.FS), len(after.FS)) {
+		if !reflect.DeepEqual(first.FS[i], after.FS[i]) {
+			t.Errorf("a folder made in out/ changed the row of %s:\n%+v\n%+v", first.FS[i].Path, first.FS[i], after.FS[i])
+		}
+	}
+	if !reflect.DeepEqual(first, after) {
+		t.Error("a folder made in the folder the run writes changed the compiled table")
+	}
+	for _, p := range []string{"out", "out/later"} {
+		if w := findFS(after, FSWrite, filepath.Join(f.project, p)); w == nil || w.Regular || w.Nlink != 0 {
+			t.Errorf("the write row of %s: %+v, want a folder's row with no link count", p, w)
+		}
+	}
+}
+
 // TestCompactionFactsReadPastTheThreshold: past NameCompactAt keyed paths, the casefold flag is read per directory
 // where the filesystem has one (ext4, f2fs, tmpfs), and recorded case-exact when the flag is clear.
 func TestCompactionFactsReadPastTheThreshold(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	many := filepath.Join(f.project, "many")
 	for i := range NameCompactAt {
@@ -576,6 +619,7 @@ func TestNameDenyKeyCollisionLeavesTheLaterEntryOut(t *testing.T) {
 // Terms, D7: "none left out by a cap or a collision"); a table whose entries all fit records none and is whole. Ten
 // declared globs beneath ten directories pass the plane's 8 scopes, so the later ones are left out.
 func TestNameEntriesLeftOutAreRecorded(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	var globs []string
 	for i := range 10 {

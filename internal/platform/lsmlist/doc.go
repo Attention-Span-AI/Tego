@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package lsmlist reads the active security-module list from the file the administrator names (the machine config's
 // lsm.list_file) when the kernel's own two answers, lsm_list_modules(2) and /sys/kernel/security/lsm, cannot be read:

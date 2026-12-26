@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -62,6 +62,7 @@ func rowSeqs(body string) []string {
 // TestLogsProcessColumn: rows name their program and pid, each a link that narrows the search, prog: matches, and
 // the Program facet counts it.
 func TestLogsProcessColumn(t *testing.T) {
+	t.Parallel()
 	root, _ := progFixture(t)
 	s := newServer(t, root)
 	c := login(t, s)
@@ -71,7 +72,7 @@ func TestLogsProcessColumn(t *testing.T) {
 		`<button class="lq-prog" type="submit" form="lq-narrow" name="narrow" value="prog:curl" title="Only lines of curl">curl</button>`,
 		`<button class="lq-pid mono" type="submit" form="lq-narrow" name="narrow" value="pid:10"`,
 		`<form id="lq-narrow" class="lq-narrow" action="/logs" method="get" hidden>`,
-		`<h2 class="lq-fh">Program</h2>`, `<span class="lq-l" title="curl · prog:curl">curl</span><span class="lq-n">152</span>`,
+		`<h2 class="lq-fh">Program</h2>`, `<span class="lq-l" title="curl · prog:curl · from /usr/bin">curl</span><span class="lq-n">152</span>`,
 		`src="/static/logs.js" defer`, `id="lq-rows" data-rows="/logs/rows"`,
 	} {
 		if !strings.Contains(b, want) {
@@ -89,6 +90,7 @@ func TestLogsProcessColumn(t *testing.T) {
 // TestLogsRowsFragments: /logs/rows pages older rows in place and gives the live tail exactly the rows after its
 // cursor, with the cursors in its headers; a bad cursor is a 400.
 func TestLogsRowsFragments(t *testing.T) {
+	t.Parallel()
 	root, lines := progFixture(t)
 	s := newServer(t, root)
 	c := login(t, s)
@@ -215,7 +217,7 @@ func TestLogsLinePanel(t *testing.T) {
 		t.Fatalf("panel: %d %s", w.Code, w.Body.String())
 	}
 	b := w.Body.String()
-	for _, want := range []string{`class="lx-sent"`, "<b>curl</b>", "Every field", `href="/runs/` + progRun + `/lines/1"`, "Copy the line (JSON)", "line 2 of 153"} {
+	for _, want := range []string{`class="lx-sent"`, "<b>curl</b>", "Every field", `href="/runs/` + progRun + `/lines/1"`, "Copy the line (JSON)", "line 1, number 2 of 153 in the file"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("panel lacks %s", want)
 		}

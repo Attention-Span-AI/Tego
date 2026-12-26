@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package cgroup is the tier-2 enforcement backend: the eight CGROUP_SOCK_ADDR programs that decide a run's
 // network destinations and unix socket names in-kernel per cgroup (the two unix ones on 6.7+), the two

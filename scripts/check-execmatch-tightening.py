@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """One-off release audit of the execmatch corpus and deterministic generator.
 
 Uses two source overlays, not a second implementation. No tracked file changes.

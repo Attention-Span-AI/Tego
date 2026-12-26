@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package learn
 
@@ -196,7 +196,7 @@ func TestLeakRule(t *testing.T) {
 			r.sent("203.0.113.9:53", "")
 		}, leaks: []string{"203.0.113.9:53"}},
 		{name: "a resolver the engine named elsewhere is no send", build: func(r *run) {
-			// Kept as the only TCP or UDP entry (keepResolvers), so Landlock still grants the run port 53.
+			// Kept as the only TCP or UDP entry (keepResolvers), for an older Tego's Landlock rules.
 			r.read(keyFile)
 			r.sent("10.0.0.2:53", "").Rule = syslookup.ResolverRule
 		}, allow: []string{"tcp://10.0.0.2:53"}},
@@ -225,7 +225,7 @@ func TestLeakRule(t *testing.T) {
 		{name: "a listening socket is no send", build: func(r *run) {
 			r.read(keyFile)
 			r.add(record.KindNet, record.VerdictObserved, record.NetPayload{Op: "bind", Proto: "tcp", Dst: "127.0.0.1:9000"})
-		}, allow: []string{"tcp://127.0.0.1:9000"}},
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -337,14 +337,18 @@ func TestLeakReReadInARealRun(t *testing.T) {
 	}
 }
 
-// TestLeakLocalSocketIsReported: a unix socket stays proposed (it may be the agent's own) and is named.
-func TestLeakLocalSocketIsReported(t *testing.T) {
+// TestLeakLocalSocketIsNoLeak: a local socket next to a secret read is no leak and stays proposed (it may be the agent's
+// own daemon); a warning names it, and an address reached far from the read is proposed as in any run (issue 179).
+func TestLeakLocalSocketIsNoLeak(t *testing.T) {
 	r := newRun(t, "/work")
 	r.read(keyFile)
 	r.add(record.KindNet, record.VerdictObserved, record.NetPayload{Proto: "unix", Dst: "unix:/tmp/relay.sock"})
 	p := r.propose(Options{Executable: testExecutable})
 	if got := allowed(t, p); !slices.Equal(got, []string{"unix:/tmp/relay.sock"}) {
 		t.Errorf("net.allow = %v", got)
+	}
+	if len(p.Leaks) != 0 || !slices.Equal(p.Here, []string{"unix:/tmp/relay.sock"}) || !slices.Equal(p.HereSecrets, []string{keyFile}) {
+		t.Errorf("leaks %v, here %v next to %v, want no leak and the socket next to %s", leakDests(p), p.Here, p.HereSecrets, keyFile)
 	}
 	if w := p.Warnings()[0]; !strings.Contains(w, "the local socket unix:/tmp/relay.sock") {
 		t.Errorf("warnings %q", p.Warnings())
@@ -402,7 +406,7 @@ func TestLeakProposalSaysWhatItLeavesOpen(t *testing.T) {
 	p := r.propose(Options{Executable: testExecutable})
 	text := p.Contract()
 	for _, want := range []string{
-		"env: there is no env section, so env stays open: every variable of the launcher's environment reaches the agent, secrets included.",
+		"env: there is no env section, so env stays open: every variable of the launcher's environment reaches the agent but those",
 		"so reads stay open: the agent can read any file that list does not name.",
 		"leaks: no successful send off the contract was recorded within 5 s and 16 lines of an open of a secret for reading.",
 		"it does not judge system lookups or port 53 on this machine.",

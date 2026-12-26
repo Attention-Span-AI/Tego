@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // review.js: the reviewed marks of the Detections triage (Investigate's "Keep blocked"), kept in this browser only
 // (localStorage), so a person working down the High list sees what they already looked at. Nothing is sent anywhere,
 // and a browser that keeps no storage simply shows no marks. The rows a filter click (place.js) or a live update

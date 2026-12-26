@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package anthropic parses Anthropic Messages API requests and responses, streaming and not: tool_use
 // blocks, usage, model, stop_reason, message id, and the parser_version every ssl_response carries.

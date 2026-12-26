@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package identity holds the run identity contract of Tego (spec/identity/RUN-IDENTITY.md):
 // the run, agent and exec id formats, the identity+propagation

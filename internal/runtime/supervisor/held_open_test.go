@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -709,5 +711,28 @@ func TestHeldPinTheTaskLeftIsNoAnomaly(t *testing.T) {
 				t.Fatalf("%d anomalies counted for a pin the task left", got)
 			}
 		})
+	}
+}
+
+// TestAHeldOpenWaitingForTheDeputyIsAtThatStage: while the deputy's reply is awaited, the notification in flight says
+// so (the words of a drain that timed out), and once it is answered it says it is answering.
+func TestAHeldOpenWaitingForTheDeputyIsAtThatStage(t *testing.T) {
+	x := newHeldAskFixture(t)
+	x.writeHeld(t)
+	l, _, _ := x.loop(t, func(ask.Request) ask.Decision { return ask.Decision{} })
+	var saw string
+	x.dep.slowPin = func() { saw = l.oldestInFlight() }
+	x.addr += 0x2000
+	x.f.put(0x10000+x.addr, cstr(x.standIn))
+	n := notifFor(nrFor(t, "openat"), x.k.tid, argCWD, 0x10000+x.addr, uint64(unix.O_WRONLY), 0)
+	n.recvAt = time.Now()
+	atomic.StoreUint32(&n.counted, 1)
+	l.flightAdd(n)
+	l.handle(n)
+	if !strings.Contains(saw, "oldest: openat of thread ") || !strings.Contains(saw, "waiting for the deputy's reply for ") {
+		t.Errorf("during the pin: %q, want the deputy's reply named", saw)
+	}
+	if got := atomic.LoadUint32(&n.stage); got != stageSend {
+		t.Errorf("after the answer the stage is %d, want %d (answering)", got, stageSend)
 	}
 }

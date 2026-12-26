@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -32,6 +32,20 @@ func governedCaller(t *testing.T, err error) {
 	t.Cleanup(func() { selfAnswer = old })
 }
 
+// TestStopAndGCServeACallerThatCannotBePlaced: only a caller whose own path shows a run is refused. A person on a machine
+// where the place cannot be shown (no systemd, a container) can still stop a run and clean up.
+func TestStopAndGCServeACallerThatCannotBePlaced(t *testing.T) {
+	const noRun = "r-00000000-000000000000a-aaaaaa"
+	gcRoot(t)
+	governedCaller(t, errors.New("no namespace file"))
+	if code, out, errs := run(t, "gc"); code != identity.ExitOK || strings.Contains(errs, "[governed]") {
+		t.Errorf("gc: exit %d stdout %q stderr %q", code, out, errs)
+	}
+	if _, _, errs := run(t, "stop", noRun); strings.Contains(errs, "[governed]") || !strings.Contains(errs, noRun) {
+		t.Errorf("stop: stderr %q, want what is wrong with the run it names", errs)
+	}
+}
+
 // TestUnblockRefusedInsideARun: a caller inside a run cannot lift a live block (an agent lifting what
 // governs it), and the overlay keeps it; adding a block to its own run, which only takes away, is still done. A caller that cannot
 // be shown outside every run is refused the same way.
@@ -59,9 +73,9 @@ func TestUnblockRefusedInsideARun(t *testing.T) {
 	}
 }
 
-// TestRuleWideningRefusedInsideARun: tego rule --allow (a widening) from inside a run writes nothing;
-// --block (a narrowing) is written, and --dry-run still prints the diff.
-func TestRuleWideningRefusedInsideARun(t *testing.T) {
+// TestRuleWritesNothingInsideARun: tego rule from inside a run writes nothing, whether the change would let the next
+// run do more or less; --dry-run still prints the diff.
+func TestRuleWritesNothingInsideARun(t *testing.T) {
 	dir, contract := refusedWriteRun(t)
 	governedCaller(t, nil)
 	if code, out, errs := run(t, "rule", dir, "1", "--allow", "--dry-run"); code != identity.ExitOK || !strings.Contains(out, "+    - ./log.txt") {
@@ -81,14 +95,52 @@ func TestRuleWideningRefusedInsideARun(t *testing.T) {
 	if code, _, errs := run(t, "rule", dir, "1", "--ask"); code != identity.ExitFinding || !strings.Contains(errs, "[governed]") {
 		t.Errorf("--ask of a refused write inside a run: exit %d %s", code, errs)
 	}
-	// A narrowing (block a read that was allowed) is written from inside a run.
+	// So does asking about what the run was allowed under wider rules than the ones there now, and --yes is no way round.
+	closedDir, closedContract := closedNetRun(t)
+	if code, out, errs := run(t, "rule", closedDir, "1", "--ask", "--yes"); code != identity.ExitFinding || !strings.Contains(errs, "[governed]") ||
+		!strings.Contains(out, "Direction: widens (") {
+		t.Errorf("--ask on a line of wider rules inside a run: exit %d %s%s", code, out, errs)
+	}
+	if b, _ := os.ReadFile(closedContract); string(b) != netRuleContract {
+		t.Errorf("--ask on a line of wider rules inside a run wrote the contract:\n%s", b)
+	}
+	// A narrowing is refused too, since the contract may be another agent's: the refusal says who writes it, and how.
 	readDir, readContract, _ := ruleRun(t)
-	if code, _, errs := run(t, "rule", readDir, "1", "--block"); code != identity.ExitOK {
-		t.Fatalf("--block inside a run: exit %d %s", code, errs)
+	code, _, errs = run(t, "rule", readDir, "1", "--block")
+	if code != identity.ExitFinding || !strings.Contains(errs, "a person writes it with the same command, outside every run") ||
+		!strings.Contains(errs, "tego block") || !strings.Contains(errs, "[governed]") {
+		t.Errorf("--block inside a run: exit %d %s", code, errs)
 	}
-	if b, _ := os.ReadFile(readContract); !strings.Contains(string(b), "deny_read:") {
-		t.Errorf("--block inside a run wrote nothing:\n%s", b)
+	if b, _ := os.ReadFile(readContract); string(b) != ruleContract {
+		t.Errorf("--block inside a run wrote the contract:\n%s", b)
 	}
+}
+
+// closedNetRun is netRuleRun with line #1 a connection the run was allowed, to a destination the contract, closed
+// since, does not list.
+func closedNetRun(t *testing.T) (dir, contract string) {
+	t.Helper()
+	dir, contract = netRuleRun(t, "203.0.113.9:443")
+	start := ledgertest.Event(t, record.KindRunStart, record.RunStartPayload{Tier: "landlock", Capture: "off",
+		ContractHash: strings.Repeat("0", 64), Command: []string{"sh"}, Cwd: filepath.Join(filepath.Dir(contract), "proj"), Kernel: "6", StopGrace: "1s",
+		ContractSource: &record.ContractSource{Path: contract}})
+	allowed := ledgertest.Event(t, record.KindNet, record.NetPayload{Proto: "tcp", Dst: "203.0.113.9:443"}, func(e *record.Event) {
+		e.Seq, e.Source, e.Rule, e.Verdict, e.Authority = 1, record.SourceSeccomp, "unmatched", record.VerdictAllow, record.AuthorityRule
+		e.Prev = strings.Repeat("a", 64)
+		e.Attr = &record.Attribution{Confidence: "unattributed", Method: "none"}
+	})
+	var buf bytes.Buffer
+	for _, e := range []*record.Event{start, allowed} {
+		line, err := e.MarshalLine()
+		if err != nil {
+			t.Fatal(err)
+		}
+		buf.Write(append(line, '\n'))
+	}
+	if err := os.WriteFile(filepath.Join(dir, ledger.EventsFile), buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir, contract
 }
 
 // refusedWriteRun is ruleRun with line #1 a write to proj/log.txt the contract refused, so --allow widens.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package chain embeds the chain check's shared vectors (README.md, spec/record/v1/CHAIN.md): each a run directory's
 // files and the verdict written by hand from the spec. Go's runners (pkg/spec/record/chaincheck, internal/ledger,

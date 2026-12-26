@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ask
 
@@ -25,7 +25,7 @@ import (
 func testBroker(t *testing.T, mutate func(*Options)) (*Broker, string) {
 	t.Helper()
 	dir := t.TempDir()
-	opts := Options{UID: uint32(os.Getuid()), Timeout: time.Second, Authorize: func(Peer) error { return nil }, Emit: func(Event) error { return nil }}
+	opts := Options{UID: uint32(os.Getuid()), Timeout: time.Second, Authorize: func(Peer) error { return nil }, Emit: func(Event) error { return nil }, after: neverFires}
 	if mutate != nil {
 		mutate(&opts)
 	}
@@ -102,7 +102,8 @@ func TestBrokerRecordsBeforeApprovalAndSingleWinner(t *testing.T) {
 func TestBrokerTimeoutCancelCloseAndQueue(t *testing.T) {
 	for _, which := range []string{"timeout", "cancel", "close"} {
 		t.Run(which, func(t *testing.T) {
-			b, dir := testBroker(t, func(o *Options) { o.Timeout = 50 * time.Millisecond; o.MaxPending = 1 })
+			clk := newDeadlineClock()
+			b, dir := testBroker(t, func(o *Options) { clk.use(o); o.MaxPending = 1 })
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			done := make(chan Decision, 1)
@@ -118,6 +119,8 @@ func TestBrokerTimeoutCancelCloseAndQueue(t *testing.T) {
 				t.Fatalf("queue admission: %v", e)
 			}
 			switch which {
+			case "timeout":
+				clk.advance(time.Hour)
 			case "cancel":
 				cancel()
 			case "close":
@@ -125,16 +128,12 @@ func TestBrokerTimeoutCancelCloseAndQueue(t *testing.T) {
 					t.Fatal(e)
 				}
 			}
-			select {
-			case d := <-done:
-				if d.Approved || d.Reason == "" {
-					t.Fatalf("decision %+v", d)
-				}
-				if which == "timeout" && d.Reason != ReasonTimeout {
-					t.Fatalf("reason %s", d.Reason)
-				}
-			case <-time.After(time.Second):
-				t.Fatal("held request did not finish")
+			d := testutil.Await(t, done, "the held request finishes")
+			if d.Approved || d.Reason == "" {
+				t.Fatalf("decision %+v", d)
+			}
+			if which == "timeout" && d.Reason != ReasonTimeout {
+				t.Fatalf("reason %s", d.Reason)
 			}
 		})
 	}

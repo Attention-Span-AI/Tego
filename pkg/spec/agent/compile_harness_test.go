@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -15,6 +15,7 @@ import (
 // TestCompileHarness: harness: resolves auto from the contract's own command, keeps a named harness, keeps auto for a
 // table whose contract has no command (the launcher resolves it), and prints the result (ADR 0062).
 func TestCompileHarness(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		yaml  string
 		want  harness.Name
@@ -67,6 +68,7 @@ func TestCompileHarness(t *testing.T) {
 
 // TestHarnessSchemaRefusesOtherValues: the key takes the five names and nothing else.
 func TestHarnessSchemaRefusesOtherValues(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	path := filepath.Join(f.project, "agent.yaml")
 	for _, v := range []string{"claude", "Auto", "[none]", "{}"} {

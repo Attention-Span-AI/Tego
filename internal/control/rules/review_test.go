@@ -1,14 +1,16 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/attention-span-ai/tego/internal/control/draftcompile"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
 
@@ -58,6 +60,7 @@ func TestBuilderReviewBindsDirectoryIdentity(t *testing.T) {
 }
 
 func TestBuilderNewReviewBindsDependencyBytes(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	dir := f.newProject(t, "review-deps")
 	profiles := f.newProject(t, "profiles")
@@ -85,6 +88,7 @@ func TestBuilderNewReviewBindsDependencyBytes(t *testing.T) {
 }
 
 func TestBuilderNewReviewBindsConfigLayer(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	if err := os.Chmod(f.dir, 0700); err != nil {
 		t.Fatal(err)
@@ -137,11 +141,41 @@ func TestBuilderNewCompilationHonoursCancellation(t *testing.T) {
 func (f *fixture) applyReviewed(t *testing.T, ctx context.Context, req ChangeReq) (*Applied, error) {
 	t.Helper()
 	req.Ack = changeAck(t, f.s, req)
-	return f.s.ApplyChange(ctx, req)
+	a, err := f.s.ApplyChange(ctx, req)
+	if err != nil && strings.Contains(err.Error(), "inherits changed") {
+		f.explainReviewMismatch(t)
+	}
+	return a, err
+}
+
+// explainReviewMismatch says, when an acknowledged change is refused because the compiled rules changed between the
+// preview and the save, whether two compiles of the same file now agree and where they differ: the first failure of a
+// test that does not repeat must carry what it takes to find the cause.
+func (f *fixture) explainReviewMismatch(t *testing.T) {
+	t.Helper()
+	text, err := os.ReadFile(f.contract)
+	if err != nil {
+		t.Logf("review mismatch: %v", err)
+		return
+	}
+	var got [2]draftcompile.Result
+	for i := range got {
+		got[i], err = draftcompile.Check(draftcompile.WithBudget(t.Context()), draftcompile.Request{Machine: f.s.Machine,
+			Context: f.s.nextrunContext(CheckContext{Contract: f.contract, Cwd: f.proj, Tier: "landlock"}), Text: text, Before: text, Compare: true})
+		if err != nil {
+			t.Logf("review mismatch: compile %d: %v", i, err)
+			return
+		}
+	}
+	load, _ := os.ReadFile("/proc/loadavg")
+	t.Logf("review mismatch: two fresh compiles of the file: digest equal %v, sources equal %v, canonical equal %v (%d bytes), notes %q and %q, load %s",
+		got[0].Digest == got[1].Digest, got[0].Sources == got[1].Sources, bytes.Equal(got[0].Canonical, got[1].Canonical), len(got[0].Canonical),
+		got[0].Notes, got[1].Notes, strings.TrimSpace(string(load)))
 }
 
 func TestBuilderNarrowingBindsReview(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := realFixture(t)
 	c := f.ref(t, f.contract)
 	req := ChangeReq{Ref: c.Ref, Base: c.Base, Edits: []Edit{{"remove", "exec.allow", "cat"}}}
 	p, err := f.s.PlanChange(t.Context(), req)
@@ -169,6 +203,7 @@ func TestBuilderNarrowingBindsReview(t *testing.T) {
 }
 
 func TestBuilderExistingReviewBindsDependencyBytes(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	profiles := f.newProject(t, "existing-profiles")
 	profile := filepath.Join(profiles, "base.yaml")
@@ -201,6 +236,7 @@ func TestBuilderExistingReviewBindsDependencyBytes(t *testing.T) {
 }
 
 func TestBuilderReviewedRealEditsSave(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"structured", "full"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newFixture(t)
@@ -253,4 +289,11 @@ func TestBuilderEmptyAuthenticatedDraftIsRefused(t *testing.T) {
 	if _, err := f.s.CreateNew(t.Context(), req, p.Base); err == nil {
 		t.Fatal("empty editor saved the original source")
 	}
+}
+
+// The explanation a refused acknowledgement carries runs on a real compile and says whether two compiles of the file agree.
+func TestTheReviewMismatchExplanationRuns(t *testing.T) {
+	t.Parallel()
+	f := realFixture(t)
+	f.explainReviewMismatch(t)
 }

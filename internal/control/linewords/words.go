@@ -1,10 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package linewords
 
 import (
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -28,7 +29,7 @@ var labels = map[string]string{
 	"argv_truncated": "Command line cut", "argv_facts": "How the command line was read", "argv_from": "Command line taken from",
 	"argv_read": "Command line arguments read", "decision_lost": "Decision record may be lost to", "decision_unread": "Decision record may be unreadable to", "argv_decided": "Command line decided on", "exec_id": "Process id (this run)",
 	"parent_exec_id": "Parent process id", "attempt_path": "Path the agent asked for", "path_search": "A PATH lookup",
-	"fileless": "Executable in memory", "exec.dropped": "Program file written by the agent", "command_rule": "Command rule", "command_list": "Command list",
+	"net.what": "What the socket is", "net.address": "What is at that address", "bound": "Address it got", "fileless": "Executable in memory", "exec.dropped": "Program file written by the agent", "command_rule": "Command rule", "command_list": "Command list",
 	"command_match": "Command match", "command_via": "Command matched by", "closure_of": "Allowed as part of",
 	"signal": "Signal", "dst": "Destination", "host": "Host name", "proto": "Protocol", "method": "HTTP method",
 	"http_authority": "HTTP host", "peer": "Peer", "detected_bypass": "Bypass detected", "mechanism": "Refused by",
@@ -45,7 +46,7 @@ var labels = map[string]string{
 	// Asks and answers.
 	"ask_id": "Question id", "ask_rule": "Rule that asked", "hold": "What was held", "approved": "Approved",
 	"after_s": "Answered after", "answer_reason": "Answer reason", "alternate": "File given instead",
-	"alternate_dev": "Given file's device", "alternate_ino": "Given file's inode",
+	"alternate_dev": "Given file's device", "alternate_ino": "Given file's inode", "covers_create": "A yes covers writing the file anew",
 
 	// Gaps, limits, live changes.
 	"what": "What is missing", "why": "Why", "binary": "Program", "which": "Limit", "value": "Value",
@@ -85,7 +86,8 @@ var labels = map[string]string{
 	"deployment.revision_hash": "Revision hash", "deployment.instance": "Instance", "deployment.trigger": "Started because",
 	"deployment.previous_run": "Previous run", "deployment.change": "Change", "deployment.change.class": "Kind of change",
 	"deployment.change.from_revision": "From revision", "runtime_grants": "Grants Tego made for this run",
-	"run_command_grant": "Grant for the run's own command", "ask_read_relaxes": "Built-in secrets an ask relaxes",
+	"run_command_grant": "Grant for the run's own command", "ask_read_relaxes": "Built-in secrets an ask relaxes", "builtin_rows": "Built-in protected places found on this machine", "root_only_places": "Unexamined places only root can reach", "packages": "Toolchain packages a package: entry allowed",
+	"resolvers": "DNS resolvers of this machine", "exec_path_from": "Where the PATH for program names came from", "exec_path_omitted": "PATH too long to record", "exec_bound": "Program names found in a Nix dev shell's folders, and the file each one led to", "exec_bound_omitted": "Names past the limit that are not listed", "exec_bound_elsewhere": "Program names found outside a Nix dev shell's folders, and the kind of place each was found in", "exec_bound_elsewhere_omitted": "Names past the limit that are not listed", "core_tools_protected_hardlinks": "Whether Linux kept the agent from linking root's files (fs.protected_hardlinks), as the launcher read it at the start", "exec_path_shown": "PATH for program names (kept in the record, never shown)",
 	"exec_rules": "Command rules", "profiles": "Profiles", "redactions": "Secrets hidden from the record",
 	"secrets": "Secrets handed to the agent", "vault": "Secret vault", "vault.memory": "Vault memory",
 	"vault.peer": "Vault peer", "shares": "Shared folders", "labels": "Labels", "tags": "Tags", "role": "Role",
@@ -313,7 +315,7 @@ func lookup(m map[string]string, s string) (string, bool) {
 var reasons = map[string]string{
 	"write-outside-contract":               "a write outside the folders the agent may change",
 	"delete-outside-contract":              "a delete outside the folders the agent may change",
-	"rename-outside-contract":              "a rename outside the folders the agent may change",
+	"rename-outside-contract":              "a rename outside the folders the agent may change, or of a folder to a dependency folder's name or beneath one",
 	"mkdir-outside-contract":               "a new folder outside the folders the agent may change",
 	"read-denied":                          "a read the rules refuse",
 	"path-unresolved":                      "a path Tego could not resolve, so it refused",
@@ -327,7 +329,7 @@ var reasons = map[string]string{
 	"ask-timeout":                          "nobody answered in time",
 	"ask-unavailable":                      "the question could not be asked",
 	"ask-unreadable":                       "the answer could not be read",
-	"landlock-topology":                    "a file layout the kernel's rules cannot hold, refused to be safe",
+	"landlock-topology":                    "beyond the run's own boundary (a process outside it, a mount or a new namespace), which no rule opens",
 	"limit-tokens":                         "the run used its token budget",
 	"limit-cost":                           "the run used its cost budget",
 	"limit-wall":                           "the run reached its time limit",
@@ -403,14 +405,35 @@ func Op(op string) (string, bool) {
 		"mknod": "create a device file", "truncate": "cut a file", "connect": "connect", "send": "send", "bind": "listen on",
 		"listen": "listen", "accept": "accept a connection", "exec": "run a program", "request": "HTTP request",
 		"socket": "open a socket", "sendto": "send", "sendmsg": "send",
+		"watch": "watch", "inotify_add_watch": "watch", "fanotify_mark": "watch",
 	}, op)
 }
+
+// RefusedOp is the operation of a refused line as the pages word it: a refused file watch, recorded by its system call,
+// is "watch" (record.RefusedOpWord).
+func RefusedOp(op, rule string) string { return record.RefusedOpWord(op, rule) }
 
 // AskOp is the operation a held request asks about, as the op word every page and sentence shares. A file open the
 // contract's fs.ask entry holds is a write (that entry asks before a change), and one an fs.ask_read entry holds is a
 // read, so neither is worded "open": the word names what the person is asked to allow. Any other op is returned as
 // it is.
 func AskOp(op, rule string) string { return record.AskOpWord(op, rule) }
+
+// Held is the family that held a request, as a noun a person reads, for a request line that names no operation or no
+// target. The record's own word for the family (net, exec, fs) is never shown as it is.
+func Held(hold string) string {
+	switch hold {
+	case "net", "connect":
+		return "connection"
+	case "exec":
+		return "program start"
+	case "fs", "open", "read", "write":
+		return "file action"
+	case "":
+		return "action"
+	}
+	return hold
+}
 
 // Mechanism is the kernel mechanism a refusal names (mechanism) in words.
 func Mechanism(m string) (string, bool) {
@@ -490,6 +513,7 @@ func init() {
 		gapWhys[why], _ = record.LiveChangeWords(why)
 	}
 	gapWhys[record.GapUnprivilegedTier] = record.UnprivilegedTierLineWords
+	gapWhys[record.GapReasonUnavailable] = record.NoReasonFileLineWords
 	for _, why := range []string{record.GapNoPriceTable, record.GapPriceTableVersion, record.GapUnpricedModel} {
 		gapWhys[why], _ = record.PriceGapWords(why)
 	}
@@ -573,14 +597,23 @@ func Signal(n int64) (string, bool) {
 	return fmt.Sprintf("%s (%d)", s, n), true
 }
 
-// OpenFlags is open(2) flags in words: what the open was for and the flags that change what it does.
-func OpenFlags(f int64) string {
+// OpenFlags is open(2) flags in words: what the open was for and the flags that change what it does. The values are
+// those of the machine reading, which is the machine that wrote the record unless the record was copied: no line
+// names an architecture.
+func OpenFlags(f int64) string { return openFlagsOn(runtime.GOARCH, f) }
+
+// openFlagsOn is OpenFlags with the flag values of architecture goarch.
+func openFlagsOn(goarch string, f int64) string {
 	const (
-		wronly, rdwr                         = 0o1, 0o2
-		creat, excl, trunc, appnd            = 0o100, 0o200, 0o1000, 0o2000
-		directory, nofollow, cloexec, tmpfil = 0o200000, 0o400000, 0o2000000, 0o20000000
-		path                                 = 0o10000000
+		wronly, rdwr              = 0o1, 0o2
+		creat, excl, trunc, appnd = 0o100, 0o200, 0o1000, 0o2000
+		tmpfil, path              = 0o20000000, 0o10000000
 	)
+	// The two that arm64 numbers its own way (include/uapi/asm/fcntl.h there, asm-generic elsewhere).
+	directory, nofollow := int64(0o200000), int64(0o400000)
+	if goarch == "arm64" {
+		directory, nofollow = 0o40000, 0o100000
+	}
 	var parts []string
 	switch {
 	case f&path != 0:
@@ -596,12 +629,11 @@ func OpenFlags(f int64) string {
 		bit  int64
 		word string
 	}{{creat, "create"}, {excl, "only if new"}, {trunc, "empty it first"}, {appnd, "append"}, {directory, "a folder"},
-		{nofollow, "no symbolic link"}, {tmpfil &^ directory, "an unnamed temporary file"}} {
-		if f&x.bit == x.bit && x.bit != 0 {
+		{nofollow, "no symbolic link"}, {tmpfil, "an unnamed temporary file"}} {
+		if f&x.bit == x.bit {
 			parts = append(parts, x.word)
 		}
 	}
-	_ = cloexec // closing on exec changes nothing a person reads
 	return strings.Join(parts, ", ") + " (" + strconv.FormatInt(f, 10) + ")"
 }
 
@@ -646,6 +678,26 @@ const WithdrawnBy = "cancelled"
 // Withdrawn is how a withdrawn ask (WithdrawnBy) reads wherever an answer is shown.
 const Withdrawn = "Withdrawn: a live block now refuses this"
 
+// AlwaysScope says where a person's "always" answer stands, in words true whether or not the run's contract sets
+// ask.remember: for the rest of the run, and for the agent's later runs when the contract keeps answers.
+const AlwaysScope = "for the rest of the run, and for the agent's later runs when its contract sets ask.remember"
+
+// StandingBy is who a standing answer's by names ("standing:q-…"): an answer a person gave "always", in this run or, under
+// ask.remember, in an earlier run of this agent (the answer line's standing_run says which).
+const StandingBy = "an earlier answer a person gave always, in this run or in an earlier run of this agent"
+
+// StandingTimeoutBy is who a standing refusal's by names when the refusal is a timeout's (the answer line's reason is
+// ask-timeout, ask.on_timeout: refuse_always): no person gave it, so it is not "an answer a person gave always".
+const StandingTimeoutBy = "an earlier timeout, kept as a refusal by the contract (ask.on_timeout: refuse_always): no person answered it"
+
+// StandingByFor is StandingBy, or StandingTimeoutBy for the refusal a timeout left (reason ask-timeout).
+func StandingByFor(reason string) string {
+	if reason == "ask-timeout" {
+		return StandingTimeoutBy
+	}
+	return StandingBy
+}
+
 // Who is a principal as a ledger line names it ("uid:1000 pid:4035742 dashboard", "standing:…", "service:deploy")
 // in words: "alice, from the dashboard". name looks a uid up ("" when unknown, or a nil name): an unknown uid reads
 // "user 1000". A principal that names no uid is returned as written.
@@ -654,7 +706,7 @@ func Who(by string, name func(uid string) string) string {
 		return ""
 	}
 	if strings.HasPrefix(by, "standing:") {
-		return "an earlier answer for the rest of this run"
+		return StandingBy
 	}
 	if svc, ok := strings.CutPrefix(by, "service:"); ok {
 		return "the service " + svc

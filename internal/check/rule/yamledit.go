@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rule
 
@@ -70,17 +70,101 @@ func encode(doc *yaml.Node) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// lookup is m's value for key and its key node's index, nil when m is not a mapping or has no such key.
+// lookup is m's value for key and its key node's index, nil when m is not a mapping or has no such key. An alias reads
+// as the node it names, as the contract's loader reads it; edit refuses to change one (unshared).
 func lookup(m *yaml.Node, key string) (*yaml.Node, int) {
+	m = named(m)
 	if m == nil || m.Kind != yaml.MappingNode {
 		return nil, -1
 	}
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		if m.Content[i].Value == key {
-			return m.Content[i+1], i
+			return named(m.Content[i+1]), i
 		}
 	}
 	return nil, -1
+}
+
+// named is n, or the node n names when it is an alias.
+func named(n *yaml.Node) *yaml.Node {
+	if n != nil && n.Kind == yaml.AliasNode {
+		return n.Alias
+	}
+	return n
+}
+
+// place is where a node stands in the file: the keys that lead to it, dotted, and its line.
+type place struct {
+	keys string
+	line int
+}
+
+func (p place) String() string { return fmt.Sprintf("%s (line %d)", p.keys, p.line) }
+
+// unshared refuses the change c where it would edit a node the file uses in two places: a section or a list with an
+// anchor (&name) that an alias (*name) elsewhere takes, or such an entry of the list when c removes it. The tree holds
+// one node for both places, so the edit would change the other one too, unasked. The list is not written out for the
+// person either: they chose that the two are one, and only they know whether both should change.
+func unshared(top *yaml.Node, c Change) error {
+	at, aliases := map[*yaml.Node]place{}, map[*yaml.Node]*yaml.Node{} // where each node is, and one alias of each anchor
+	var walk func(n *yaml.Node, p place)
+	walk = func(n *yaml.Node, p place) {
+		at[n] = p
+		switch n.Kind {
+		case yaml.AliasNode:
+			if _, ok := aliases[n.Alias]; !ok {
+				aliases[n.Alias] = n
+			}
+		case yaml.MappingNode:
+			for i := 0; i+1 < len(n.Content); i += 2 {
+				k := n.Content[i]
+				walk(n.Content[i+1], place{strings.TrimPrefix(p.keys+"."+k.Value, "."), k.Line})
+			}
+		default:
+			for _, it := range n.Content {
+				walk(it, place{p.keys, it.Line})
+			}
+		}
+	}
+	walk(top, place{})
+	check := func(n *yaml.Node, what string) error {
+		other := aliases[n]
+		if n.Kind == yaml.AliasNode {
+			other = n.Alias
+		}
+		if other == nil {
+			return nil
+		}
+		name := n.Anchor
+		if n.Kind == yaml.AliasNode {
+			name = n.Value
+		}
+		return refuse("%s and %s are one %s in this file (the YAML anchor &%s and its alias *%s), so this edit would change both: "+
+			"write the %s out in both places, then make the change again", at[n], at[other], what, name, name, what)
+	}
+	sec, field, _ := strings.Cut(c.Key, ".")
+	n := top
+	for _, step := range []struct{ key, what string }{{sec, "section"}, {field, "list"}} {
+		_, i := lookup(n, step.key)
+		if i < 0 {
+			return nil
+		}
+		n = n.Content[i+1]
+		if err := check(n, step.what); err != nil {
+			return err
+		}
+	}
+	if !c.Remove {
+		return nil
+	}
+	for _, it := range n.Content {
+		if spells(named(it), c.Entry) {
+			if err := check(it, "entry"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // list is the scalar values of the list at a dotted key ("fs.write"), nil when absent.
@@ -93,7 +177,7 @@ func list(top *yaml.Node, key string) []string {
 	}
 	out := make([]string, 0, len(s.Content))
 	for _, n := range s.Content {
-		if n.Kind == yaml.ScalarNode {
+		if n = named(n); n.Kind == yaml.ScalarNode {
 			out = append(out, n.Value)
 		}
 	}
@@ -190,14 +274,17 @@ func applyTree(top *yaml.Node, c Change) error {
 	return nil
 }
 
-// edit applies the changes to text one at a time: each is spliced into the text where that keeps every other byte
-// and the result parses to the tree the change makes; otherwise the tree is written out whole (comments and order
-// kept, indentation made two spaces).
+// edit applies the changes to text one at a time, each on nodes the file uses in one place only (unshared): each is
+// spliced into the text where that keeps every other byte and the result parses to the tree the change makes; otherwise
+// the tree is written out whole (comments and order kept, indentation made two spaces).
 func edit(text []byte, changes []Change) ([]byte, error) {
 	cur := text
 	for _, c := range changes {
 		doc, top, err := parse(cur)
 		if err != nil {
+			return nil, err
+		}
+		if err := unshared(top, c); err != nil {
 			return nil, err
 		}
 		before := cloneLines(cur)

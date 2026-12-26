@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agentdiff
 
@@ -29,7 +29,8 @@ func TestEqualCompiledCommandIndexes(t *testing.T) {
 	}{
 		{"equal allocations", makeTable("git status", false), Unchanged},
 		{"changed pattern", makeTable("git push", false), CannotClassify},
-		{"changed private index", makeTable("git status", true), CannotClassify},
+		// The index alone holds the implicit grant that lifts git's words: it is read, not lost to the equal entries.
+		{"changed private index", makeTable("git status", true), Widened},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := rowResult(t, "program arguments", makeTable("git status", false), tc.other)

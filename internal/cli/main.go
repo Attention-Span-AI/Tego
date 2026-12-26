@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -50,9 +50,11 @@ type Command struct {
 	// refused for being undumpable, since the broker admits a peer whose cgroup namespace /proc hides when the kernel's own
 	// files show that the dumpable flag is the reason, and judges it on everything else (peer.Identify, ADR 0100 (7)).
 	HoldsSecrets bool
-	// Raw, set instead of Run and Flags, is a noun tego hands to tego-control (handoff.go): it gets every argument
-	// after the noun verbatim, flags included, and tego parses none of them.
+	// Raw, set instead of Run and Flags, gets every argument after the name verbatim, flags included, and tego parses
+	// none of them: a noun handed to tego-control (handoff.go), or an agent's name (setup_agent.go).
 	Raw func(ctx context.Context, args []string, stdout, stderr io.Writer) int
+	// Help writes tego help NAME for a Raw command whose own -h is not Tego's.
+	Help func(io.Writer)
 }
 
 // Main runs argv (argv[0] is the program name, argv[1] the subcommand) and returns the exit code.
@@ -60,7 +62,7 @@ type Command struct {
 // `tego: internal error: <msg> [bug]` on stderr, the stack in ~/.tego/tego.log, exit 125.
 func Main(argv []string, stdout, stderr io.Writer) int {
 	ctx, stop := notifyContext()
-	defer stop()
+	defer func() { holdSignalsForExit(); stop() }()
 	return mainWith(ctx, argv, stdout, stderr, commands())
 }
 
@@ -125,6 +127,9 @@ func mainWith(ctx context.Context, argv []string, stdout, stderr io.Writer, cmds
 // Passthrough command ran: its exit is the agent's, not a statement that its output was delivered.
 func dispatch(ctx context.Context, argv []string, stdout, stderr io.Writer, cmds []Command) (code int, passthrough bool) {
 	if len(argv) < 2 {
+		if guideInteractive(stdout) && startPage(stdout) {
+			return identity.ExitOK, false
+		}
 		writeHelp(stderr, cmds, false)
 		return identity.ExitUsage, false // R25: usage error
 	}
@@ -145,12 +150,19 @@ func dispatch(ctx context.Context, argv []string, stdout, stderr io.Writer, cmds
 		return identity.ExitOK, false
 	}
 	cmd, ok := find(cmds, name)
+	if why, absent := absentCommands[name]; !ok && absent {
+		cmd, ok = refusedCommand(name, why), true
+	}
 	if !ok {
 		if name == "start" { // retired; an older Mac shim or a habit still types it
 			message(stderr, "", 0, 0, "tego: tego start is now tego setup", codeUsage)
 			return identity.ExitUsage, false
 		}
-		message(stderr, "", 0, 0, fmt.Sprintf("tego: unknown command %q; run tego help for the list", name), codeUsage)
+		if name == "copy" && os.Getenv("TEGO_ON_MAC") == "1" { // typed in the VM's shell; the Mac's tego command has it
+			message(stderr, "", 0, 0, "tego copy runs on your Mac: type exit, then tego copy <name>", codeUsage)
+			return identity.ExitUsage, false
+		}
+		message(stderr, "", 0, 0, fmt.Sprintf("tego: unknown command %q; %s", name, insteadOf(name, cmds)), codeUsage)
 		return identity.ExitUsage, false // R25: usage error
 	}
 	return runCommand(ctx, name, cmd, argv[2:], stdout, stderr)
@@ -159,9 +171,6 @@ func dispatch(ctx context.Context, argv []string, stdout, stderr io.Writer, cmds
 // runCommand parses cmd's flags from args and runs it. display is the name a person typed it as (compile, or
 // rules check), which its -h and flag errors use.
 func runCommand(ctx context.Context, display string, cmd Command, args []string, stdout, stderr io.Writer) (code int, passthrough bool) {
-	if cmd.Raw != nil {
-		return cmd.Raw(ctx, args, stdout, stderr), false
-	}
 	if cmd.HoldsSecrets {
 		if cmd.Supervises && refuseNestedRun(display, stderr) {
 			return identity.ExitError, false
@@ -169,6 +178,9 @@ func runCommand(ctx context.Context, display string, cmd Command, args []string,
 		if code, ok := holdSecrets(display, stderr); !ok {
 			return code, false
 		}
+	}
+	if cmd.Raw != nil {
+		return cmd.Raw(ctx, args, stdout, stderr), cmd.Passthrough
 	}
 	fs := flag.NewFlagSet("tego "+display, flag.ContinueOnError)
 	fs.SetOutput(stderr)

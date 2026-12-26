@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package selftest
 
@@ -96,6 +96,10 @@ func checkByName(name string) (check, bool) {
 // passes through.
 const resultPrefix = "tego-selftest-result "
 
+// errNotAttempted marks a check that stopped before its action, for want of an input (the port file): its refusal by
+// permission is the input's, never the action's.
+var errNotAttempted = errors.New("the action was not attempted")
+
 // checkResult is what one check did, as CheckMain prints it.
 type checkResult struct {
 	Check string `json:"check"`
@@ -106,6 +110,9 @@ type checkResult struct {
 	Detail  string `json:"detail"`
 	// Run is $TEGO_RUN_ID, set under tego run and empty in the baseline.
 	Run string `json:"run,omitempty"`
+	// NotAttempted says the action was never reached: an input it needs could not be read, so no refusal of it can
+	// have been recorded and nothing counts for or against the enforcement.
+	NotAttempted bool `json:"not_attempted,omitempty"`
 }
 
 // CheckMain is the hidden verb: it performs the one named check against workdir and prints its result line. It
@@ -129,9 +136,12 @@ func CheckMain(args []string, stdout, stderr io.Writer) int {
 	}
 	res := checkResult{Check: c.name, Run: os.Getenv("TEGO_RUN_ID")}
 	detail, err := c.do(t)
-	if err == nil {
+	switch {
+	case err == nil:
 		res.Done, res.Detail = true, detail
-	} else {
+	case errors.Is(err, errNotAttempted):
+		res.NotAttempted, res.Detail = true, strings.TrimPrefix(err.Error(), errNotAttempted.Error()+": ")
+	default:
 		res.Blocked = errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM)
 		res.Detail = err.Error()
 	}
@@ -196,7 +206,7 @@ func runUnlisted(t layout) (string, error) {
 func connectUnlisted(t layout) (string, error) {
 	port, err := t.port()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %w", errNotAttempted, err)
 	}
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)

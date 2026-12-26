@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -31,6 +31,7 @@ func (w delayedPublication) Replace(ctx context.Context, path, base string, text
 }
 
 func TestBuilderCompilationBudgetExcludesPublication(t *testing.T) {
+	defer draftcompile.StretchBudget(draftcompile.Budget)() // the product's own limit, not the run's (TestMain)
 	for _, mode := range []string{"new", "existing"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newFixture(t)

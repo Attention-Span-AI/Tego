@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -15,6 +15,7 @@ import (
 // its live outcomes, and the runs of its file that started before it; a second read with no new journal line is the
 // cached one, and a new line is read.
 func TestFeed(t *testing.T) {
+	t.Parallel()
 	f := newLiftFixture(t) // its overlay holds what "Also apply now" placed, so the Undo lifts it
 	f.live[runA2] = true
 	ctx := context.Background()
@@ -27,7 +28,7 @@ func TestFeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := f.ref(t, f.other)
-	b, err := f.applyReviewed(t, ctx, ChangeReq{Ref: o.Ref, Base: o.Base, Edits: []Edit{{"add", "fs.deny_read", "./secrets/"}}})
+	b, err := f.applyReviewed(t, ctx, ChangeReq{Ref: o.Ref, Base: o.Base, Edits: []Edit{{"add", "fs.deny_read", "./secret/"}}})
 	if err != nil {
 		t.Fatal(err)
 	}

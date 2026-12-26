@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package pathcheck
 
@@ -29,10 +29,17 @@ func TestWordsNameEachCaseOfACheckThatDidNotFinish(t *testing.T) {
 		{"cancelled", contracts.CompileNotFinished(context.Canceled), "cancelled"},
 		{"cancelled check", &RemoteError{Message: contracts.CancelledCheck}, "cancelled"},
 		{"stuck", contracts.CheckUnavailable(fmt.Errorf("%w", contracts.ErrHelpersStuck)), "earlier checks are stuck"},
+		// Every slot held by a process older than any check can live: what holds them is not known, so the page
+		// names no location, in a typed error and in one that crossed the helper pipe as text.
+		{"held", fmt.Errorf("start filesystem helper: %w", contracts.ErrSlotsHeld), "every checker slot is held by a process older than any check can live"},
+		{"remote held", &RemoteError{Message: StartFailed + ": start filesystem helper: 32 filesystem helper slots are held by processes older than any check can live, so no helper can start"},
+			"every checker slot is held by a process older than any check can live"},
 		{"disk-stuck holders", &RemoteError{Message: Disk + ": 2 earlier checks are still waiting for this computer's disk, and each holds a filesystem helper slot"}, "the disk of this computer did not finish writing in time"},
 		{"location", contracts.CheckUnavailable(errors.New("open: i/o timeout")), "the location does not answer"},
 		{"compile busy", contracts.CompileUnavailable(true, errors.New("slot")), "compiler is busy"},
-		{"compile late", contracts.CompileNotFinished(context.DeadlineExceeded), "did not finish in time"},
+		{"compile late", contracts.CompileNotFinished(context.DeadlineExceeded), "the machine is very busy: the contract check did not finish in time"},
+		{"compile on a slow disk", contracts.CompileNotFinishedDisk(context.DeadlineExceeded), "this computer's disk is very busy or nearly full: the contract check did not finish in time"},
+		{"compile late for no known cause", contracts.CompileNotFinishedUnclear(context.DeadlineExceeded), "the contract check did not finish in time"},
 	} {
 		if got := Words(tc.err); !strings.Contains(got, tc.want) {
 			t.Errorf("%s: %q lacks %q", tc.name, got, tc.want)

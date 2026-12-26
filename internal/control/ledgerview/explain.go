@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -133,11 +133,28 @@ type AskFacts struct {
 	// AnswerReason is the answer's reason code (ask-denied, ask-timeout ...); Alternate the file a person gave in
 	// place of the target.
 	AnswerReason, Alternate string
-	// ConsequenceSeqs are the lines the answer let through or refused (the action and its mirror).
-	ConsequenceSeqs []uint64
+	// ConsequenceSeqs are the lines the answer let through or refused (the action and its mirror). A ledger of record
+	// revision 43 or later names the ask on them; ConsequenceGuessed says an older one was joined by position (the
+	// first action of the asking process after the answer), which can be the wrong line when two asks of a process
+	// are in flight.
+	// Only the first MaxConsequenceLinks are listed: one remembered approval can let a socket send thousands of datagrams,
+	// each naming the ask, and every one of their pages would list all of them. MoreConsequences counts the rest.
+	// ConsequenceKind, ConsequenceVerdict and ConsequenceRule are the first line's, so the panel can word what followed.
+	ConsequenceSeqs                                      []uint64
+	MoreConsequences                                     int
+	ConsequenceKind, ConsequenceVerdict, ConsequenceRule string
+	ConsequenceGuessed                                   bool
+	// NoOutcomeLine says the ask was answered in a ledger of revision 43 or later and no line names it, so the answer stands and
+	// there is no line to follow it to. NoOutcomeWhy says what the record shows of the cause.
+	NoOutcomeLine bool
+	// NoOutcomeWhy says what the record shows of why (NoOutcome*): the run recorded with record: off, the run ending before the
+	// operation was decided, or an approved operation that never ran; empty when the record does not say.
+	NoOutcomeWhy string
 	// Sentence is the question in words: "asked to read ~/proj/confidential/plan.md · allowed once by somebody
 	// after 41.7 s".
 	Sentence string
+	// CoversCreate is the ask line's: a yes also covers the write of the name anew.
+	CoversCreate bool
 }
 
 // ExplainLine is Explain of line seq of run under root, read through the root's Store.
@@ -184,6 +201,8 @@ func Explain(root string, r *Run, seq uint64) (*LineView, error) {
 	if prev != nil && prev.err != nil {
 		return nil, prev.err
 	}
+	// Raw and Pretty are the stored line, byte for byte, and so hold a run_start's exec_path (record revision 43); the
+	// fields below, the page's summary of the line, never show it (lineFields).
 	lv.Raw = string(cur.raw)
 	var buf bytes.Buffer
 	if json.Indent(&buf, cur.raw, "", "  ") == nil {
@@ -220,7 +239,7 @@ func Explain(root string, r *Run, seq uint64) (*LineView, error) {
 	lv.Fields = lineFields(cur.raw, runDir, names)
 	if id, ok := x.askOf[int32(i)]; ok { //nolint:gosec // as above
 		if a := x.asks[id]; a != nil {
-			lv.Ask = askFacts(evs, a, names, RunHome(r))
+			lv.Ask = askFacts(evs, a, names, RunHome(r), r.RecordOff)
 		}
 	}
 	if a, ok := x.mirrorOf[int32(i)]; ok { //nolint:gosec // as above
@@ -253,7 +272,7 @@ func askDecision(e *Event, a *AskFacts) (decision, by string) {
 	}
 	asked := ""
 	if rule != "" && rule != "unmatched" {
-		asked = "asked by " + rule
+		asked = "asked by " + RuleShort(rule)
 	}
 	join := func(who string) string {
 		switch {
@@ -280,6 +299,18 @@ func askDecision(e *Event, a *AskFacts) (decision, by string) {
 		return "Refused: the question could not be asked", join("Tego")
 	}
 	return "", ""
+}
+
+// RuleShort is a rule key as a person wrote it: a key of the form list[entry] ("exec.deny[rm]") is the list and the
+// entry, exec.deny "rm". The full key is written once on the line page, in its Rule row; the rest of the page says
+// this. A key of another shape (unmatched, a built-in rule) is kept whole, so no short form is ever ambiguous: two entries
+// of one list with the same text are one key.
+func RuleShort(key string) string {
+	i := strings.IndexByte(key, '[')
+	if i <= 0 || !strings.HasSuffix(key, "]") || !strings.Contains(key[:i], ".") || strings.ContainsAny(key[:i], " \"") {
+		return key
+	}
+	return key[:i] + ` "` + key[i+1:len(key)-1] + `"`
 }
 
 // findSeq is the index of the line with seq in evs (file order, seq rising), -1 when there is none.
@@ -402,9 +433,10 @@ var envelopeKeys = map[string]bool{"v": true, "seq": true, "id": true, "prev": t
 func lineFields(raw []byte, runDir string, names func(string) string) []Field {
 	var out []Field
 	var meta struct {
-		Kind string `json:"kind"`
+		Kind, Rule, Op, Dst string
 	}
 	_ = json.Unmarshal(raw, &meta) // the reader already checked the record JSON
+	raw = withoutExecPath(raw)     // the fields never hold a run's PATH
 	walkObject("", raw, func(key string, v json.RawMessage) {
 		if envelopeKeys[key] {
 			return
@@ -412,6 +444,16 @@ func lineFields(raw []byte, runDir string, names func(string) string) []Field {
 		f := field(key, v, runDir, names)
 		if meta.Kind == "exec" && key == "dropped" {
 			f.Label, _ = linewords.Label("exec.dropped")
+		}
+		if meta.Kind == "net" && key == "what" { // a net line's what is the socket's or the address's, a gap line's is what was not done
+			of := "net.address"
+			if strings.HasPrefix(meta.Dst, "unix:") {
+				of = "net.what"
+			}
+			f.Label, _ = linewords.Label(of)
+		}
+		if meta.Kind == "refused" && key == "op" && linewords.RefusedOp(meta.Op, meta.Rule) == "watch" {
+			f.Value = "watch" // fcntl needs the line's rule, which field does not see
 		}
 		out = append(out, f)
 	})
@@ -576,20 +618,60 @@ func procWords(p *ProcRef) string {
 	return p.Name + " (pid " + pid + ")"
 }
 
+// MaxConsequenceLinks bounds the outcome lines one ask lists (AskFacts.ConsequenceSeqs): the line an answer decided and its
+// mirror, or a removal and the write of the name anew that its question covered.
+const MaxConsequenceLinks = 2
+
+// The reasons an answered ask has no outcome line that the record itself shows (AskFacts.NoOutcomeWhy).
+const (
+	NoOutcomeRecordOff = "record-off"     // the run's start line says it recorded no allowed operation
+	NoOutcomeRunEnded  = "run-ended"      // the answer is the broker's at the run's end or a cancellation, not a person's
+	NoOutcomeNotRun    = "operation-left" // approved, and the operation ended before it ran: its task left
+)
+
+// noOutcomeWhy is what the record shows of why an answered ask has no outcome line, "" when it shows nothing.
+func noOutcomeWhy(a *askEntry, recordOff bool) string {
+	approved := a.approved != nil && *a.approved
+	switch {
+	case a.by == "shutdown" || a.by == "cancelled":
+		return NoOutcomeRunEnded
+	case recordOff && approved:
+		return NoOutcomeRecordOff
+	case approved && a.op == "http_request":
+		return "" // a model request stopped after its approval names its ask on the refusal; one that did not is a record from before that
+	case approved:
+		return NoOutcomeNotRun
+	}
+	return ""
+}
+
 // askFacts is a's facts, its paths shown under home as ~/.
-func askFacts(evs []Event, a *askEntry, names func(string) string, home string) *AskFacts {
+func askFacts(evs []Event, a *askEntry, names func(string) string, home string, recordOff bool) *AskFacts {
 	af := &AskFacts{AskID: a.id, HasAsk: a.hasAsk, Answered: a.hasAnswer, Op: a.op, Target: a.target, Rule: a.rule,
 		Hold: a.hold, Approved: a.approved, By: a.by, AfterS: a.afterS, AnswerReason: a.reason, Alternate: a.alternate}
 	if a.hasAsk {
-		af.AskSeq = evs[a.askIdx].Seq
+		af.AskSeq, af.CoversCreate = evs[a.askIdx].Seq, evs[a.askIdx].askCovers
 	}
 	if a.hasAnswer {
 		af.AnswerSeq = evs[a.answerIdx].Seq
 		e := evs[a.answerIdx]
 		af.Managed = record.AnswerAuthorityOf(json.RawMessage(e.Raw), e.RecordMinor, e.LocalFloor).Actor != nil
 	}
-	for _, c := range a.consequences {
+	for i, c := range a.consequences {
+		if i == MaxConsequenceLinks {
+			af.MoreConsequences = len(a.consequences) - i
+			break
+		}
 		af.ConsequenceSeqs = append(af.ConsequenceSeqs, evs[c].Seq)
+	}
+	if len(a.consequences) > 0 {
+		first := evs[a.consequences[0]]
+		af.ConsequenceKind, af.ConsequenceVerdict, af.ConsequenceRule = first.Kind, first.Verdict, first.Rule
+	}
+	af.ConsequenceGuessed = a.guessed && len(a.consequences) > 0
+	af.NoOutcomeLine = a.hasAnswer && !a.guessed && len(a.consequences) == 0
+	if af.NoOutcomeLine {
+		af.NoOutcomeWhy = noOutcomeWhy(a, recordOff)
 	}
 	af.ByWords = linewords.Who(a.by, names)
 	if a.afterS > 0 {
@@ -597,7 +679,7 @@ func askFacts(evs []Event, a *askEntry, names func(string) string, home string) 
 	}
 	what := "asked a person"
 	if a.target != "" {
-		what = "asked to " + strings.TrimSpace(opVerb(linewords.AskOp(a.op, a.rule), false)+" "+shortPath(linewords.Mask(a.target), home))
+		what = "asked to " + strings.TrimSpace(opVerb(linewords.AskOp(a.op, a.rule), false)+" "+shortPath(linewords.Mask(record.AskTargetWords(a.rule, a.target)), home))
 	} else if h, ok := linewords.Hold(a.hold); ok {
 		what = "asked a person to let " + h + " go on"
 	}
@@ -618,7 +700,11 @@ func answerWords(af *AskFacts) string {
 	case af.Alternate != "":
 		out = "answered with another file, " + af.Alternate
 	case af.Approved != nil && *af.Approved && strings.HasSuffix(af.By, " always"):
-		out = "allowed for the rest of the run"
+		out = "allowed always, " + linewords.AlwaysScope
+	case strings.HasPrefix(af.By, "standing:") && af.Approved != nil && !*af.Approved:
+		out = "denied"
+	case strings.HasPrefix(af.By, "standing:"):
+		out = "allowed"
 	case af.Approved != nil && *af.Approved && af.Managed:
 		out = "approval recorded; operation completion is separate"
 	case af.Approved != nil && *af.Approved:
@@ -630,7 +716,10 @@ func answerWords(af *AskFacts) string {
 	default:
 		out = "denied"
 	}
-	if af.ByWords != "" && af.AnswerReason != string(record.ReasonAskTimeout) && af.AnswerReason != string(record.ReasonAskUnavailable) {
+	if strings.HasPrefix(af.By, "standing:") {
+		// Tego answered from an earlier standing answer: a person's "always", or the refusal a timeout left.
+		out += " by " + linewords.StandingByFor(af.AnswerReason)
+	} else if af.ByWords != "" && af.AnswerReason != string(record.ReasonAskTimeout) && af.AnswerReason != string(record.ReasonAskUnavailable) {
 		out += " by " + af.ByWords
 	}
 	if af.After != "" {
@@ -673,6 +762,7 @@ func opVerb(op string, past bool) string {
 		"connect": {"connect to", "connected to"}, "send": {"send to", "sent to"}, "sendto": {"send to", "sent to"},
 		"sendmsg": {"send to", "sent to"}, "bind": {"listen on", "listened on"}, "listen": {"listen on", "listened on"},
 		"request": {"request", "requested"}, "exec": {"start", "started"}, "first_write": {"send to", "sent to"},
+		"watch": {"watch", "watched"},
 	}[op]
 	if !ok {
 		return op
@@ -743,7 +833,7 @@ func sentence(lv *LineView, e *Event, r *Run, x *lineIndex, names func(string) s
 	case string(record.KindAnswer):
 		if lv.Ask != nil {
 			a := lv.Ask
-			return capFirst(answerWords(a)) + ": " + strings.TrimSpace(opVerb(linewords.AskOp(a.Op, a.Rule), false)+" "+clip(shortPath(linewords.Mask(a.Target), home)))
+			return capFirst(answerWords(a)) + ": " + strings.TrimSpace(opVerb(linewords.AskOp(a.Op, a.Rule), false)+" "+clip(shortPath(linewords.Mask(record.AskTargetWords(a.Rule, a.Target)), home)))
 		}
 		return "A person answered a question"
 	case string(record.KindExec):
@@ -762,7 +852,8 @@ func sentence(lv *LineView, e *Event, r *Run, x *lineIndex, names func(string) s
 			pre = "Tego's record of the refusal on line #" + strconv.FormatUint(*lv.MirrorOf, 10) + ": "
 		}
 		if e.Refused() {
-			return pre + subj + " tried to " + strings.TrimSpace(opVerb(op, false)+" "+target) + outcome(lv, e)
+			return pre + subj + " tried to " + strings.TrimSpace(opVerb(linewords.RefusedOp(op, e.Rule), false)+" "+target) +
+				outcome(lv, e) + socketNote(lv, e)
 		}
 		return pre + subj + " " + strings.TrimSpace(opVerb(op, true)+" "+target) + outcome(lv, e)
 	}
@@ -824,6 +915,9 @@ func closeIf(s string) string {
 func outcome(lv *LineView, e *Event) string {
 	switch {
 	case e.Refused():
+		if strings.HasPrefix(e.Rule, "limits.") {
+			return "; the run was ended by its budget"
+		}
 		out := "; Tego refused it"
 		if e.Authority == string(record.AuthorityHuman) {
 			out = "; a person refused it"
@@ -854,6 +948,30 @@ func outcome(lv *LineView, e *Event) string {
 }
 
 // hasField reports whether the line's fields include key.
+// socketNote is "; that socket is the Nix daemon (...)" for a net line that carries a `what`: what the well-known host
+// socket it names would have given the run; "; that is ..." for an address. "" for any other line, and for a record
+// written before the field.
+func socketNote(lv *LineView, e *Event) string {
+	if e.Kind != string(record.KindNet) {
+		return ""
+	}
+	is, what := "; that is ", ""
+	for _, f := range lv.Fields {
+		switch f.Key {
+		case "dst":
+			if strings.HasPrefix(f.Raw, `"unix:`) {
+				is = "; that socket is "
+			}
+		case "what":
+			_ = json.Unmarshal([]byte(f.Raw), &what) // no text: no note
+		}
+	}
+	if what == "" {
+		return ""
+	}
+	return is + linewords.Mask(what)
+}
+
 func hasField(fs []Field, key string) bool {
 	return slices.ContainsFunc(fs, func(f Field) bool { return f.Key == key })
 }

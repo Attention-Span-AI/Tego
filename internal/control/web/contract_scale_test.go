@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -12,6 +12,7 @@ import (
 )
 
 func TestContractChooserCarriesNewestStartAtScale(t *testing.T) {
+	t.Parallel()
 	s := newServer(t, t.TempDir())
 	const n = 100000
 	ran := make([]rulesview.ContractRun, n)

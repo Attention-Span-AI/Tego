@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -16,6 +16,7 @@ import (
 // confirmed lift with a note signs it inside the lift's MAC for a run whose launcher made the mark that it reads one, is
 // refused in words (and writes nothing) for a run whose launcher did not, and a lift with no note needs no mark.
 func TestLiftNoteOnTheForm(t *testing.T) {
+	t.Parallel()
 	s, c, dir := liveFenceServer(t)
 	target := "/runs/" + adjRun + "/lift"
 	form, body := previewForm(t, s, c, target+"?kind=exec&value=/usr/bin/psql&for=1h")
@@ -62,6 +63,7 @@ func TestLiftNoteOnTheForm(t *testing.T) {
 // TestFenceRowShowsTheNote: the Rules page's fence row of a lifted entry shows the note its launcher's line carries,
 // escaped as text and bounded and written as the terminal writes it (record.LiveNoteShown); a row refused again shows none.
 func TestFenceRowShowsTheNote(t *testing.T) {
+	t.Parallel()
 	for _, note := range []string{"ticket 4411: nightly export", "<script>alert(1)</script> & \"quotes\"", "tampered\x1b[2J\u202eline\nbreak",
 		strings.Repeat("long ", 80)} {
 		s, c, _ := liveFenceServerNote(t, note)

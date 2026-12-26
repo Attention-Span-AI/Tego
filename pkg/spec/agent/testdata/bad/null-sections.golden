@@ -1,7 +1,7 @@
 error: testdata/bad/null-sections.yaml:6:4: fs: has no value and reads as if absent (no writable path), not as an empty section [schema]
   fix: write `fs: {}` for no writable path, or remove the key
-error: testdata/bad/null-sections.yaml:8:5: net: has no value and reads as if absent (the network is unrestricted), not as an empty section [schema]
-  fix: write `net: {}` to refuse all, or remove the key
+error: testdata/bad/null-sections.yaml:8:5: net: has no value and reads as if absent (only name lookups, Tego's own endpoints and the models' hosts are reached), not as an empty section [schema]
+  fix: write `net: {}` to refuse all, or `net: {mode: open}` to allow every destination
 error: testdata/bad/null-sections.yaml:10:6: exec: has no value and reads as if absent (exec is unrestricted), not as an empty section [schema]
   fix: write `exec: {}` to refuse all, or remove the key
 error: testdata/bad/null-sections.yaml:13:8: env.pass: has no value and reads as if absent (the whole environment is passed), not as an empty list [schema]

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package receipt
 
@@ -83,7 +83,8 @@ func TestWriterMatchesPublishedSchema(t *testing.T) {
 		"capture off and a lost action": {start("off", false), gap(record.GapRecord, "channel-full", 3)},
 		"capture gap, unmetered and no price table": {start("forwarder", true), gap(record.GapRecord, record.GapNoPriceTable, 0),
 			gap(record.GapCapture, "no-openssl", 0), req, resp, end(2*time.Second, 0)},
-		"live changes": pausedAndBlockedRun(),
+		"live changes":     pausedAndBlockedRun(),
+		"a program search": append(append([]line{start("off", true)}, pathSearchLines(7, time.Second)...), end(2*time.Second, 0)),
 		"asks": {start("off", true), {kind: record.KindAsk, payload: map[string]any{"ask_id": "q", "hold": "open", "op": "open", "target": "/w/x", "ask_rule": "fs.ask[./w/]"}},
 			{kind: record.KindAsk, payload: map[string]any{"ask_id": "q", "hold": "open", "op": "open", "target": "/w/y", "ask_rule": "fs.ask[./w/]"}}},
 	} {

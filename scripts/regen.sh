@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # regen.sh — regenerate every file in the tree that follows from the code, in one command, so that nobody
 # updates an inventory, a hash, a count or a golden by hand.
@@ -15,6 +15,8 @@
 #   goldens    every golden file a test rewrites with -update (or a TEGO_UPDATE_* variable), found in the test files
 #   skiplists  entries of the skip lists for a test, a package or a duplicate that is gone
 #   deadcode   classifications the dead-code ratchet calls stale (needs the analyzer: about a minute)
+#   nixhash    flake.nix's vendorHash against go.sum (nix/go.sum.sha256): never rewritten, since only a machine with Nix
+#              can compute the hash; a go.sum that changed since is NEEDS A PERSON, with the commands
 # A private layer, scripts/regen-private.sh when the tree has it, adds its own steps.
 #
 # What it never writes, because a person decides it: a start's relation to Arm and its sentence, the route of a
@@ -232,8 +234,22 @@ step_deadcode() {
 	return "$status"
 }
 
+# The flake's vendorHash is a hash of the modules go.sum names (nix/package.nix: proxyVendor), and neither this host nor CI
+# has Nix. nix/go.sum.sha256 holds the sha256sum of the go.sum the hash was computed for; a go.sum that differs means the
+# hash is stale and the flake would stop with a "hash mismatch" on the first NixOS machine that builds it.
+step_nixhash() {
+	[ -f flake.nix ] && [ -f go.sum ] || { echo "regen: no flake in this tree"; return 0; }
+	local have want
+	have=$(sha256sum go.sum | cut -d' ' -f1)
+	want=$(cut -d' ' -f1 nix/go.sum.sha256 2>/dev/null || true)
+	[ "$want" != "$have" ] || { echo "regen: flake.nix's vendorHash was computed for this go.sum"; return 0; }
+	echo "REGEN: NEEDS A PERSON: go.sum changed since flake.nix's vendorHash was computed (nix/go.sum.sha256 does not match it), so the flake's build stops with a hash mismatch. Nothing here can compute the hash (no Nix): on any NixOS machine, or one with Nix, in this tree: 1. in flake.nix put lib.fakeHash in place of the vendorHash string; 2. run: nix build .#tego 2>&1 | grep 'got:'  and put the hash it prints back as vendorHash; 3. run: sha256sum go.sum > nix/go.sum.sha256 ; commit flake.nix and nix/go.sum.sha256"
+	return 3
+}
+
 # What a script cannot do. A step's own lines add to it; the private layer adds its own.
 NOT_DONE+=("anything that needs root or a guest (the integration-tagged suites and their goldens)")
+NOT_DONE+=("the flake's vendorHash (it needs Nix: nixhash says when it is stale)")
 
 flag_step sites update-sites "process-start rows and lint exclusions"
 add_step fd "descriptor ownership files" step_fd
@@ -243,6 +259,7 @@ flag_step sleeps update-sleeps "time.Sleep counts in test files (lowered, never 
 add_step goldens "golden files" step_goldens
 add_step skiplists "stale skip-list entries" step_skiplists
 add_step deadcode "stale dead-code classifications" step_deadcode
+add_step nixhash "the flake's vendorHash against go.sum" step_nixhash
 
 # A private layer: more steps (each a flag_step) and more not-done notes.
 # shellcheck disable=SC1091

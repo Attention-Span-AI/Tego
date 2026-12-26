@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package record
 
@@ -103,6 +103,25 @@ type RunStartPayload struct {
 	// the run's tier and plane; an event that happened is a gap or a run_end anomaly instead. Absent when there
 	// is none, and in a ledger written before the field (record_minor below 6).
 	BestEffort []string `json:"best_effort,omitempty"`
+	// BuiltInRows names the rows of the built-in deny_read list outside the home directory that existed when the run's
+	// contract compiled (/run/secrets, /run/agenix and the like), each a clean absolute path: the protections of that kind
+	// that were live on the machine. Absent when none matched, which at record_minor 42 or later says none (no earlier
+	// build had such a row). Additive within revision 42 (2026-12-09, ADR 0174).
+	BuiltInRows []string `json:"builtin_rows,omitempty"`
+	// EnvFilter is how the run chose the launcher's variables the agent inherits (SEMANTICS §9): EnvFilterPass,
+	// EnvFilterCredentials or EnvFilterWhole. EnvDropped names, sorted, at most MaxEnvDropped, the variables it left out
+	// because they look like credentials (names only, never a value), and EnvDroppedMore counts those past the cap.
+	// Additive within v1 (2026-12-21, ADR 0067): a launch writes EnvFilter on every run_start; a ledger without it was
+	// written by a build that handed every inherited variable on.
+	EnvFilter      string   `json:"env_filter,omitempty"`
+	EnvDropped     []string `json:"env_dropped,omitempty"`
+	EnvDroppedMore int      `json:"env_dropped_more,omitempty"`
+	// StartOptions are the options tego run was given, one word each ("--tier=cgroup", "--offline"), so that a reader
+	// can start the agent again as it was started. An empty list says none was given; absent, that the ledger does not
+	// say (a watch, an adoption, or a build before the field). --status-file is left out: it names a new folder, which
+	// a second start cannot use. No option of tego run takes a secret, and MaxStartOptions and StartOptionPattern leave
+	// no room for one. Additive within v1 (2026-12-24, ADR 0156).
+	StartOptions *[]string `json:"start_options,omitempty"`
 	// AskReadRelaxes names every built-in deny_read entry an fs.ask_read entry of the top-level contract relaxes, a
 	// refused read becoming one held for a person (ADR 0057 D4). Absent when there is none, and in a ledger written
 	// before the field (record_minor below 9).
@@ -203,7 +222,232 @@ type RunStartPayload struct {
 	// path (MinorEveryLaunch, ADR 0157), so a receipt can fold it to ~ for every new run. Absent when the run resolved
 	// none (an adoption with no governed passwd home); a ledger below MinorEveryLaunch says nothing.
 	Home string `json:"home,omitempty"`
+	// LinkExemptions are the files the run holds although each has more than one name (ADR 0174 D5): an ELF loader
+	// of an optimised Nix store, held while a deny_read directory is enforced, and the harness hook's own program,
+	// each only under that record's conditions. An optional field (docs/VERSIONING.md §2): a reader that does not know
+	// it ignores it; absent, the run held no such file, or its writer did not say.
+	LinkExemptions []LinkExemption `json:"link_exemptions,omitempty"`
+	// DerivedExecs are the programs the run admits because a store wrapper an exec.allow name resolves to starts them
+	// (ADR 0174 D3): each with the entry, how it was derived and the chain of files. An exec line it admits carries the
+	// entry's rule, exec[<name>]; a reader finds why here, by the line's path. An optional field, as LinkExemptions.
+	DerivedExecs []DerivedExec `json:"derived_execs,omitempty"`
+	// LinkExemptionsOmitted and DerivedExecsOmitted count the items the writer could not list in the two fields above
+	// (past their bound, or not of their shape): the files are held or granted all the same, and the count says the
+	// list is not whole. Absent when zero.
+	LinkExemptionsOmitted int `json:"link_exemptions_omitted,omitempty"`
+	DerivedExecsOmitted   int `json:"derived_execs_omitted,omitempty"`
+	// RootOnlyPlaces are a stated limit (ADR 0174 D16): places a layer of the file system holding tego's binaries might
+	// be shown, guessed from the mount table, that compile could not examine because a folder only root can search lies
+	// on the way, and took as absent because no write or ask entry of the run reaches that folder (a NixOS test machine's
+	// overlay store). An optional field, as LinkExemptions; absent, there was none.
+	RootOnlyPlaces []RootOnlyPlace `json:"root_only_places,omitempty"`
+	// Packages are what each exec.allow package:<name> entry granted (ADR 0174 D12): the store file the name reached at
+	// the start of the run, the toolchain package read and how, how many programs it granted and the SHA-256 of their
+	// sorted paths (each followed by a newline), and what it left out. The files are not listed: an exec line one of
+	// them admits carries the rule exec[package:<name>] and its path. An optional field, as LinkExemptions.
+	Packages []PackageUse `json:"packages,omitempty"`
+	// PackagesOmitted counts the items the writer could not list in Packages (past MaxPackages, or not of their shape):
+	// their files are granted all the same. Absent when zero.
+	PackagesOmitted int `json:"packages_omitted,omitempty"`
+	// Resolvers are the machine's DNS resolvers when the run started, each as "address:port", in the machine's order
+	// (MinorAskResolverPath): the nameservers of /etc/resolv.conf under `resolver: auto`, else the machine config's list,
+	// whether or not the run's DNS mode lets the agent use them (under net.dns.mode off or broker it is refused them). A
+	// reader takes a query to one of them, allowed or refused, for a lookup, wherever that machine lies: a resolver on
+	// another machine is otherwise a connect to an address and nothing says it is the machine's resolver. Absent when the
+	// machine had none; a ledger below MinorAskResolverPath says nothing either way.
+	Resolvers []string `json:"resolvers,omitempty"`
+	// ExecPath is the PATH directories the contract's bare program names were resolved on, in order, an empty element kept
+	// as "" (MinorAskResolverPath, ADR 0174 D15), and ExecPathFrom where the PATH came from: ExecPathInherited, the
+	// launcher's environment, or ExecPathEnvSet, the contract's env.set. A list past MaxExecPath elements or one element past
+	// MaxExecPathElement bytes is not written: ExecPathOmitted says so. A PATH names other projects and tools of the user,
+	// so the stored record holds it, for `tego rules learn`, and what gives the stored record itself gives it unedited, while every summary
+	// (receipt, event table, learn's proposal, the dashboard's pages, a CI bundle's display copy of this line) leaves it out.
+	ExecPath        []string `json:"exec_path,omitempty"`
+	ExecPathFrom    string   `json:"exec_path_from,omitempty"`
+	ExecPathOmitted bool     `json:"exec_path_omitted,omitempty"`
+	// ExecBound is the file each bare exec.allow name was bound to when the run's PATH was searched (MinorAskResolverPath, ADR
+	// 0174 D20), for the names whose file lies in a /nix/store folder named directly on that PATH: what a Nix dev shell's
+	// own folders hold. The next run of the same contract in the same folder compares its own binding with this one, so a
+	// name that now leads to another program is said at its start. The files are the PATH's spelling of them, not a
+	// link's target. At most MaxExecBound names; ExecBoundOmitted counts the ones left out. Absent when the run bound none
+	// there; a ledger below MinorAskResolverPath says nothing either way.
+	ExecBound        []ExecBound `json:"exec_bound,omitempty"`
+	ExecBoundOmitted int         `json:"exec_bound_omitted,omitempty"`
+	// ExecBoundElsewhere is, for each bare exec.allow name the run bound OUTSIDE a /nix/store folder of its PATH, the class of
+	// the place it was found in (ExecClassSystem, ExecClassYours or ExecClassOther) and never the path (MinorAskResolverPath,
+	// ADR 0174 D20): the next run in the same folder reads it to say that a name the dev shell now supplies, or that
+	// moved into the person's own folders, led somewhere else last time. Written by every run on a machine with a /nix/store,
+	// sorted by name, no name also in ExecBound, at most MaxExecBound; ExecBoundElsewhereOmitted counts the ones left out.
+	// Absent when the run bound no such name or the machine has no store; a ledger below MinorAskResolverPath says nothing
+	// either way.
+	ExecBoundElsewhere        []ExecElsewhere `json:"exec_bound_elsewhere,omitempty"`
+	ExecBoundElsewhereOmitted int             `json:"exec_bound_elsewhere_omitted,omitempty"`
+	// CoreToolsProtectedHardlinks is the fact of the machine the rule of the Rust core tools' one file reads
+	// (MinorAskResolverPath, ADR 0174 D17), as the launcher read it once at the start: fs.protected_hardlinks
+	// (CoreToolsHardlinks0, CoreToolsHardlinks1 or CoreToolsUnreadable). It is written only by a run whose contract has
+	// command rules and whose command rules recognised such a file; no other run's run_start carries it, so its bytes are
+	// unchanged. A ledger below MinorAskResolverPath says nothing either way.
+	CoreToolsProtectedHardlinks string `json:"core_tools_protected_hardlinks,omitempty"`
+	// AskRemember is the contract's ask.remember, a duration, present exactly when the contract set it
+	// (MinorAskResolverPath): the run's standing answers are kept across the agent's restarts for that long. The command
+	// that answers reads it to say so.
+	AskRemember string `json:"ask_remember,omitempty"`
 }
+
+// The values of RunStartPayload.CoreToolsProtectedHardlinks.
+const (
+	CoreToolsHardlinks0 = "0"
+	CoreToolsHardlinks1 = "1"
+	// CoreToolsUnreadable says the run could not read the fact; the rule then reads the machine as without it.
+	CoreToolsUnreadable = "unreadable"
+)
+
+// ExecElsewhere is one name of RunStartPayload.ExecBoundElsewhere and the class of the place its file was found in.
+type ExecElsewhere struct {
+	Name  string `json:"name"`
+	Class string `json:"class"`
+}
+
+// The classes of ExecElsewhere.Class: every directory and link on the way to the file is root's and no group or other may
+// write it (system); the first place on the way that is not is owned by the invoking user (yours); anything else, or a file
+// that could not be examined (other).
+const (
+	ExecClassSystem = "system"
+	ExecClassYours  = "yours"
+	ExecClassOther  = "other"
+)
+
+// ExecBound is one name of RunStartPayload.ExecBound and the file it was bound to.
+type ExecBound struct {
+	Name string `json:"name"`
+	File string `json:"file"`
+}
+
+// The values of RunStartPayload.ExecPathFrom, and the bounds of ExecPath and Resolvers.
+const (
+	ExecPathInherited = "inherited"
+	ExecPathEnvSet    = "env.set"
+	// MaxExecPath bounds the elements of exec_path, MaxExecPathElement one element's bytes, MaxResolvers the resolvers.
+	MaxExecPath        = 128
+	MaxExecPathElement = 4096
+	MaxResolvers       = 16
+	// MaxExecBound bounds run_start.exec_bound, MaxExecBoundText the bytes of one name or file.
+	MaxExecBound     = 64
+	MaxExecBoundText = 4096
+)
+
+// MaxPackages bounds run_start.packages, and MaxPackageNotGranted each item's not_granted list.
+const (
+	MaxPackages          = 32
+	MaxPackageNotGranted = 32
+)
+
+// PackageUse is one item of RunStartPayload.Packages.
+type PackageUse struct {
+	// Entry is the exec.allow entry as written (package:gcc); Name its program name; Resolved the store file the name
+	// reached through root's chain.
+	Entry    string `json:"entry"`
+	Name     string `json:"name"`
+	Resolved string `json:"resolved"`
+	// Packages are the store directories read: via "orig-cc", "orig-bintools", "name" (Go) or "wrapper target" (rustc).
+	Packages []PackageSource `json:"packages"`
+	// Files is how many programs the entry granted; FilesSHA256 the SHA-256, in lowercase hex, of their sorted paths,
+	// each followed by a newline.
+	Files       int    `json:"files"`
+	FilesSHA256 string `json:"files_sha256"`
+	// NotGranted are the first MaxPackageNotGranted files the entry left out, and why; NotGrantedMore counts the rest.
+	NotGranted     []PackageLeftOut `json:"not_granted,omitempty"`
+	NotGrantedMore int              `json:"not_granted_more,omitempty"`
+}
+
+// PackageSource is one store directory a package: entry read.
+type PackageSource struct {
+	Dir string `json:"dir"`
+	Via string `json:"via"`
+}
+
+// PackageLeftOut is one file a package: entry left out.
+type PackageLeftOut struct {
+	Path string `json:"path"`
+	Why  string `json:"why"`
+}
+
+// MaxRootOnlyPlaces bounds run_start.root_only_places.
+const MaxRootOnlyPlaces = 16
+
+// RootOnlyPlace is one item of RunStartPayload.RootOnlyPlaces.
+type RootOnlyPlace struct {
+	// Path is the guessed place; Dir the folder only root can search on its way, at or above it; Mode Dir's permission
+	// bits in octal ("0500").
+	Path string `json:"path"`
+	Dir  string `json:"dir"`
+	Mode string `json:"mode"`
+	// Mount and FSType are the mount-table row the place was guessed through.
+	Mount  string `json:"mount,omitempty"`
+	FSType string `json:"fs_type,omitempty"`
+	// GID is Dir's group when its group may search it and the launching user is not in that group (ADR 0174 D16's
+	// extension); absent when Dir's mode alone refuses every user but root.
+	GID *uint32 `json:"gid,omitempty"`
+	// OwnerUID is Dir's owner when a user other than root owns it (MinorAskResolverPath, ADR 0174 D16's amendment): Dir is
+	// that user's whole memory file system (/run/user/<uid> of a logged-in or lingering user), mode 0700, with nothing
+	// mounted beneath it. A record and a CI receipt are shared, so this puts another local user's uid in them. Absent when
+	// root owns Dir; a ledger below MinorAskResolverPath never has it.
+	OwnerUID *uint32 `json:"owner_uid,omitempty"`
+}
+
+// MaxDerivedExecs bounds run_start.derived_execs.
+const MaxDerivedExecs = 64
+
+// DerivedExec is one item of RunStartPayload.DerivedExecs.
+type DerivedExec struct {
+	// Entry is the exec.allow name, Level how the file was found: "interpreter" (a script's #!), "makeWrapper target"
+	// (the last exec of a makeWrapper script) or "makeCWrapper target" (a compiled wrapper's generator line).
+	Entry string `json:"entry"`
+	Level string `json:"level"`
+	// Path is the derived file, an exact store path; Chain every file from the entry's resolved file to it.
+	Path  string   `json:"path"`
+	Chain []string `json:"chain"`
+}
+
+// The levels of a derived exec (DerivedExec.Level).
+const (
+	DerivedInterpreter  = "interpreter"
+	DerivedMakeWrapper  = "makeWrapper target"
+	DerivedMakeCWrapper = "makeCWrapper target"
+)
+
+// MaxLinkExemptions bounds run_start.link_exemptions: a run holds one item per distinct loader inode (one glibc
+// loader on a NixOS system, two with musl) and one or two for the hook. At about 250 bytes an item, 16 keep the field
+// under the ledger's blob threshold (4096 bytes), so it stays on its line where every reader reads it.
+const MaxLinkExemptions = 16
+
+// LinkExemption is one item of RunStartPayload.LinkExemptions: where the exemption was made, the file, and every fact
+// it rested on, so a reader can see that a run's loader was a shared inode and why it was held.
+type LinkExemption struct {
+	// Site is "loader" (the Landlock builder's loader grant) or "harness_hook" (the harness hook's program).
+	Site string `json:"site"`
+	// Path is the file's resolved path.
+	Path string `json:"path"`
+	// Dev is its device as "major:minor"; Ino its inode number; Nlink its link count, at least 2.
+	Dev   string `json:"dev"`
+	Ino   uint64 `json:"ino"`
+	Nlink uint64 `json:"nlink"`
+	// UID is its owner as the initial user namespace sees it; Mode its permission bits in octal ("0555").
+	UID  uint32 `json:"uid"`
+	Mode string `json:"mode"`
+	// Mount is the mount it lies on when the exemption needs one (the Nix store's), and FSType that file system.
+	Mount  string `json:"mount,omitempty"`
+	FSType string `json:"fs_type,omitempty"`
+	// ProtectedHardlinks is fs.protected_hardlinks as read at the start of the run ("0" or "1"), "" when unreadable.
+	// Recorded only: no exemption rests on it.
+	ProtectedHardlinks string `json:"protected_hardlinks,omitempty"`
+}
+
+// LinkExemption sites.
+const (
+	LinkSiteLoader      = "loader"
+	LinkSiteHarnessHook = "harness_hook"
+)
 
 // AppliedLimits is RunStartPayload.AppliedLimits. Each member is the value of the cgroup file the run wrote and, for a
 // launch, the lowest ceiling along the cgroups above it up to the cgroup2 mount, read once at the start; a
@@ -505,7 +749,7 @@ const (
 
 // HarnessStart is what run_start says of the run's harness provision (RunStartPayload.Harness).
 type HarnessStart struct {
-	// Name is the resolved harness: claude-code, codex or generic (auto is resolved before the run starts).
+	// Name is the resolved harness: claude-code, codex, pi or generic (auto is resolved before the run starts).
 	Name string `json:"name"`
 	// Provisioned says the launcher made the provision: its files, its argv and environment additions.
 	Provisioned bool `json:"provisioned"`
@@ -771,6 +1015,7 @@ type FSPayload struct {
 	Flags         int    `json:"flags,omitempty"`
 	Count         int    `json:"count,omitempty"` // aggregated reads
 	Created       bool   `json:"created,omitempty"`
+	Absent        bool   `json:"absent,omitempty"` // a read-only open the kernel decides: no file had the name when the supervisor looked, just before (MinorAskResolverPath)
 	Errno         int    `json:"errno,omitempty"`
 	By            string `json:"by,omitempty"`
 	VerdictFrom   string `json:"verdict_from,omitempty"`
@@ -799,6 +1044,14 @@ const (
 // attempt of either kind, as it always did.
 const NetOpSend = "send"
 
+// What a refused TCP connect to this computer met where net.own_servers is on (ADR 0206), in NetPayload.What: a port the
+// run does not listen on, where nothing was sent, or a connection that was made, did not end at a server of the run and was
+// cut before the program's call returned.
+const (
+	WhatOutsidePort = "a port that a program outside this run listens on"
+	WhatCut         = "a port that did not lead to a server of this run, so the connection was cut"
+)
+
 // NetPayload is the net payload.
 type NetPayload struct {
 	Op            string   `json:"op,omitempty"` // absent: a connect; send: a UDP datagram (NetOpSend); http_request: request policy
@@ -807,6 +1060,7 @@ type NetPayload struct {
 	HTTPAuthority string   `json:"http_authority,omitempty"` // fixed declared upstream, including TLS port
 	Proto         string   `json:"proto"`                    // tcp|udp|unix|raw|http
 	Dst           string   `json:"dst"`                      // ip:port or unix:<path>
+	Bound         string   `json:"bound,omitempty"`          // a bind under rule own_servers: the ip:port the socket got, where that is not dst (MinorAskResolverPath)
 	Host          string   `json:"host,omitempty"`
 	Boundary      bool     `json:"boundary,omitempty"`
 	Propagated    []string `json:"propagated,omitempty"`
@@ -820,7 +1074,10 @@ type NetPayload struct {
 	VerdictFrom  string `json:"verdict_from,omitempty"` // plane|lsm-chain|unknown
 	// What is, on a unix destination refused rule host-sockets (ADR 0070), what the well-known daemon socket it names
 	// gives an agent that reaches it ("the Docker daemon, root-equivalent"); absent for a socket R19's list does not
-	// name (record minor 16).
+	// name (record minor 16). On an IP destination refused rule unmatched or models.port[...], on a port a net.allow or
+	// net.ask entry gives a host name, it says that the address is not one Tego's own lookups of those names returned, or
+	// that Tego did not know it yet (2026-12-25); on a TCP connect to this computer under net.own_servers, that the port
+	// is another program's or the connection was cut (WhatOutsidePort, WhatCut).
 	What string `json:"what,omitempty"`
 	// Credential is a reserved field: nothing here writes it. Never a value.
 	Credential *CredentialUse `json:"credential,omitempty"`
@@ -893,11 +1150,15 @@ type Usage struct {
 	Output     int `json:"output"`
 	CacheRead  int `json:"cache_read"`
 	CacheWrite int `json:"cache_write"`
-	// OutputBound says Output is not what the model reported but the request's max_tokens: an event stream
-	// that ended before its final message_delta, which is where the output count is carried, is charged the
-	// most it could have spent (docs/adr/0036-cut-stream-charges-max-tokens.md). Optional within v1;
-	// absent means Output is the reported count.
+	// OutputBound says Output is not what the model reported but the maximum the request states: an answer
+	// that ended without its output count is charged the most it could have spent (ADR 0036, ADR 0037). For
+	// an OpenAI-style stream it is the bytes the answer delivered where those pass that maximum.
+	// Optional within v1; absent means Output is the reported count.
 	OutputBound bool `json:"output_bound,omitempty"`
+	// InputBound says Input is not what the model reported but the length of the request body in bytes, which is
+	// no less than its count of text tokens: an answer that ended without stating any usage (ADR 0037). Optional
+	// within v1; absent means Input is the reported count.
+	InputBound bool `json:"input_bound,omitempty"`
 	// CacheWrite1h is the part of CacheWrite written with the 1-hour cache lifetime, which the upstream bills
 	// at its own rate (the Messages API's usage.cache_creation.ephemeral_1h_input_tokens); the rest of
 	// CacheWrite is the 5-minute kind. Optional within v1; absent means
@@ -971,6 +1232,12 @@ const GapLauncherLost = "launcher-lost"
 // contents and the record are unchanged by it, so the line loses no event and has no count.
 const GapOwnStateModeRestored = "own-state-mode-restored"
 
+// GapReasonUnavailable is the why of the gap what=record a run writes once, right after run_start, when it has a harness
+// (any but none) and no reason file to give its agent: a root launcher makes no runtime directory, and a machine with no
+// usable one has none either. The agent has no TEGO_REASON and learns why a call was refused only from the error it got;
+// the refusals themselves are lines of the record as ever, so the line loses no event and has no count.
+const GapReasonUnavailable = "reason-unavailable"
+
 // GapUnprivilegedTier is the why of the gap what=record a run writes once, right after run_start, when the reads that
 // record promises as individual lines (every read of a deny_read or fs.watch path) cannot reach it: tier landlock, or an
 // observe run, under a record mode other than full (SEMANTICS section 7). It is the tier's declared blind spot, not a
@@ -1037,6 +1304,9 @@ type GapPayload struct {
 	// decided against them. Absent from every other gap, and from a gap of a recorder that did not write it.
 	// A pointer, as the other optional blocks of a gap are, so GapPayload stays comparable.
 	LostWindows *[]LostWindow `json:"lost_windows,omitempty"`
+	// Standing is the block of a why standing-carried, standing-not-carried or standing-forgotten line (MinorAskResolverPath);
+	// absent from every other gap.
+	Standing *StandingChange `json:"standing,omitempty"`
 }
 
 // MaxLostWindows bounds GapPayload.LostWindows. A recorder that would exceed it joins the two nearest windows into one that
@@ -1274,6 +1544,8 @@ type RefusedPayload struct {
 	// CommandRule and CommandMatch name an exec command rule's refusal (ADR 0048 (8)), optional at record_minor 7.
 	CommandRule  string `json:"command_rule,omitempty"`
 	CommandMatch string `json:"command_match,omitempty"`
+	// What is the refused net line's, for an IP destination (NetPayload); optional.
+	What string `json:"what,omitempty"`
 }
 
 // ExecRules are the exec command rules' counters of a run (ADR 0048 (8)): execs a command rule refused, those refused
@@ -1357,6 +1629,10 @@ type RunEndPayload struct {
 	// StoppedBy is reserved (MinorStoppedBy): nothing in this tree writes it. It holds a reference matching
 	// StoppedByPattern, on a run_end whose reason is stopped.
 	StoppedBy string `json:"stopped_by,omitempty"`
+	// Standing is what stood at the end of a run whose contract sets ask.remember (MinorAskResolverPath): the
+	// agent's next run reads it back, proved by this line's digest in chain.log. Absent from every run that did not set
+	// the key, and from one under the root-only approval floor or run by root.
+	Standing *StandingSummary `json:"standing,omitempty"`
 }
 
 // Resources is run_end's resource line, read from the run's cgroup v2 control files. A key is present
@@ -1396,6 +1672,10 @@ type MemoryEvents struct {
 type AskPayload struct {
 	AskID string `json:"ask_id"`
 	Hold  string `json:"hold"`
+	// CoversCreate says that a yes to the removal or move asked about also covers writing that name anew
+	// (MinorAskResolverPath, ADR 0047): once, by the process that asked. The question says so (CoversCreateWords), and the
+	// fs line of that create names this ask.
+	CoversCreate bool `json:"covers_create,omitempty"`
 }
 
 // AnswerPayload is the coordination response payload.

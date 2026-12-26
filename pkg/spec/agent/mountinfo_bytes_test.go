@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -60,6 +60,7 @@ func TestMountSnapshotPreservesPathBytes(t *testing.T) {
 }
 
 func TestMountSnapshotCountsInputBytes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		size  int

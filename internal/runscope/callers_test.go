@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runscope_test
 
@@ -53,11 +53,11 @@ func TestAnswerTableNamesEveryCause(t *testing.T) {
 		}
 		if r.Cause != "" {
 			seen[string(r.Cause)] = true
-			if w := runscope.Why(r.Answer); strings.Contains(w, "gave no reason") {
+			if w := runscope.WhyWith(r.Answer, runscope.Words{}); strings.Contains(w, "gave no reason") {
 				t.Errorf("row %q: the cause has no words: %q", r.Name, w)
 			}
 		}
-		if runscope.Why(r.Answer) == "" {
+		if runscope.WhyWith(r.Answer, runscope.Words{}) == "" {
 			t.Errorf("row %q: a refusal with no words", r.Name)
 		}
 	}

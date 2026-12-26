@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package setup
 
@@ -76,6 +76,9 @@ func TestClaudeSetupStartsOnePrintTaskWithFreshState(t *testing.T) {
 		}
 		if !strings.Contains(strings.Join(r.Notes, "\n"), "print mode") {
 			t.Fatalf("setup must explain its noninteractive launch: %v", r.Notes)
+		}
+		if slices.Contains(r.Notes, DefaultWritesNote) {
+			t.Fatalf("--write named a folder, and a note says how to name one: %q", r.Notes)
 		}
 	}
 }

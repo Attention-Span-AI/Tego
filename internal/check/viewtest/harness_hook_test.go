@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package viewtest
 
@@ -77,7 +77,7 @@ func TestViewsReadHarnessHookFixture(t *testing.T) {
 	if err != nil {
 		t.Fatalf("learn: %v", err)
 	}
-	if c := p.Contract(); strings.Contains(c, "/usr/local/bin/tego") || !strings.Contains(c, "1 execs of the harness hook the run grants itself (exec.harness-hook)") {
+	if c := textOf(t, p); strings.Contains(c, "/usr/local/bin/tego") || !strings.Contains(c, "1 execs of the harness hook the run grants itself (exec.harness-hook)") {
 		t.Errorf("learn does not count the hook's exec as the run's own grant:\n%s", c)
 	}
 	var b bytes.Buffer

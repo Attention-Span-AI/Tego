@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+
+	"github.com/attention-span-ai/tego/pkg/spec/record"
+	"github.com/attention-span-ai/tego/pkg/spec/record/chaincheck"
 )
 
 // Bound is what one pass over a run's events.jsonl read, bound to its bytes: the receipt's binding block
@@ -67,27 +70,34 @@ func (r *Reader) takeBinder() *Binder {
 	return b
 }
 
-// line binds one scanned line: its bytes, and, until the chain breaks, its place in the chain.
-func (b *Binder) line(l rawLine) {
+// line binds one scanned line: its bytes, and, until the chain breaks, its place in the chain. linked is that place as
+// the Verifier of the same pass found it, taken instead of checking the line again when ok: the Verifier makes the same
+// check from the same start, so up to the first line it refuses the two never differ. It returns the line's event, nil
+// when the line was not linked or is a newer version's.
+func (b *Binder) line(l rawLine, linked chaincheck.Linked, ok bool) *record.Event {
 	if b == nil {
-		return
+		return linked.Event
 	}
 	b.write(l.data, l.terminated)
 	if b.err != nil {
-		return
+		return linked.Event
 	}
 	if b.check.Ended {
 		b.err = fmt.Errorf("line %d follows run_end", b.check.Chain.Len())
-		return
+		return nil
 	}
-	_, newer, err := b.check.Add(l.data)
-	if err != nil {
-		b.err = err
-		return
+	if !ok {
+		linked.Event, linked.Newer, b.err = b.check.Add(l.data)
+		if b.err != nil {
+			return nil
+		}
+	} else {
+		b.check = linked.After
 	}
-	if newer {
+	if linked.Newer {
 		b.newer++
 	}
+	return linked.Event
 }
 
 // tornTail binds an unterminated tail that is no line: its bytes are hashed and counted, and after run_end it is

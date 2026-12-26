@@ -6,7 +6,7 @@ tests:
     dest: out/b.txt
     expect: allow
     rule: fs.write[out/]
-  - name: a hard link out of the nested deny_read, which only tier 1 leaves unenforced
+  - name: a hard link out of the nested deny_read, which every tier refuses
     action: fs.link
     path: out/keys/token
     dest: out/token
@@ -77,7 +77,7 @@ tests:
   - name: an anonymous image is allowed
     action: exec.anonymous
     expect: allow
-  - name: a chmod of a deny_write target, which only a decision plane refuses
+  - name: a chmod of a deny_write target, which every tier refuses
     action: fs.attr
     path: out/.git/config
     expect: refused

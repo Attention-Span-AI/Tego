@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -244,6 +244,7 @@ func templateLiterals(name, src string) ([]sourceLiteral, error) {
 var sourceQuantityLayers []map[string]string
 
 func TestSourceQuantityAudit(t *testing.T) {
+	t.Parallel()
 	b, err := os.ReadFile("testdata/no_quantity_texts.json")
 	if err != nil {
 		t.Fatal(err)

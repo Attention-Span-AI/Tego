@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package mcp reads the Model Context Protocol's JSON-RPC 2.0 messages a client sends its server — E31, MCP
 // derivation (docs/FEATURES.md) — and says which of them are a session's start

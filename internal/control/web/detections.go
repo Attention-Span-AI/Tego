@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/attention-span-ai/tego/internal/control/ledgerview"
+	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 // detection is one row of the Detections page: one refusal group of one run (ledgerview.Group), not routine.
@@ -43,6 +44,10 @@ type detectionsData struct {
 	ChCount    map[string]int // by channel, every severity
 	Total      int
 	Routine    int // routine refusal lines, folded away (Logs has them)
+	// ReadsNote is what the receipt says of a run whose refused reads leave no line, for every run the page adds up
+	// (ledgerview.ReceiptRefusedWordsRuns), "" when each of them records its refused reads: no "Nothing refused" stands
+	// over a refusal a run did not write.
+	ReadsNote  string
 	Severities []string
 	Channels   []string
 	Now        time.Time
@@ -56,6 +61,9 @@ func ruleWord(e ledgerview.Event) string {
 		return kind
 	}
 	rule := e.Rule
+	if what := hostSocketWhat(e); what != "" {
+		return "Host socket: " + what
+	}
 	switch {
 	case rule == "" || rule == "unmatched" || rule == "host-sockets" || rule == "held-unsupported":
 		return "Not in contract"
@@ -88,7 +96,7 @@ func verb(g *ledgerview.Group) string {
 		}
 		return "open"
 	}
-	return g.Op
+	return record.RefusedOpWord(g.Op, g.Rule)
 }
 
 // portSpans is a row's ports as a person reads a scan: in order, neighbours as one span ("22, 80, 19100–19249"), at most
@@ -202,6 +210,7 @@ func (s *Server) detections(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	d.Total = len(all)
+	d.ReadsNote = ledgerview.ReceiptRefusedWordsRuns(snap.Runs, d.Total+d.Routine)
 	c := s.chromeOf(snap, "Detections", "detections")
 	if n := s.severityNote(); n != "" {
 		c.Notes = append(c.Notes, n)

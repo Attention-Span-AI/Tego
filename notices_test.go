@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package tego
 
@@ -52,9 +52,9 @@ func TestWriteLicensesPrintsTheTreesLicenceFiles(t *testing.T) {
 		t.Fatalf("got %d lines, want %d", len(g), len(w))
 	}
 	first, _, _ := strings.Cut(strings.TrimPrefix(got.String(), "==> LICENSE <==\n"), "\n==> ")
-	if !strings.HasPrefix(got.String(), "==> LICENSE <==\n") || !strings.Contains(first, "Apache License") ||
-		!strings.Contains(first, "Version 2.0, January 2004") {
-		t.Fatalf("the print does not open with the Apache-2.0 text: %.160q", got.String())
+	if !strings.HasPrefix(got.String(), "==> LICENSE <==\n") || !strings.Contains(first, "GNU AFFERO GENERAL PUBLIC LICENSE") ||
+		!strings.Contains(first, "Version 3, 19 November 2007") {
+		t.Fatalf("the print does not open with the AGPL-3.0 text: %.160q", got.String())
 	}
 }
 

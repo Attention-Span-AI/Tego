@@ -1,9 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package liveblock
 
 import (
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -36,10 +38,15 @@ type Target struct {
 	Adjustable bool
 	// Fenced: the run's fence lists the entry a lift, a grant or a restore names (livestatus.Facts.InFence).
 	Fenced bool
+	// FenceHeld are the entries the run's fence lists (livestatus.Facts.FenceKeys), which a refusal of an entry outside
+	// it names: an entry written as a program name is held as the file it led to, so the value to lift is not the name.
+	FenceHeld []string
 	// Starting: the run's run_start cannot be read yet (livestatus.Facts.Started is false), so none of the facts above is
 	// known: its launcher holds the run's lock a few seconds before it writes that line. A check that decides on a fact
 	// refuses it as not known yet (ErrStarting), never as Locked or as an older launcher.
 	Starting bool
+	// TakesPause: the run's launcher marked that it reads a pause and a resume (TakesControl of its directory).
+	TakesPause bool
 	// StartUnreadable: the run's first record line is there and cannot be read as its run_start
 	// (livestatus.Facts.StartUnreadable), so no fact is known and waiting will not make one known. Starting is true with
 	// it; a check refuses it as ErrStartUnreadable, never with "try again".
@@ -90,6 +97,11 @@ var (
 	// starting, and is taken once that line is written. A Locked refusal there named a mode nobody knew: the same
 	// change worked seconds later on an Adjustable run.
 	ErrStarting = errors.New("the run is still starting: its mode is not known yet")
+	// ErrNoPause is a pause or a resume asked of a run whose launcher did not mark that it reads one (Target.TakesPause):
+	// an older tego, an adopted run, or one with no cgroup of its own. A launcher that predates the pause refuses the
+	// whole overlay once it lists one, so the pause would never take and every later live block of the run would stay
+	// waiting; nothing is written for it.
+	ErrNoPause = errors.New("the run's launcher does not read a pause")
 	// ErrStartUnreadable is such a change asked of a running run whose first record line is complete and is not a
 	// run_start this tego can read (Target.StartUnreadable): it fails closed as ErrStarting does, in words that say the
 	// line cannot be read, since waiting does not change that ("try again in a few seconds" never came
@@ -141,6 +153,25 @@ func RunWords(err error) string {
 		return r.term
 	}
 	return err.Error()
+}
+
+// CheckPause refuses a pause or a resume (`tego pause`, `tego resume`, the dashboard's Pause) that nobody could carry out,
+// and nil lets the writer go on: a run no launcher holds has none to freeze or thaw it (ErrNotRunning), and a launcher
+// that did not mark that it reads a pause (ErrNoPause) would refuse the overlay that lists one. The writers add what
+// is theirs: the terminal tells a run lost while paused from one that ended, and says a launcher that could not be
+// judged; the dashboard words the two refusals on its page.
+func CheckPause(t Target) error {
+	switch {
+	case !t.Running:
+		return refuse(ErrNotRunning, t.Run, func(run string) string {
+			return run + " is not running, so there is nothing to pause or resume"
+		})
+	case !t.TakesPause:
+		return refuse(ErrNoPause, t.Run, func(run string) string {
+			return run + "'s launcher cannot pause it: an older tego started it, it was adopted, or it has no cgroup of its own"
+		})
+	}
+	return nil
 }
 
 // CheckBlock refuses a block's add (add true) or removal of kind, with the time limit until (zero: none), that the run
@@ -222,10 +253,24 @@ func CheckFence(t Target, kind Kind, value string, until time.Time) error {
 		return locked(t.Run)
 	case !t.Fenced:
 		return refuse(ErrOutsideFence, t.Run, func(run string) string {
-			return Key(kind, value) + " is outside " + run + "'s fence, so it cannot change while the run runs"
+			return Key(kind, value) + " is outside " + run + "'s fence, so it cannot change while the run runs" + fenceHeldWords(t.FenceHeld)
 		})
 	}
 	return nil
+}
+
+// fenceHeldWords names what a run's fence holds, for the refusal of a change outside it: at most eight entries, then how
+// many more. "" for an empty fence.
+func fenceHeldWords(held []string) string {
+	if len(held) == 0 {
+		return ""
+	}
+	const shown = 8
+	out := "; the fence holds " + strings.Join(held[:min(len(held), shown)], ", ")
+	if len(held) > shown {
+		out += " and " + strconv.Itoa(len(held)-shown) + " more"
+	}
+	return out
 }
 
 // CheckLoosening refuses a live change that would leave the run t describes looser than its contract, in CheckFence's

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulesview
 
@@ -6,13 +6,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"time"
 
+	"github.com/attention-span-ai/tego/internal/agentknow"
 	"github.com/attention-span-ai/tego/internal/check/drift"
 	"github.com/attention-span-ai/tego/internal/check/learn"
+	"github.com/attention-span-ai/tego/internal/contracts"
 	"github.com/attention-span-ai/tego/internal/control/pathcheck"
 	"github.com/attention-span-ai/tego/internal/ledger"
+	"github.com/attention-span-ai/tego/internal/profilesrc"
 	"github.com/attention-span-ai/tego/pkg/policy/execmatch"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
@@ -36,7 +42,7 @@ type Learned struct {
 
 // proposal is what `tego learn <run>` proposes for the run under root, with its leak rule off, with the workspace from run_start and tego's
 // own directories (the run's record, /run/tego, the ledger root, the chain anchor's directory) kept out of it.
-func proposal(ctx context.Context, root, anchor, id string) (*learn.Proposal, error) {
+func proposal(ctx context.Context, root, anchor, id string, o Options) (*learn.Proposal, error) {
 	if !ledger.IsRunID(id) {
 		return nil, errors.New("not a run id")
 	}
@@ -57,7 +63,7 @@ func proposal(ctx context.Context, root, anchor, id string) (*learn.Proposal, er
 		}
 	}
 	// The page and the plan judge a leak with the run's verdict (Withhold), which knows its pair and its contract.
-	l := learn.New(learn.Options{StateDirs: dirs, LeaveLeaksToCaller: true})
+	l := learn.New(learn.Options{StateDirs: dirs, LeaveLeaksToCaller: true, Admission: learnAdmission(ctx, anchor, o)})
 	first := true
 	for e, err := range r.Iter() {
 		if err == nil {
@@ -82,9 +88,14 @@ func proposal(ctx context.Context, root, anchor, id string) (*learn.Proposal, er
 
 // Learn is the Least privilege tab of run id under the ledger root root, the chain anchor at anchor. It is kept per
 // run while the run and the anchor are the same (cache.go) and is shared: a caller must not modify it.
-func Learn(ctx context.Context, root, anchor, id string) *Learned {
+//
+// o carries the machine config (Machine, and Profiles for the profile chain it names): with it the proposal names a
+// program where a name reaches the very file the run started, checked by the same compile `tego rules learn` makes
+// (learn.CompiledAdmission), so the dashboard writes the file the command writes; without it, as in a library caller's
+// view, programs keep their paths.
+func Learn(ctx context.Context, root, anchor, id string, o Options) *Learned {
 	if !pathcheck.InHelper() {
-		reply, err := viewCall(ctx, "learn", root, id, "", anchor, Options{})
+		reply, err := viewCall(ctx, "learn", root, id, "", anchor, o)
 		if err != nil {
 			return &Learned{Err: err.Error()}
 		}
@@ -93,19 +104,68 @@ func Learn(ctx context.Context, root, anchor, id string) *Learned {
 	if !ledger.IsRunID(id) {
 		return &Learned{Err: "not a run id"}
 	}
-	return cachedLearn(ctx, root, anchor, id)
+	return cachedLearn(ctx, root, anchor, id, o)
 }
 
 // learnRun is Learn uncached.
-func learnRun(ctx context.Context, root, anchor, id string) *Learned {
-	p, err := proposal(ctx, root, anchor, id)
+func learnRun(ctx context.Context, root, anchor, id string, o Options) *Learned {
+	p, err := proposal(ctx, root, anchor, id, o)
 	if err != nil {
 		return &Learned{Err: err.Error()}
 	}
-	l := &Learned{Text: p.Contract(), Ended: p.Ended, Left: len(p.Left), Cwd: p.Cwd, WriteDirs: p.WriteDirs()}
-	p.ReasonReads = true
-	l.TextReads = p.Contract()
+	l := &Learned{Ended: p.Ended, Left: len(p.Left), Cwd: p.Cwd, WriteDirs: p.WriteDirs()}
+	for _, text := range []*string{&l.Text, &l.TextReads} {
+		p.ReasonReads = text == &l.TextReads
+		if *text, err = p.Text(); err != nil {
+			return &Learned{Err: err.Error()}
+		}
+	}
 	return l
+}
+
+// learnAdmission is the check of learn's names for the dashboard's view: the compile `tego rules learn` makes
+// (learn.CompiledAdmission), over the machine config the view was given. nil without one: the proposal then keeps paths.
+func learnAdmission(ctx context.Context, anchor string, o Options) func(entries, execPath []string, cwd string) (learn.ExecAdmission, error) {
+	if o.Machine == nil {
+		return nil
+	}
+	caller := o.Caller
+	if caller == nil {
+		caller = contracts.CallerContext(ctx)
+	}
+	return learn.CompiledAdmission(func(contract []byte, execPath []string, cwd string) (*agent.RuleTable, error) {
+		profiles := o.Profiles
+		if profiles == nil {
+			profiles = profilesrc.Chain(o.Machine, *caller)
+		}
+		c, _, err := agent.LoadBytes("learn-check.yaml", contract, profiles)
+		if err != nil {
+			return nil, err
+		}
+		opts := []agent.CompileOption{agent.WithCallerContext(*caller), agent.WithRuntimeDir(caller.RuntimeDirs...), agent.WithContext(ctx),
+			agent.WithClock(func() time.Time { return caller.CheckedAt }), agent.WithOwnBinaries(""), agent.Offline(), agent.WithMadeAtStart(agentknow.MadeAtStart),
+			agent.DeferMissingPrograms(), agent.DeferMissingPaths(), agent.WithPATH(strings.Join(execPath, ":"))}
+		if o.Machine.Home != "" {
+			opts = append(opts, agent.WithHome(o.Machine.Home))
+		}
+		if anchor != "" {
+			opts = append(opts, agent.WithChainAnchor(anchor))
+		}
+		if filepath.IsAbs(cwd) {
+			opts = append(opts, agent.WithCwd(cwd))
+		}
+		rt, ds, err := agent.Compile(c, o.Machine, opts...)
+		if err != nil {
+			var msgs []string
+			for _, d := range ds {
+				if d.Severity == agent.SeverityError {
+					msgs = append(msgs, d.Message)
+				}
+			}
+			return nil, fmt.Errorf("%w: %s", err, strings.Join(msgs, "; "))
+		}
+		return rt, nil
+	})
 }
 
 // DriftRow is one contract entry, or one rule the run named that no entry declares.
@@ -235,12 +295,42 @@ func textTable(l Lists) *agent.RuleTable {
 	for _, x := range l.Net {
 		rt.Net = append(rt.Net, agent.NetRule{Raw: x})
 	}
+	seen := map[string]bool{}
 	for _, x := range l.Exec {
 		if execmatch.IsPattern(x) {
 			continue // a command pattern names its rule by its parse; not counted from text
 		}
 		w := execmatch.Word(x)
+		// The compiler keeps one rule for the file two entries name, under the first spelling: a bare name is
+		// the file a PATH finds. The run's PATH is not recorded, so it is this process's: the count is approximate.
+		if p := execPathOf(w); p != "" {
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+		}
 		rt.Exec = append(rt.Exec, agent.ExecRule{Raw: w, Path: w, Source: agent.ExecSourceAllow})
 	}
 	return rt
+}
+
+// execPathOf is the file an exec entry names: the entry itself when it has a slash, else the first executable
+// file of that name on this process's PATH (not the run's, which no record keeps). It is empty when none is found, and the entry then stands alone.
+func execPathOf(w string) string {
+	if strings.Contains(w, "/") {
+		if filepath.IsAbs(w) {
+			return filepath.Clean(w)
+		}
+		return ""
+	}
+	for _, d := range filepath.SplitList(os.Getenv("PATH")) {
+		if !filepath.IsAbs(d) {
+			continue
+		}
+		p := filepath.Join(d, w)
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
+			return p
+		}
+	}
+	return ""
 }

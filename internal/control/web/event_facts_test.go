@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -110,6 +110,7 @@ var folds = regexp.MustCompile(`(?s)<details[^>]*>.*?</details>`)
 // the page names every field of the line by its label; the exec line names its process chain with links to each
 // program's exec line; the refused read names the error in words; the ask and answer carry the question card.
 func TestLinePageEveryField(t *testing.T) {
+	t.Parallel()
 	root, _ := factsFixture(t)
 	s := newServer(t, root)
 	c := login(t, s)
@@ -178,6 +179,7 @@ func TestLinePageEveryField(t *testing.T) {
 // TestLinePageMasksTheBearer: a bearer token in an argv shows as •••• everywhere outside the folds, on its own line
 // page and on every page that lists it around them.
 func TestLinePageMasksTheBearer(t *testing.T) {
+	t.Parallel()
 	root, _ := factsFixture(t)
 	s := newServer(t, root)
 	c := login(t, s)
@@ -355,6 +357,7 @@ func TestLinePageBlobStreams(t *testing.T) {
 // (http.ErrAbortHandler), so a browser or curl reports a failed download instead of keeping bytes the blob's name does
 // not vouch for.
 func TestLinePageBlobChangedAsItStreams(t *testing.T) {
+	t.Parallel()
 	const size = 4 << 20
 	root, line, sha, path := bigBlobRun(t, size)
 	s := newServer(t, root)
@@ -383,6 +386,7 @@ func TestLinePageBlobChangedAsItStreams(t *testing.T) {
 // TestLinePageA11y: the line pages keep the landmarks and labels checkPage checks, their headings never skip a level,
 // and every fold opens from the keyboard (a <details> whose first child is its <summary>).
 func TestLinePageA11y(t *testing.T) {
+	t.Parallel()
 	root, _ := factsFixture(t)
 	s := newServer(t, root)
 	c := login(t, s)
@@ -477,6 +481,7 @@ func TestLinePageRenderBudget(t *testing.T) {
 // it and folds the options, which all widen, under "Change this rule"; picking one opens the fold on its preview.
 // A line whose contract file is gone says so in words.
 func TestLinePageGuardLeads(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	proj := filepath.Join(t.TempDir(), "proj")
 	if err := os.MkdirAll(filepath.Join(proj, "keys"), 0o700); err != nil {

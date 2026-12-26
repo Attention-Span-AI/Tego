@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -174,8 +174,8 @@ var ioctlAllowed = map[string]bool{
 // return value away or answers it, and for a request such as TIOCGPTPEER or NS_GET_USERNS that value is a new
 // descriptor, so the request runs ioctlAllowed exactly as a raw SYS_IOCTL does.
 var ioctlReqWrappers = map[string]bool{
-	"IoctlRetInt": true, "IoctlGetInt": true, "IoctlGetUint32": true, "IoctlGetTermios": true, "IoctlGetWinsize": true,
-	"IoctlSetInt": true, "IoctlSetPointerInt": true, "IoctlSetString": true, "IoctlSetTermios": true,
+	"IoctlRetInt": true, "IoctlGetInt": true, "IoctlGetUint32": true, "IoctlGetUint64": true, "IoctlGetTermios": true,
+	"IoctlGetWinsize": true, "IoctlSetInt": true, "IoctlSetPointerInt": true, "IoctlSetString": true, "IoctlSetTermios": true,
 	"IoctlSetWinsize": true, "IoctlIfreq": true,
 }
 

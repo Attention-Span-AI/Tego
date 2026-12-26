@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -24,6 +24,7 @@ func uncountedWarnings(ds []Diagnostic) []Diagnostic {
 // (not a refusal) at that entry's line: the run would end at the model's first answer. A counted provider, a contract
 // with no such budget, one with only repeats or wall, and capture: off (which budget-unmetered answers) are not warned.
 func TestABudgetBesideAnUncountedModelWarns(t *testing.T) {
+	t.Parallel()
 	const base = "version: 0\nname: uncounted\ncommand: [\"/bin/sh\"]\n"
 	const anthropicModel = "models:\n  - {provider: anthropic, host: api.anthropic.com, port: 443}\n"
 	const other = "models:\n  - {provider: acme-llm, host: llm.example.com, port: 443}\n"
@@ -38,6 +39,11 @@ func TestABudgetBesideAnUncountedModelWarns(t *testing.T) {
 		{"two uncounted entries", "models:\n  - {provider: acme-llm, host: llm.example.com, port: 443}\n  - {provider: other, host: o.example.com, port: 443}\ncapture: forwarder\nlimits: {tokens: 5}\n", 2, ""},
 		{"openai is counted", "models:\n  - {provider: openai, host: api.openai.com, port: 443}\ncapture: forwarder\nlimits: {tokens: 1000}\n", 0, ""},
 		{"a counted provider", anthropicModel + "capture: forwarder\nlimits: {tokens: 1000}\n", 0, ""},
+		{"gemini is counted", "models:\n  - {provider: gemini, host: generativelanguage.googleapis.com, port: 443}\ncapture: forwarder\nlimits: {tokens: 1000}\n", 0, ""},
+		{"google is gemini's other name", "models:\n  - {provider: google, host: generativelanguage.googleapis.com, port: 443}\ncapture: forwarder\nlimits: {cost_usd: 1}\n", 0, ""},
+		{"bedrock is counted", "models:\n  - {provider: bedrock, host: bedrock-runtime.us-east-1.amazonaws.com, port: 443}\ncapture: forwarder\nlimits: {tokens: 1000}\n", 0, ""},
+		{"ollama is counted", "models:\n  - {provider: ollama, host: localhost, port: 11434}\ncapture: forwarder\nlimits: {tokens: 1000}\n", 0, ""},
+		{"cohere, azure and mistral are counted", "models:\n  - {provider: cohere, host: api.cohere.com, port: 443}\n  - {provider: azure, host: r.openai.azure.com, port: 443}\n  - {provider: mistral, host: api.mistral.ai, port: 443}\ncapture: forwarder\nlimits: {tokens: 1000}\n", 0, ""},
 		{"the provider's case", "models:\n  - {provider: Anthropic, host: api.anthropic.com, port: 443}\ncapture: forwarder\nlimits: {tokens: 1000}\n", 0, ""},
 		{"no token or cost budget", other + "capture: forwarder\nlimits: {repeats: 3, wall: 1h}\n", 0, ""},
 		{"capture off is budget-unmetered's", other + "capture: off\nlimits: {tokens: 1000}\n", 0, ""},

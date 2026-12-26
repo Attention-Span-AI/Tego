@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -33,14 +33,18 @@ func liftOuts(opts []rules.LiftOption) []liftOut {
 }
 
 // undoLiveLine is the sentence an Undo answer ends with about the live blocks the undone change had placed: lifted,
-// not lifted (with why), or kept because the Undo's box was not ticked; "" when the change placed none that still
-// held. It never says a block is lifted that the launcher has not been asked to lift.
+// not lifted (with why), not known (a lift whose answer never came), or kept because the Undo's box was not ticked; ""
+// when the change placed none that still held. It never says a block is lifted that the launcher has not been asked to
+// lift. An Err is read after "was": a Pending result has a sentence of its own.
 func undoLiveLine(rv *rules.Reverted) string {
-	lifted, failed := 0, ""
+	lifted, unanswered, failed := 0, 0, ""
 	for _, l := range rv.Lifted {
-		if l.OK {
+		switch {
+		case l.OK:
 			lifted++
-		} else if failed == "" {
+		case l.Pending:
+			unanswered++
+		case failed == "":
 			failed = l.Err
 		}
 	}
@@ -50,6 +54,12 @@ func undoLiveLine(rv *rules.Reverted) string {
 		parts = append(parts, "The live block it placed is being lifted: within about a second its run may do that again.")
 	case lifted > 1:
 		parts = append(parts, "The "+plural4(lifted, "live block", "live blocks")+" it placed are being lifted: within about a second their runs may do that again.")
+	}
+	switch {
+	case unanswered == 1:
+		parts = append(parts, "It is not known whether a live block it placed was lifted: no answer came in time. If the run's page still shows it, remove it there.")
+	case unanswered > 1:
+		parts = append(parts, "It is not known whether "+plural4(unanswered, "live block", "live blocks")+" it placed were lifted: no answer came in time. If a run's page still shows one, remove it there.")
 	}
 	if failed != "" {
 		parts = append(parts, "A live block it placed was "+strings.TrimSuffix(failed, ".")+"; remove it on the run's page.")
@@ -63,6 +73,8 @@ func undoLiveLine(rv *rules.Reverted) string {
 			put++
 		case l.Held:
 			already++
+		case l.Pending:
+			notPut = append(notPut, "It is not known whether the live block "+l.Block+" was put back: no answer came in time. If the run's page does not show it, place it again there.")
 		default:
 			who := "A live block the Undo had lifted"
 			if l.Block != "" {

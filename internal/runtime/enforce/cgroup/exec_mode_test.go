@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -33,5 +33,22 @@ func TestExecOpenFollowsTheMode(t *testing.T) {
 		if v := p.decideExec("/usr/bin/unlisted"); v.allow != tc.open {
 			t.Errorf("%+v: decideExec %+v", tc.exec, v)
 		}
+	}
+}
+
+// TestKeptOutExecIsLabelledByItsDeny: the listener's refusal of a file a derived or package: grant left out because
+// of a deny entry names that entry's rule, not unmatched (ADR 0174, round sixteen).
+func TestKeptOutExecIsLabelledByItsDeny(t *testing.T) {
+	t.Parallel()
+	rt := policyTable(nil, nil)
+	rt.Contract = &agent.Contract{Exec: &agent.ExecSection{Allow: []string{}, Deny: []string{".gh-wrapped"}}}
+	rt.ExecKeptOut = []agent.ExecKeptOut{{Path: "/nix/store/x-gh/bin/.gh-wrapped", Rule: "exec.deny[.gh-wrapped]"}}
+	p := newPolicyWith(rt, "/run.scope", func(string) ([]string, error) { return nil, nil },
+		func(string) (mountKey, error) { return mountKey{unique: true, id: 1}, nil })
+	if v := p.decideExec("/nix/store/x-gh/bin/.gh-wrapped"); v.allow || v.rule != "exec.deny[.gh-wrapped]" {
+		t.Errorf("the kept-out file: %+v", v)
+	}
+	if v := p.decideExec("/usr/bin/unlisted"); v.allow || v.rule != agent.UnmatchedRule {
+		t.Errorf("an unlisted file: %+v", v)
 	}
 }

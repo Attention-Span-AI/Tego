@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -31,6 +31,7 @@ var builtInDenyReadFamilies = map[SecretFamily][]string{
 		".npmrc", ".git-credentials", ".config/gh", ".docker/config.json", ".kube/config", ".config/gcloud",
 		".claude/.credentials.json", ".claude.json", ".claude/backups", ".codex/auth.json",
 		".gemini/oauth_creds.json", ".gemini/.env", ".gemini/mcp-oauth-tokens.json",
+		".pi/agent/auth.json", ".pi/agent/mcp-auth.json",
 		".copilot/config.json", ".copilot/mcp-oauth-config", ".copilot/mcp-secrets",
 		".azure", ".config/op", ".password-store", ".pypirc", ".cargo/credentials", ".cargo/credentials.toml",
 		".terraform.d/credentials.tfrc.json", ".vault-token", ".pgpass",
@@ -38,8 +39,8 @@ var builtInDenyReadFamilies = map[SecretFamily][]string{
 		".s3cfg", ".boto", ".config/rclone/rclone.conf", ".rclone.conf",
 		".gem/credentials", ".local/share/gem/credentials", ".config/composer/auth.json", ".composer/auth.json",
 		".m2/settings-security.xml", ".config/doctl/config.yaml", ".config/hub", ".config/glab-cli/config.yml",
-		".fly/config.yml", ".supabase/access-token", ".oci",
-		".config/tego/agent.env",
+		".fly/config.yml", ".supabase/access-token", ".oci", ".config/sops/age", ".config/sops-nix/secrets",
+		".config/tego/agent.env", ".local/share/tego/codex-chatgpt", ".local/share/tego/codex-api-key",
 	},
 	SecretBrowsers: {
 		".mozilla/firefox", ".config/google-chrome", ".config/chromium",

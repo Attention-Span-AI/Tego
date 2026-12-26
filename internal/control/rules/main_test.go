@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 package rules
 
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"io"
 	"os"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/contracts"
 	"github.com/attention-span-ai/tego/internal/control/draftcompile"
+	"github.com/attention-span-ai/tego/internal/testutil"
 )
 
 // slowChildMark in a draft's text makes its compiler child start slowly, as on a busy machine: it takes longer than the
@@ -28,5 +30,10 @@ func TestMain(m *testing.M) {
 			os.Exit(code)
 		}
 	}
+	flag.Parse() // BinaryBudget reads -test.timeout as parsed
+	// These tests judge what a check of a contract answers, not how fast this machine compiles and its disk writes. Set once for the
+	// binary, because its tests run side by side; a test about a limit itself gives it back for itself.
+	draftcompile.StretchBudget(testutil.BinaryBudget())
+	contracts.StretchChecks(testutil.BinaryBudget())
 	os.Exit(m.Run())
 }

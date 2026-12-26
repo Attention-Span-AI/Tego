@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 /* Page rules loaded only with their owning page. */
 
 .ap-tabs { margin-bottom: var(--space-4); }
@@ -60,6 +60,7 @@
 
 .approval-queue .phone-who { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 .ap-request-target { display: block; font-weight: 400; white-space: pre-wrap; overflow-wrap: anywhere; }
+.approval-queue .req-covers { font-size: var(--text-sm); color: var(--c-text2); }
 
 .ap-recovery-actions { display: flex; align-items: flex-start; flex-wrap: wrap; gap: var(--space-2); }
 
@@ -73,3 +74,15 @@
      text for a screen reader (approvals.queue-full). */
   .approval-queue .ap-request-target { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
 }
+
+/* A waiting request is answered on its own row of the queue: the card of the oldest is the wide page's answer, and a
+   phone has no banner of its own on this page. */
+.ap-row-act { display: none; }
+@media screen and (max-width: 600px) {
+  .approval-queue .ap-row { border-bottom: var(--line) solid var(--c-border); background: var(--c-surface); }
+  .approval-queue .ap-row .phone-row { border-bottom: 0; }
+  .ap-row-act { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 0 16px 12px; }
+  .ap-row-act .ask-btn { min-height: 44px; font-size: 16px; padding: 8px; color: var(--c-ask-text); background: var(--c-ask-soft); border-color: var(--c-ask-text); }
+  .ap-row-act .ask-btn:hover { background: var(--c-surface); }
+}
+@media (forced-colors: active) { .ap-row-act .ask-btn { border-color: ButtonText; } }

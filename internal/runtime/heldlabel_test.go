@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -28,7 +28,7 @@ func TestHeldWarningsCarryTheirOwnCodes(t *testing.T) {
 	var got []warning
 	r := &runner{log: slog.New(slog.DiscardHandler), deps: Deps{Warn: func(code, what string) { got = append(got, warning{code, what}) }}}
 	r.deputyUnavailable(errors.New("deputy: no hello"))
-	r.warnHeldLabel([]byte("capability,apparmor"), nil)
+	r.warnHeldLabel([]byte("capability,smack"), nil) // held opens refused under it on every host: no routine note
 	r.warnHeldLabel([]byte("capability,landlock"), nil)
 	if len(got) != 2 {
 		t.Fatalf("warnings %+v: want the degrade's and the label's", got)
@@ -36,7 +36,7 @@ func TestHeldWarningsCarryTheirOwnCodes(t *testing.T) {
 	if got[0].code != WarnHeldUnavailable || !strings.Contains(got[0].what, "the open deputy did not start (deputy: no hello)") {
 		t.Errorf("degrade warning %+v: want code %s", got[0], WarnHeldUnavailable)
 	}
-	if got[1].code != WarnHeldLabel || !strings.Contains(got[1].what, "AppArmor") {
+	if got[1].code != WarnHeldLabel || !strings.Contains(got[1].what, "Smack") {
 		t.Errorf("label warning %+v: want code %s", got[1], WarnHeldLabel)
 	}
 }

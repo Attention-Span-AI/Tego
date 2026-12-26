@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulesview
 
@@ -95,6 +95,28 @@ func TestInForceLiveStatus(t *testing.T) {
 	}
 }
 
+// TestInForceCountsTheLiveBlocksInForce: live_blocks is the blocks that refuse now: not one the launcher has not
+// confirmed, and none of an ended run.
+func TestInForceCountsTheLiveBlocksInForce(t *testing.T) {
+	f := newFixture(t, "r-aaaaaaaa-0000000000016-liveb4")
+	addBlocks(t, f)
+	if v := f.inForce(t); v.LiveBlocks != 0 {
+		t.Errorf("before the launcher confirmed any: live_blocks %d, want 0", v.LiveBlocks)
+	}
+	confirm(f, "exec", "curl", 1)
+	if v := f.inForce(t); v.LiveBlocks != 1 {
+		t.Errorf("one of two confirmed: live_blocks %d, want 1", v.LiveBlocks)
+	}
+	confirm(f, "path", "/p/data", 2)
+	if v := f.inForce(t); v.LiveBlocks != 2 {
+		t.Errorf("both confirmed: live_blocks %d, want 2", v.LiveBlocks)
+	}
+	f.add(`"kind":"run_end","source":"supervisor","reason":"exited","exit_code":0`)
+	if v := f.inForce(t); v.LiveBlocks != 0 || len(v.EndedLive) != 2 {
+		t.Errorf("ended run: live_blocks %d, ended %d, want 0 and 2", v.LiveBlocks, len(v.EndedLive))
+	}
+}
+
 // TestInForceLiveStatusWatched: on a tego watch run every block reads "Recorded, not enforced", confirmed or not.
 func TestInForceLiveStatusWatched(t *testing.T) {
 	f := newFixture(t, "r-aaaaaaaa-0000000000015-liveb3")
@@ -108,8 +130,8 @@ func TestInForceLiveStatusWatched(t *testing.T) {
 			t.Errorf("%s on a watched run: %q / %s / %q", key, r.EnforcedText, r.State, r.Sentence)
 		}
 	}
-	if len(liveRules(v)) != 2 {
-		t.Fatalf("live rules = %d, want 2", len(liveRules(v)))
+	if len(liveRules(v)) != 2 || v.LiveBlocks != 0 {
+		t.Fatalf("live rules = %d, live_blocks %d, want 2 marks and no block in force", len(liveRules(v)), v.LiveBlocks)
 	}
 }
 
@@ -198,8 +220,8 @@ func TestInForceEndedRunSaysWhatEachBlockDid(t *testing.T) {
 				t.Errorf("the path block: %q, %d hits, want %q, none", path.Sentence, path.Hits, tc.path)
 			}
 			notes := strings.Join(v.View.Notes, " ")
-			if v.LiveBlocks != 2 || !strings.Contains(notes, tc.note) || strings.Contains(notes, "no longer") {
-				t.Errorf("live blocks %d, notes %q, want both counted in %q", v.LiveBlocks, v.View.Notes, tc.note)
+			if v.LiveBlocks != 0 || !strings.Contains(notes, tc.note) || strings.Contains(notes, "no longer") {
+				t.Errorf("live blocks %d, notes %q, want none in force and both counted in %q", v.LiveBlocks, v.View.Notes, tc.note)
 			}
 		})
 	}

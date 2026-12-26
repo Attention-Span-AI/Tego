@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulesview
 
@@ -25,6 +25,9 @@ type ContractRun struct {
 	// Why disables changes when the location cannot be checked. Resolved is checked only in the helper.
 	Why      string `json:"why,omitempty"`
 	Resolved string `json:"-"`
+	// Same is set when Path is a link to a file that runs named too: that spelling, under which the two are one file.
+	// A link to a file no run named keeps its own spelling, the one the rule service knows it by.
+	Same string `json:"-"`
 	// Agent is the agent name of the newest run of it.
 	Agent string `json:"agent"`
 	// Newest is the newest run of it and NewestStart that run's start.
@@ -80,6 +83,22 @@ func ContractsFromRunsContext(ctx context.Context, s *ledgerview.Snapshot) []Con
 		return out
 	}
 	return checked
+}
+
+// Spelled is Path with its folder's links resolved, the spelling the rule service makes its ref of.
+func (c ContractRun) Spelled() string {
+	if c.Resolved != "" {
+		return c.Resolved
+	}
+	return c.Path
+}
+
+// Named is the spelling the file is listed under: the file Path links to when runs named that too, else Spelled.
+func (c ContractRun) Named() string {
+	if c.Same != "" {
+		return c.Same
+	}
+	return c.Spelled()
 }
 
 func missingLocation(err error) bool {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package edgelint is scripts/check-edgelint_test.sh's golangci-lint fixture for the edge's socket ban (ADR 0100
 // (1d), .golangci.yml's "the edge opens no socket"): every way to dial, listen, resolve a name or make a socket that

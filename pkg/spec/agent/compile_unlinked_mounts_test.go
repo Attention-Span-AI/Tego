@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -147,6 +147,7 @@ func TestCompileUnlinkedDirectoryAndUnknownType(t *testing.T) {
 }
 
 func TestCompileUnlinkedProtectedBackingWarns(t *testing.T) {
+	t.Parallel()
 	for _, dev := range []string{"8:1", "8:2"} {
 		for _, fs := range []string{"ext4", "tmpfs", "ramfs"} {
 			t.Run(dev+"/"+fs, func(t *testing.T) {
@@ -173,6 +174,7 @@ func TestCompileUnlinkedProtectedBackingWarns(t *testing.T) {
 }
 
 func TestCompileCapturedNspawnProtectedGrants(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	exe := filepath.Join(ownInstall(f), "tego")
 	data, err := os.ReadFile("testdata/chroot-mountinfo/nspawn.mountinfo")

@@ -18,6 +18,9 @@ two together (OPERATIONS, "Keeping a receipt").
    (`receipt.Options.Bind`) and prices it from the machine's table, so a long record is still read once
    (`TestEndSummaryReadsTheLedgerOnce`) and the summary's words do not change. The file's bytes are exactly what
    `tego receipt <run> --json` prints for that record. `--no-summary` silences the summary; it does not stop the copy.
+   *Amended 2026-12-23 (ADR 0183):* that pass begins with the run, and its receipt is kept only when a raw read of the
+   finished record finds the bytes it was made from; otherwise the pass is made again at the end. The copy's bytes are the
+   same either way (`TestEarlySummaryIsTheSummaryMadeAtTheEnd`).
 2. **How.** `ledger.PlaceRunFile` (the one placing function `tego stop`'s marker uses): a new name only, never over a
    file or a link already there, no link followed, mode 0600, handed to the directory's owner when the launcher is root.
    A name already taken is left as it is and one warning line says so.

@@ -1,9 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -11,17 +13,20 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
-// TestLauncherReadsARealPath: the launcher makes the run directory's real-path mark, so writers
+// TestLauncherReadsARealPath: the launcher makes the run directory's real-path marks, so writers
 // store a block's real path for its run, and it reads a version 4 overlay holding one and refuses beneath both
 // spellings under the value's rule.
 func TestLauncherReadsARealPath(t *testing.T) {
 	r := pauseRunner(t)
-	if liveblock.TakesReal(r.dir) {
-		t.Fatal("a run directory has the mark before its launcher made it")
+	if liveblock.TakesReal(r.dir) || liveblock.TakesExecReal(r.dir) {
+		t.Fatal("a run directory has a mark before its launcher made it")
 	}
 	r.markRealReader()
 	if !liveblock.TakesReal(r.dir) {
 		t.Fatal("the launcher made no real-path mark")
+	}
+	if !liveblock.TakesExecReal(r.dir) {
+		t.Fatal("the launcher made no real-path mark for a folder of programs")
 	}
 	updateOverlay(t, r.dir, string(r.id), func(o *liveblock.Overlay) error {
 		if _, _, err := o.Add(liveblock.KindPath, "/home/u/link/secret", "uid:1 pid:3 cli", time.Now()); err != nil {
@@ -39,6 +44,42 @@ func TestLauncherReadsARealPath(t *testing.T) {
 		e, ok := b.Load().MatchPath(p, liveblock.AccessRead)
 		if !ok || e.Rule() != "live.block[path:/home/u/link/secret]" {
 			t.Fatalf("MatchPath(%q) = %+v %v, want refused under the value's rule", p, e, ok)
+		}
+	}
+}
+
+// TestLauncherRefusesTheRealFolderOfPrograms (ADR 0124): on a run directory its launcher marked, the writer stores
+// where a folder of programs written through a link leads, and the launcher's set refuses the programs there too.
+func TestLauncherRefusesTheRealFolderOfPrograms(t *testing.T) {
+	ctx := context.Background()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "tools"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "tools"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	value, real := root+"/link/", root+"/tools/"
+	r := pauseRunner(t)
+	r.markRealReader()
+	var held liveblock.Entry
+	updateOverlay(t, r.dir, string(r.id), func(o *liveblock.Overlay) error {
+		_, _, err := o.Add(liveblock.KindExec, value, "uid:1 pid:3 cli", time.Now())
+		held, _ = o.Find(liveblock.KindExec, value)
+		return err
+	})
+	got, err := liveblock.AddReal(ctx, r.dir, string(r.id), liveblock.KindExec, value, held)
+	if err != nil || got != (liveblock.RealOutcome{Real: real}) {
+		t.Fatalf("AddReal = %+v, %v; want the real folder %s", got, err, real)
+	}
+	b := &liveBlocks{}
+	r.pollLiveBlocks(ctx, b)
+	for _, name := range []string{value + "curl", real + "curl"} {
+		if e, ok := b.Load().MatchExec([]string{name}, liveblock.FileID{}, false, nil); !ok || e.Rule() != "live.block[exec:"+value+"]" {
+			t.Errorf("%s runs past the block: %q %v", name, e.Rule(), ok)
 		}
 	}
 }

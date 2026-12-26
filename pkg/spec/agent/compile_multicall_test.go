@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -9,7 +9,10 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/attention-span-ai/tego/pkg/policy/execmatch"
 )
 
 // multicallFixture lays out a multi-call host in the fixture, the two shapes measured on Ubuntu 25.10 and 26.04.1
@@ -102,6 +105,7 @@ func TestCompileWarnsExecMulticall(t *testing.T) {
 // symlinks) is a dispatcher by its name; the finding names the entries in the order the table holds them. Where one of
 // a file's entries is its dispatcher's name, the finding is the dispatcher's in either order.
 func TestCompileExecMulticallCountsEveryAllowedEntry(t *testing.T) {
+	t.Parallel()
 	f, mc, _ := multicallFixture(t)
 	core := filepath.Join(f.root, "lib", "coreutils")
 	f.file(core, string(elf64("", 2)), 0o755)
@@ -244,5 +248,34 @@ func TestMulticallOf(t *testing.T) {
 		if multicallDispatcher(name) {
 			t.Errorf("%s is read as a dispatcher", name)
 		}
+	}
+}
+
+// TestMulticallIdentityUnchangedByStoreLinks: ADR 0174 D5 does not reach the command-pattern identity. There "more than
+// one link" stands for "may be a multi-call file" (ADR 0048 (2)), and Ubuntu's core tools are one root-owned file with
+// over a hundred links: an identity read there would make exec.deny: [cat] refuse ls, a verdict change on Ubuntu. The
+// multi-call file gets no identity, so a deny of one of its names leaves the others alone.
+func TestMulticallIdentityUnchangedByStoreLinks(t *testing.T) {
+	f, mc, _ := multicallFixture(t)
+	rt, ds := f.compile(f.load("version: 0\nname: mc\ncommand: [static-tool]\nexec:\n  deny: [\"cat -n\"]\n"))
+	if HasErrors(ds) {
+		t.Fatal(render(ds))
+	}
+	var st syscall.Stat_t
+	if err := syscall.Stat(mc, &st); err != nil {
+		t.Fatal(err)
+	}
+	if rt.ExecCommands == nil {
+		t.Fatal("no command rules compiled")
+	}
+	if tool, ok := rt.ExecCommands.Identities[execmatch.ID{Dev: uint64(st.Dev), Ino: st.Ino}]; ok {
+		t.Fatalf("the multi-call file %s (%d links) has the identity %q: a deny of cat would refuse ls", mc, st.Nlink, tool)
+	}
+	// ADR 0174's multi-call amendment adds one thing off the Nix store: the deny entry gets a warning that says what can
+	// pass (TestSeveralNamesOffTheStore).
+	if !slices.ContainsFunc(ds, func(d Diagnostic) bool {
+		return d.Code == CodeExecMulticall && d.Severity == SeverityWarning && strings.Contains(d.Message, "a start arranged through a link whose text names cat can pass")
+	}) {
+		t.Errorf("no warning on the deny:\n%s", render(ds))
 	}
 }

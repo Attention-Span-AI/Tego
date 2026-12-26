@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package cli implements the tego command line: one Command per subcommand with its own flag.FlagSet, Main's dispatch of
 // argv[1] (or the hidden __child stage), the one-line message format of RUN-IDENTITY.md

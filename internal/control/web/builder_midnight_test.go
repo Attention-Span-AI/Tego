@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -16,6 +16,7 @@ import (
 
 // The native structured review carries its dated YAML diff across midnight.
 func TestBuilderStructuredPreviewSaveAcrossMidnight(t *testing.T) {
+	t.Parallel()
 	for _, key := range []string{"net.allow", "net.ask"} {
 		t.Run(key, func(t *testing.T) {
 			f := newChangeFix(t)

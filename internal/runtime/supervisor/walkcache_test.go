@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -415,6 +415,73 @@ func TestWalkCacheSeesASymlinkTheRunPlants(t *testing.T) {
 	}
 	if ev := read(); ev.Verdict != record.VerdictRefused || ev.Rule != "fs.deny_read[./secrets/]" {
 		t.Errorf("read through the planted symlink: %s/%s, want refused under the deny_read", ev.Verdict, ev.Rule)
+	}
+}
+
+// TestAReadOfAMissingFileSaysSo: the line of a read whose name no file has says so, walked, reached through a linked
+// folder or answered by the cache, and no other line does: a file that is there, a create, a pathname with a "..", and one
+// made since the directory was scanned. The file is looked for before the answer lets the task go on.
+func TestAReadOfAMissingFileSaysSo(t *testing.T) {
+	root := realDir(t, t.TempDir())
+	there, env := filepath.Join(root, "there"), filepath.Join(root, ".env")
+	if err := os.WriteFile(there, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := newFake()
+	f.realWalks = true
+	pol := testPolicy(nil, []agent.FSRule{{Path: root, Kind: agent.FSWrite, Raw: "./"}}, nil)
+	pol.Rules.Record = agent.RecordFull
+	pol.Rules.Tier = backend.TierLandlock
+	l, sink := newTestLoop(t, f, pol)
+	if err := os.Mkdir(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root, filepath.Join(root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	const addr, envAddr, belowAddr, linkedAddr, dotsAddr = 0x10000, 0x20000, 0x30000, 0x40000, 0x50000
+	f.put(addr, cstr(there))
+	f.put(envAddr, cstr(env))
+	f.put(belowAddr, cstr(filepath.Join(root, "none", ".env")))
+	f.put(linkedAddr, cstr(filepath.Join(root, "linked", ".env")))
+	f.put(dotsAddr, cstr(root+"/sub/../.env"))
+	answered := 0
+	f.onMissing = func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if len(f.responses) != answered {
+			t.Error("the name was looked at after the answer: by then the task may have removed the file it read")
+		}
+	}
+	absent := func(at uint64, flags int) bool {
+		t.Helper()
+		f.mu.Lock()
+		answered = len(f.responses)
+		f.mu.Unlock()
+		l.handle(notifFor(nrFor(t, "openat"), 42, argCWD, at, uint64(flags)))
+		all := sink.all()
+		ev := all[len(all)-1]
+		if ev.Kind != record.KindFS || ev.Verdict != record.VerdictAllow {
+			t.Fatalf("line %s %s/%s, want an allowed fs line", ev.Kind, ev.Verdict, ev.Rule)
+		}
+		return payloadOf[record.FSPayload](t, ev).Absent
+	}
+	for _, how := range []string{"the first look", "the cache"} {
+		if !absent(envAddr, 0) || !absent(belowAddr, 0) || !absent(linkedAddr, 0) {
+			t.Errorf("%s: a missing file is not said to be missing", how)
+		}
+		if absent(addr, 0) || absent(envAddr, unix.O_RDWR|unix.O_CREAT) || absent(envAddr, unix.O_PATH) || absent(dotsAddr, 0) {
+			t.Errorf("%s: a file that is there, a create, a path-only open or a pathname with a .. is said to find nothing", how)
+		}
+	}
+	if _, _, ok := l.walks.lookup(root, time.Now()); !ok {
+		t.Fatal("the directory was not kept, so the cache was not asked")
+	}
+	if err := os.WriteFile(env, []byte("KEY=1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if absent(envAddr, 0) {
+		t.Error("a file made since is said to be missing")
 	}
 }
 

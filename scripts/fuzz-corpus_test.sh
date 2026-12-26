@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Run the actual workflow corpus-count blocks with GitHub's Linux bash flags.
 # A cache miss starts from zero; failed directory setup or listing still fails.
 set -euo pipefail

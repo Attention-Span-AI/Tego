@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -45,7 +45,7 @@ func mcpServers(rt *agent.RuleTable) map[string][]mcpServer {
 		if out == nil {
 			out = map[string][]mcpServer{}
 		}
-		out[p] = append(out[p], mcpServer{name: s.Name, args: s.Command[1:]})
+		out[p] = append(out[p], mcpServer{name: s.Name, args: s.Command[1:], relayed: s.Relayed()})
 	}
 	return out
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -47,15 +47,35 @@ func TestEditorFailureSaysWhyWithoutTheCommand(t *testing.T) {
 			}
 		})
 	}
+	t.Run("vi when there is no nano", func(t *testing.T) {
+		t.Setenv("VISUAL", "")
+		t.Setenv("EDITOR", "")
+		bin := t.TempDir()
+		mark := filepath.Join(bin, "vi-ran")
+		if err := os.WriteFile(filepath.Join(bin, "vi"), []byte("#!/bin/sh\necho \"$1\" > "+mark+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin) // holds a vi and no nano
+		var out bytes.Buffer
+		if _, code := editCopy("agent.yaml", []byte("version: 0"), &out); code != 0 {
+			t.Fatalf("vi was not tried when nano was missing: %s", out.String())
+		}
+		if _, err := os.Stat(mark); err != nil {
+			t.Fatalf("vi did not run: %v", err)
+		}
+	})
 	t.Run("the fallback", func(t *testing.T) {
 		t.Setenv("VISUAL", "")
 		t.Setenv("EDITOR", "")
-		t.Setenv("PATH", dir) // holds no vi
+		t.Setenv("PATH", dir) // holds neither
 		var out bytes.Buffer
 		editCopy("agent.yaml", []byte("version: 0"), &out)
 		got := out.String()
-		if !strings.Contains(got, "vi, the editor tried when neither VISUAL nor EDITOR is set, was not found; nothing was saved") || strings.Contains(got, "$") {
-			t.Fatalf("the fallback's failure blames a variable: %s", got)
+		if !strings.Contains(got, "no editor was found (nano and vi were tried") || !strings.Contains(got, "install one, or name yours with EDITOR, as in: EDITOR=/path/to/editor tego rules edit 'agent.yaml'; nothing was saved") || strings.Contains(got, "$") {
+			t.Fatalf("the fallback's failure blames a variable or does not say what to type: %s", got)
+		}
+		if strings.Contains(got, "EDITOR=vi") {
+			t.Fatalf("the example names an editor that was just not found: %s", got)
 		}
 	})
 }

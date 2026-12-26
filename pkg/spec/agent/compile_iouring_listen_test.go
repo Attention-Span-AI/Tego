@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -17,6 +17,7 @@ import (
 // every contract the old test warned for: none says so now. What stays is the immutable ring boundary (ADR 0113): an
 // enforcing contract with io_uring: true that may land at a root tier is a compile error, whatever its net: section.
 func TestIOUringWithNoListenListWarnsNothingAboutTheRing(t *testing.T) {
+	t.Parallel()
 	landlock, cgroup, bpflsm := backend.TierLandlock, backend.TierCgroup, backend.TierBPFLSM
 	every := []backend.Tier{landlock, cgroup, bpflsm}
 	for _, tc := range []struct {

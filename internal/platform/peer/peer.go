@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package peer
 
@@ -17,6 +17,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/platform/proc"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
+	"github.com/attention-span-ai/tego/internal/platform/whereami"
 	"github.com/attention-span-ai/tego/internal/runscope"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 )
@@ -500,11 +501,11 @@ func refuse(p Peer, ownerUID int, selfNS uint64, selfErr error, self func() runs
 		if own := self(); !own.Outside() {
 			return &Refusal{Code: CodeCgroupNS, Detail: fmt.Sprintf("this process is in cgroup namespace %d, not the initial one, "+
 				"so the cgroup of pid %d is read from that namespace's root, and this process cannot be shown to be outside "+
-				"every tego run there: %s", selfNS, p.PID, runscope.Why(own))}
+				"every tego run there: %s", selfNS, p.PID, runscope.WhyWith(own, whereami.Words()))}
 		}
 	} else if c, held := firstGate(); held {
 		return &Refusal{Code: CodeCgroupNS, Detail: fmt.Sprintf("pid %d is not served on this machine: %s", p.PID,
-			runscope.Why(runscope.Unproven(c, nil)))}
+			runscope.WhyWith(runscope.Unproven(c, nil), whereami.Words()))}
 	}
 	switch {
 	case p.Undumpable && (p.CgroupNS != 0 || p.UID == 0):

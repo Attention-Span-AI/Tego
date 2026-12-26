@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -66,7 +66,7 @@ func TestBlockOfTwoLinksOfOneFile(t *testing.T) {
 		}
 	}
 	if k, v, why := blockOf(rule.Change{Remove: true, Key: "exec.allow", Entry: bbLs}, "/p", "/h",
-		map[string][]string{"exec.allow": {bbCat}}); string(k)+":"+v != "exec:"+bbLs || why != "" {
+		map[string][]string{"exec.allow": {bbCat}}, allAllowed); string(k)+":"+v != "exec:"+bbLs || why != "" {
 		t.Errorf("busybox: %s:%s (%q), want the block on %s", k, v, why, bbLs)
 	}
 	for _, c := range []struct {
@@ -83,7 +83,7 @@ func TestBlockOfTwoLinksOfOneFile(t *testing.T) {
 		{"its folder stays", []string{bin + "/"}, "!" + bin + "/"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			k, v, why := blockOf(rule.Change{Remove: true, Key: "exec.allow", Entry: ls}, "/p", "/h", map[string][]string{"exec.allow": c.rest})
+			k, v, why := blockOf(rule.Change{Remove: true, Key: "exec.allow", Entry: ls}, "/p", "/h", map[string][]string{"exec.allow": c.rest}, allAllowed)
 			switch {
 			case strings.HasPrefix(c.want, "!"):
 				if k != "" || !strings.Contains(why, c.want[1:]) {
@@ -118,7 +118,7 @@ func TestBlockOfARepointedEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	k, v, why := blockOf(rule.Change{Remove: true, Key: "exec.allow", Entry: tool}, "/p", "/h",
-		map[string][]string{"exec.allow": {sleep}})
+		map[string][]string{"exec.allow": {sleep}}, allAllowed)
 	if string(k)+":"+v != "exec:"+tool || why != "" {
 		t.Errorf("%s:%s (%q), want the block on %s", k, v, why, tool)
 	}
@@ -129,6 +129,7 @@ func TestBlockOfARepointedEntry(t *testing.T) {
 // block (sleep refused too) on a run whose launcher predates it: never no block. The overlay is compiled as the run's
 // launcher compiles it.
 func TestAlsoApplyNowLeavesTheOtherNames(t *testing.T) {
+	t.Parallel()
 	_, ls, sleep := multiCall(t)
 	var st unix.Stat_t
 	if err := unix.Stat(ls, &st); err != nil {
@@ -173,7 +174,7 @@ func TestAlsoApplyNowLeavesTheOtherNames(t *testing.T) {
 				facts:     func(string) livestatus.Facts { return livestatus.Facts{RecordMinor: record.Minor} },
 			}
 			change := []rule.Change{{Remove: true, Key: "exec.allow", Entry: ls}}
-			opts := s.nowOptions(context.Background(), []string{linkRun}, change, "/p", map[string][]string{"exec.allow": {sleep}})
+			opts := s.nowOptions(context.Background(), []string{linkRun}, change, "/p", map[string][]string{"exec.allow": {sleep}}, nil)
 			if len(opts) != 1 || !opts[0].OK || opts[0].Block != "exec:"+ls {
 				t.Fatalf("options %+v, want the block on %s", opts, ls)
 			}

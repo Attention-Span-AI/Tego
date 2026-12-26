@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -14,6 +14,7 @@ import (
 )
 
 func TestProtectedReadChipsAgreeWithRunAndContract(t *testing.T) {
+	t.Parallel()
 	for i, tc := range []struct {
 		name, path, want string
 		send, failed     bool
@@ -63,7 +64,6 @@ func TestProtectedReadChipsAgreeWithRunAndContract(t *testing.T) {
 				{"Run", pageElement(t, timeline, "id", "l1"), `<span class="tl-end">`, "</div>"},
 				{"Run phone", pageElement(t, timeline, "id", "l1"), `<a class="phone-row run-event-row"`, "</a>"},
 				{"Event", event, `<p class="ev-lede">`, "</p>"},
-				{"Event facts", event, `<h2 id="h-facts">What happened</h2>`, "</div>"},
 				{"Event context", event, `aria-current="true"><span class="mono ev-seq">#1`, "</li>"},
 				{"Run live", pageElement(t, live, "id", "l1"), `<span class="tl-end">`, "</div>"},
 				{"Logs", logs, `data-k="` + run + `-1"`, "</tr>"},

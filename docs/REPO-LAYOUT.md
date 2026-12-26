@@ -1,5 +1,9 @@
 # Repository layout
 
+> **This edition runs rules at Basic (tier `landlock`), with no root.** Plus (tier `cgroup`) and Max (tier `bpflsm`), which
+> need root, are not in this edition, and neither are `tego adopt`, `tego agents` and Adjustable mode. What this page says of them
+> describes releases up to v0.2.0-rc.7 and builds made after it.
+
 One Go module, two Linux binaries and one Windows launcher, one monorepo: `tego`, the engine; and `tego-control`, the one-person dashboard. The tree mirrors the four layers of `docs/FEATURES.md`, and the import direction is enforced by `golangci-lint` (see `.golangci.yml`).
 
 ```
@@ -8,7 +12,7 @@ tego/
 ├── cmd/tego-windows/         native Windows launcher; links no Linux engine or dashboard
 ├── cmd/tego-control/         the dashboard's binary; main.go runs internal/control/cli
 ├── pkg/spec/                  Layer 0 in Go: public types and codecs, independent of internal/ (agent, record, identity, backend, config, presets: the built-in presets)
-│   ├── agentdiff/             pure exhaustive compiled-family comparison; spec/agent and standard library only
+│   ├── agentdiff/             pure exhaustive compiled-family comparison; spec/agent, spec/backend, policy/dnspolicy, policy/mcptool and standard library only
 │   └── runstatus/             versioned teardown status and strict codec; standard library and pkg/spec/identity only
 ├── pkg/policy/evaluate/       experimental, version-pinned public facade over the decision core
 ├── pkg/policy/httppolicy/     immutable HTTP method/path matcher; standard library only, no I/O
@@ -16,10 +20,10 @@ tego/
 ├── pkg/policy/socketpolicy/   ADR 0018's socket allowlist, the one Go spelling decide and internal/bpf share; standard library only, no I/O
 ├── pkg/policy/thishost/       which destinations are this host, however spelled: the one reading the gate, the models guard and live blocks share; standard library only, no I/O
 ├── spec/                      Layer 0 as published standards: JSON Schemas, docs, fixtures (agent, record, identity, reason, backend, policy, config)
-├── bpf/                       kernel-side C programs (CO-RE), headers, map-logic tests; the C dual GPL-2.0-only/BSD-2-Clause (ADR 0012), the Go tests Apache-2.0
 ├── internal/
 │   ├── policy/
-│   │   └── decide/            the decision core: every tier's verdict model, pure (ADR 0028)
+│   │   ├── decide/            the decision core: every tier's verdict model, pure (ADR 0028)
+│   │   └── entryfact/         the per-entry compiled fact: the places of a contract entry and the core's verdict at each, for the dashboard's preview; pure over decide, pkg/spec/agent and pkg/spec/agentdiff (ADR 0100 amendment, proposed 2026-12-17)
 │   ├── runtime/               Layer 1, the engine
 │   │   ├── admission/         named adoption checks shared by staged preparation and final migration admission; standard library only
 │   │   ├── launch/            child stage + exec under the prepared handle, uid drop, signals, exit code; links no backend
@@ -27,8 +31,8 @@ tego/
 │   │   ├── enforce/           Backend interface + selection
 │   │   │   ├── api/           Handle, Armer, Listener, ListenerWaiter: what launch and the facade consume (ADR 0031 (a))
 │   │   │   ├── landlock/      tier 1, no root
-│   │   │   ├── cgroup/        tier 2, root without a boot change (cgroup socket programs + fanotify)
-│   │   │   ├── bpflsm/        tier 3
+│   │   │   ├── cgroup/        tier 2: its Go side, which answers that it is not in this edition
+│   │   │   ├── bpflsm/        tier 3: its Go side, which answers that it is not in this edition
 │   │   │   └── observe/       record-only mode (learn, CI): tier 1's filter, supervisor record-only (supervisor.md R30)
 │   │   ├── supervisor/        seccomp user-notification loop: connect decisions, record (P0)
 │   │   ├── ask/               human approval on top of the supervisor: ADDFD, hold modes (P1)
@@ -67,8 +71,9 @@ tego/
 │   ├── contractsrc/           Layer 2, trusted general-source selection and provenance only (ADR 0153); no launch or compile
 │   ├── contracts/             Layer 2, read-only catalog above registry, ledger view and rulefile; never imported by the engine (ADR 0144 slice 1)
 │   ├── registry/              an agent's name to its contract file: project registry, then user registry (agent-contract.md R26)
-│   ├── adapters/              Layer 3, Go-side harness glue (claudecode, openaicodex)
-│   │   └── claudecode/        `tego hook claude-code`: new refusals to Claude Code hook output, once each (ADR 0063); stdlib, x/sys/unix, pkg/spec/reason and pkg/spec/harness only (depguard claudecode-imports)
+│   ├── adapters/              Layer 3, Go-side harness glue (claudecode, openaicodex, pi)
+│   │   ├── claudecode/        `tego hook claude-code`: new refusals to Claude Code hook output, once each (ADR 0063); stdlib, x/sys/unix, internal/platform/beneath, internal/platform/sys, pkg/spec/reason and pkg/spec/harness only (depguard claudecode-imports)
+│   │   └── pi/                the provisioner of Pi (the terminal agent `pi`): one extension file for the run, passed with `-e`, that starts `tego hook pi`, sends the calls of Pi's providers to the forwarder and registers the relay's tool servers (ADR 0181); stdlib, internal/adapters/claudecode (the hook's words) and pkg/spec/harness only
 │   └── cli/               one file per subcommand (init, doctor, compile, run, stop, status, ask, approve, deny, dns, drift, measure, learn, events, watch, adopt, agents, alternate, gc, licenses, version, hidden __child; guard.go and verify.go back `agents --follow --adopt` and `events --verify`)
 ├── test/                      fixtures, workloads, integration (root), e2e kill tests, VM matrix, hosted-machine checks
 ├── examples/                  contracts per common agent, quickstart; demo/ is the live demo kit (README.md, demo.sh, a rogue stand-in agent and its contracts)
@@ -76,12 +81,12 @@ tego/
 ├── tools/  scripts/           dev tooling; operator scripts
 ├── action/                    CI receipt implementation, offline tests and display fixtures; receipt workflow .github/workflows/ci-receipt.yml; optional signer ci-receipt-sign.yml
 ├── .github/                   CI, CODEOWNERS
-├── go.mod  Makefile  .golangci.yml  .gitignore  README  CONTRIBUTING  SECURITY  LICENSE (Apache-2.0)
+├── go.mod  Makefile  .golangci.yml  .gitignore  README  CONTRIBUTING  SECURITY  LICENSE (AGPL-3.0-only)
 ├── NOTICE  THIRD_PARTY_NOTICES.txt  LICENSES/   licensing notices, linked dependencies' notices, the GPL/BSD/LGPL texts
 ├── notices.go                 package tego, the module root: embeds those files for `tego licenses` and `tego-control licenses`
 ```
 
-Packages added since 2026-09-22 and not drawn above: `internal/watch/` (watcher, adopt, tree, procconn, sig: watching and adopting any agent, ADRs 0054 and 0055), `internal/runtime/deputy/` (the run's open deputy, ADR 0041), `internal/runtime/dnsbroker/` (opt-in DNS transport for cooperating clients), `internal/runtime/hoststate/` (the root tiers' `/run/tego`, ADR 0034), `internal/realtego/` (the `~/.tego` directories a process could reach), `internal/selftest/` (`tego test`, Layer 2: starts the tego binary and reads its ledger, ADR 0074), `internal/check/gaps/` and `internal/check/resources/`, `internal/platform/hostaddr/` and `internal/platform/startphase/`, `internal/platform/winpeer/` (the Windows dashboard relay's owner check: which Windows user's process holds a loopback connection, standard library and x/sys/windows only) and `internal/relaymux/` (the framed multiplex the relay speaks over one wsl.exe pipe, standard library only; ADR 0123, "A browser on Windows"), `internal/shellword/` (one word of a shell command line, standard library only: the dashboard's terminal twins and tego doctor's fix line quote by it), and `pkg/policy/gate/`, `pkg/policy/dnspolicy/`, `pkg/policy/fsplan/`.
+Packages added since 2026-09-22 and not drawn above: `internal/watch/` (watcher, adopt, tree, procconn, sig: watching and adopting any agent, ADRs 0054 and 0055), `internal/runtime/deputy/` (the run's open deputy, ADR 0041), `internal/runtime/dnsbroker/` (opt-in DNS transport for cooperating clients), `internal/runtime/hoststate/` (the root tiers' `/run/tego`, ADR 0034), `internal/realtego/` (the `~/.tego` directories a process could reach), `internal/selftest/` (`tego test`, Layer 2: starts the tego binary and reads its ledger, ADR 0074), `internal/check/gaps/` and `internal/check/resources/`, `internal/platform/hostaddr/` and `internal/platform/startphase/`, `internal/platform/beneath/` (making and opening files and folders beneath a folder held open by a descriptor, openat2 RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS or a no-follow walk where openat2 is refused: setup, rulefile.Create and tego init create through it; standard library, x/sys and `internal/platform/sys` only), `internal/platform/winpeer/` (the Windows dashboard relay's owner check: which Windows user's process holds a loopback connection, standard library and x/sys/windows only) and `internal/relaymux/` (the framed multiplex the relay speaks over one wsl.exe pipe, standard library only; ADR 0123, "A browser on Windows"), `internal/shellword/` (one word of a shell command line, standard library only: the dashboard's terminal twins and tego doctor's fix line quote by it), and `pkg/policy/gate/`, `pkg/policy/dnspolicy/`, `pkg/policy/fsplan/`.
 
 The tree includes reserved packages for later phases (`internal/adapters/openaicodex` is one); a reserved package's presence does not mean its feature is implemented, and additional provider parsers are roadmap entries. `learn` is built (2026-10-06): `tego learn` proposes a contract from a run's ledger (docs/OPERATIONS.md). Current capability and Tier 3 status are in `spec/backend/CAPABILITIES.md`.
 
@@ -94,7 +99,7 @@ cmd/tego
           ├── internal/runtime ──► internal/policy/decide, internal/ledger, internal/bpf, internal/platform, pkg/spec
           ├── internal/check   ──► internal/ledger, pkg/spec
           ├── internal/doctor  ──► internal/platform, internal/runtime/enforce
-          ├── internal/contracts ──► internal/registry, internal/ledger/runstart, internal/check/compiledview, internal/platform/sys, internal/platform/proc, internal/platform/peer, internal/rulefile, internal/profilesrc, pkg/spec
+          ├── internal/contracts ──► internal/registry, internal/ledger/runstart, internal/offlinecompile (the one offline compile definition it shares with nextrun), internal/check/compiledview, internal/platform/sys, internal/platform/proc, internal/platform/peer, internal/rulefile, internal/profilesrc, pkg/spec
           ├── internal/registry──► pkg/spec
           └── internal/adapters──► pkg/spec (the reason file through pkg/spec/reason), golang.org/x/sys/unix and the standard library only
                                  (never the engine, the ledger, the read side, the CLI or BPF: depguard adapters-never-import-engine)
@@ -104,11 +109,12 @@ cmd/tego ──► internal/adapters/claudecode for the hidden `hook` verb, disp
 pkg/spec/harness ──► standard library only (depguard harness-spec-is-leaf): the harness: key, harness.Run, harness.Provision
 pkg/spec/presets ──► standard library only, embed among it (depguard presets-are-data): the presets' YAML and a Source shaped
                      as agent.ProfileSource, registered by one line in internal/cli profileSources (ADR 0068)
-internal/setup ──► pkg/spec/presets, pkg/spec/agent, pkg/spec/config, golang.org/x/sys/unix, internal/platform/sys and the
+internal/setup ──► pkg/spec/presets, pkg/spec/agent, pkg/spec/config, golang.org/x/sys/unix, internal/platform/sys,
+                   internal/platform/beneath and the
                    standard library (never the engine: depguard setup-never-imports-engine): composes and compiles offline
-                   the agent.yaml `tego init --preset` writes (Draft, Create, Remove, Check: the API a dashboard page
-                   can call too; Create makes the folders with mkdirat beneath the project folder pinned once, no
-                   symlink followed, Claude Code's socket folder outside it beneath its nearest existing parent,
+                   the agent.yaml `tego init --preset` writes (Draft, ApplyAt, CreateAt, RemoveAt, Check: the API a dashboard page
+                   can call too; Create makes the folders through internal/platform/beneath under the project folder
+                   pinned once, no symlink followed, Claude Code's socket folder outside it beneath its nearest existing parent,
                    resolved once, and Remove takes them away with unlinkat AT_REMOVEDIR the same way); internal/cli
                    init.go parses the flags, passes the machine to check against, prints and writes it
 pkg/spec ──► standard library (and yaml.v3 in pkg/spec/agent and pkg/spec/config); pkg/spec/agent also uses pkg/policy/httppolicy, pkg/policy/gate, pkg/policy/execmatch and pkg/policy/thishost
@@ -120,6 +126,7 @@ pkg/policy/thishost ──► standard library only (depguard thishost-is-pure);
 pkg/policy/gate ──► standard library and pkg/policy/execmatch
 pkg/policy/evaluate ──► internal/policy/decide, pkg/spec
 internal/policy/decide ──► pkg/spec, pkg/policy/socketpolicy and the standard library's pure packages only
+internal/policy/entryfact ──► internal/policy/decide, pkg/spec/agent, pkg/spec/agentdiff and the standard library; linked into tego-control by the draft-compile helper alone (the exception of ADR 0100 (1a))
 internal/bpf ──► github.com/cilium/ebpf, pkg/policy/socketpolicy and the standard library (internal/bpf/doc.go)
 internal/runtime/launch ──► internal/runtime/enforce/api, internal/runtime/deputy, internal/platform/{proc,sys}, pkg/spec/identity only
                             (no backend, no cilium/ebpf, no YAML: depguard launch-links-no-backend, TestLaunchLinksNoBackend)
@@ -139,6 +146,7 @@ the module root (notices.go, package tego) ──► embed and the standard libr
 - The layer rules for the packages added since (`reason-spec-is-leaf`, `harness-spec-is-leaf`, `receipt-spec-is-a-leaf`, `adapters-never-import-engine`, `claudecode-imports`, `receipt-reads-the-ledger-only`, `setup-never-imports-engine`, `selftest-never-imports-runtime`, `tools-are-stdlib`) are all in `.golangci.yml`, and are inert until their directory exists. TestEveryLayeredDirHasARule (tools/rulecheck) fails when a directory under `internal/scan`, `internal/scan/catalog`, `internal/scan/result`, `internal/adapters/*`, `internal/check/*`, `internal/setup`, `internal/selftest`, `pkg/spec/*` or one of the three V1 launch tools is governed by no depguard rule, so a package is under its layer's rule the day it appears. Each package that adds a directory adds its own row to the tree above.
 - Backends (`enforce/landlock`, `enforce/bpflsm`, `enforce/observe`) never import each other.
 - Provider parsers (`derive/anthropic`, `derive/mcp`) never import each other.
+- Three layers that were only convention have depguard rules since 2026-12-21, over product files, with the files that cross them today as named exceptions. An exception file is exempt from the one import it makes and from no other: the import that has exceptions is a rule of its own. The engine imports none of `internal/cli`, `internal/control`, `internal/scan`, `internal/guide` or `internal/setup` (`runtime-never-imports-the-commands`, no exceptions), nor `internal/doctor` (`runtime-never-imports-the-doctor`; `internal/runtime/run_child.go` and `skips.go` read the doctor's held-open list and LSM facts at run start). Nothing under `pkg/` imports `internal/` (`pkg-never-imports-internal`), but for `pkg/policy/evaluate/evaluate.go`, which calls the decision core `internal/policy/decide` and nothing else of `internal/` (`pkg-evaluate-imports-only-the-decision-core`). `internal/platform/**` imports neither the engine (`platform-never-imports-the-engine`, no exceptions) nor `internal/runscope` (`platform-never-imports-run-membership`; `peer/peer.go`, `peer/self.go` and `whereami/whereami.go` use run membership). An exception goes when its code moves; a new one is a change to the rule and to this line.
 
 ## The dashboard's packages
 
@@ -180,7 +188,10 @@ listen inside their own calls, and `scripts/check-edgelint_test.sh` lints a fixt
 - `cmd/tego` links no `internal/control/**`, and its module set is a committed list (`TestEngineLinksNoControl`,
   `TestEngineModuleSetUnchanged`).
 - `cmd/tego-control` links no `internal/runtime/**`, `internal/policy/**`, `internal/bpf/**`, `internal/cli`,
-  `internal/doctor`, cilium/ebpf or go-landlock (`TestControlLinksNoEngine`).
+  `internal/doctor`, cilium/ebpf or go-landlock (`TestControlLinksNoEngine`), but for two packages of `internal/policy`: the
+  pure decision core `internal/policy/decide` and `internal/policy/entryfact`, which the draft-compile helper links to
+  read a verdict for a preview ([ADR 0100](adr/0100-second-binary-and-handoff.md) (1a), amendment of 2026-12-17; depguard
+  `draftcompile-reads-verdicts` holds the import to that helper's one file).
 
 Commands register per noun file: in `internal/cli` and `internal/control/cli` no file edits another noun's registration,
 and a noun never spans both binaries (ADR 0100 (2)).
@@ -197,7 +208,6 @@ and a noun never spans both binaries (ADR 0100 (2)).
 | env vars a run sets | `pkg/spec/identity` |
 | what a run provisions for its agent harness (`harness:`, the per-run settings files, hook-state) | `internal/runtime/harness.go` (the point), `pkg/spec/harness` (its types), `internal/adapters` (the provisioners) |
 | what a backend can do | `pkg/spec/backend` and `internal/runtime/enforce` |
-| the kernel programs | `bpf/` (C), bindings in `internal/bpf` |
 | how a run starts | `internal/runtime/launch` |
 | why something was refused | events with `verdict=refused`; the reason file and its wording, `pkg/spec/reason` (`spec/reason/`; *amended 2026-10-24*: the `internal/runtime/reason` placeholder is removed, ADR 0061) |
 | what verdict a tier gives an action (`compile --test`, the advisory and inferred verdicts) | `internal/policy/decide`; external Go callers use the experimental `pkg/policy/evaluate` facade |
@@ -222,7 +232,7 @@ and a noun never spans both binaries (ADR 0100 (2)).
 - Packages document their purpose and boundaries in package comments, usually in `doc.go`. CI enforces the import restrictions configured in `.golangci.yml`.
 - Subcommands live in `internal/cli`. The CLI owns flags, configuration discovery and trust checks, component wiring, and output; policy decisions and runtime lifecycles belong to their owning packages.
 - Errors: sentinel `var ErrX` per package, wrapped with `%w`; refusal reasons are `record.Reason` values, never free strings. User-facing messages are one line in `file:line[:col]: message [code]` form; `compile` codes are `agent.Diagnostic`, refusal codes are `record.Reason`, never mixed.
-- Every source file carries an SPDX header: `Apache-2.0` everywhere, `(GPL-2.0-only OR BSD-2-Clause)` on the C under `bpf/` (its Go tests are `Apache-2.0`); `vmlinux.h` and bpf2go output are exempt.
+- Every source file carries an SPDX header: `AGPL-3.0-only` everywhere (ADR 0184).
 - Anything privileged (`launch`, `ask`, `bpflsm`, `observe`, `capture/uprobe`) is the trusted computing base: no third-party dependency beyond cilium/ebpf, x/sys, x/net, go-landlock.
 - Tests: unit tests next to the code; `//go:build integration` for root; kill tests under `test/e2e`.
 
@@ -232,7 +242,7 @@ and a noun never spans both binaries (ADR 0100 (2)).
 - Another binary: add it under `cmd/`; it reuses `internal/` packages; still one module. (*Amended 2026-10-24, [ADR 0100](adr/0100-second-binary-and-handoff.md):* the second binary is `cmd/tego-control`, the dashboard, reached from `tego` only through a sealed hash-pinned handoff; see "The dashboard's packages" above.) (*Amended 2026-10-05, ADR 0042 (7)(a):* tegod is `tego __tegod` in the one binary, not `cmd/tegod`.)
 - A component with an incompatible dependency set or release cadence (a Python or TypeScript adapter package): give it its own directory and its own module, and add a `go.work` at the root. Split only when this pressure is real.
 - A Rust reimplementation of the low-level runtime: `runtime-rs/` at the root, conformant to `spec/`, tested by `test/e2e`; `cmd/tego` can exec it behind the same `enforce.Backend` interface.
-- A second, independent checker of the pure core in Rust (*added 2026-11-11, [ADR 0146](adr/0146-rust-second-implementation-of-the-pure-core.md), proposed*) is planned, not shipped. Go remains the only enforcer. This release extracts pure chain checking (`pkg/spec/record/chaincheck`) and publishes the shared chain spec and handwritten vectors under `spec/`. The Go module gains no dependency.
+- A second, independent checker of the pure core in Rust (*added 2026-11-11, [ADR 0146](adr/0146-rust-second-implementation-of-the-pure-core.md), proposed*) is not shipped. Go remains the only enforcer. This release extracts pure chain checking (`pkg/spec/record/chaincheck`) and publishes the shared chain spec and handwritten vectors under `spec/`. The Go module gains no dependency.
 
 ## If you think in models, repositories, services and middleware
 

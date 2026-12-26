@@ -1,11 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
 package web
 
 import (
-	"encoding/json"
 	"testing"
 	"time"
 )
@@ -28,21 +27,7 @@ func TestShellDetectionHeaderInChrome(t *testing.T) {
 			if tb.eval(t, `document.documentElement.scrollWidth<=document.documentElement.clientWidth+1`) != "true" {
 				t.Error("hidden detections header enlarges the document beyond its table scroller")
 			}
-			var ax struct {
-				Nodes []struct {
-					Ignored bool
-					Role    struct{ Value string }
-					Name    struct{ Value string }
-				}
-			}
-			if err := json.Unmarshal(c.call(t, tb.session, "Accessibility.getFullAXTree", map[string]any{}), &ax); err != nil {
-				t.Fatal(err)
-			}
-			found := false
-			for _, node := range ax.Nodes {
-				found = found || (!node.Ignored && node.Role.Value == "columnheader" && node.Name.Value == "Investigate")
-			}
-			if !found {
+			if !readAX(t, tb).Has("columnheader", "Investigate") {
 				t.Error("Investigate column lost its accessible header name")
 			}
 			c.closeTarget(t, tb.target)

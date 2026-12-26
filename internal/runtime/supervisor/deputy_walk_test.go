@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -17,29 +17,16 @@ import (
 	"github.com/attention-span-ai/tego/internal/runtime/deputy"
 )
 
-// The open deputy's walk follows a symlink only where the kernel's own lookup would follow it for the task: a trailing
-// link that fs.protected_symlinks refuses (in a sticky world-writable directory, owned by neither the follower nor the
-// directory's owner) is EACCES, and a non-trailing one is followed as the kernel follows it. The walk read every link
-// and walked its target in userspace, so where the deputy's one-lookup pin (openat2, which the kernel refuses alike)
-// failed and the walk took over, the held open pinned and delivered the target of a link the task's own open is
-// refused.
-// Here the follower is made another uid than the link's owner in the
-// walk's facts, and the link lies in /tmp, a sticky world-writable directory root owns.
-func TestDeputyWalkFollowsLinksAsTheKernelDoes(t *testing.T) {
+// linkInTmp makes a symlink to the target `to` in /tmp, a sticky world-writable directory root owns, and returns it with
+// its owner, never /tmp's: fs.protected_symlinks refuses it to any other follower.
+func linkInTmp(t *testing.T, to string) (link string, owner uint32) {
+	t.Helper()
 	var tmp unix.Stat_t
 	if err := unix.Stat("/tmp", &tmp); err != nil || tmp.Uid != 0 || tmp.Mode&(unix.S_ISVTX|0o002) != unix.S_ISVTX|0o002 {
 		t.Skip("needs a root-owned, sticky, world-writable /tmp")
 	}
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(dir, "target")
-	if err := os.WriteFile(target, []byte("target"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join("/tmp", "tego-deputy-walk-"+strconv.Itoa(os.Getpid())+"-"+filepath.Base(dir))
-	if err := os.Symlink(dir, link); err != nil {
+	link = filepath.Join("/tmp", "tego-link-"+strconv.Itoa(os.Getpid())+"-"+filepath.Base(filepath.Dir(to))+"-"+filepath.Base(to))
+	if err := os.Symlink(to, link); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Remove(link) })
@@ -53,8 +40,28 @@ func TestDeputyWalkFollowsLinksAsTheKernelDoes(t *testing.T) {
 	if err := unix.Lstat(link, &lst); err != nil {
 		t.Fatal(err)
 	}
+	return link, lst.Uid
+}
+
+// The open deputy's walk follows a symlink only where the kernel's own lookup would follow it for the task: a trailing
+// link that fs.protected_symlinks refuses (in a sticky world-writable directory, owned by neither the follower nor the
+// directory's owner) is EACCES, and a non-trailing one is followed as the kernel follows it. The walk read every link
+// and walked its target in userspace, so where the deputy's one-lookup pin (openat2, which the kernel refuses alike)
+// failed and the walk took over, the held open pinned and delivered the target of a link the task's own open is
+// refused.
+// Here the follower is made another uid than the link's owner in the walk's facts.
+func TestDeputyWalkFollowsLinksAsTheKernelDoes(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(target, []byte("target"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link, owner := linkInTmp(t, dir)
 	tid := selfTask(t)
-	other := lst.Uid + 4242
+	other := owner + 4242
 	walk := func(path string, f *followFacts) error {
 		p, err := walkAs(pathQuery{tid: tid, dirfd: atFDCWD, path: path}, os.Getpid(), false, f, 0)
 		if err == nil {
@@ -69,13 +76,32 @@ func TestDeputyWalkFollowsLinksAsTheKernelDoes(t *testing.T) {
 		want error
 	}{
 		{"trailing link, another follower", link, &followFacts{fsuid: other, protected: true}, unix.EACCES},
-		{"trailing link, its owner follows", link, &followFacts{fsuid: lst.Uid, protected: true}, nil},
+		{"trailing link, its owner follows", link, &followFacts{fsuid: owner, protected: true}, nil},
 		{"trailing link, protected_symlinks off", link, &followFacts{fsuid: other, protected: false}, nil},
 		{"the link mid-path, another follower", link + "/target", &followFacts{fsuid: other, protected: true}, nil},
 		{"the supervisor's own walk", link, nil, nil},
 	} {
 		if err := walk(tc.path, tc.f); !errors.Is(err, tc.want) && (err != nil || tc.want != nil) {
 			t.Errorf("%s: walk = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+	// A folder part that ends in the link is no trailing link: the kernel makes the new file through it, and refuses the
+	// name with a slash for the slash.
+	for _, tc := range []struct {
+		name string
+		q    deputy.PinQuery
+		want error
+	}{
+		{"a new file (O_EXCL) through the link", deputy.PinQuery{Path: link + "/new", Excl: true, Create: true}, nil},
+		{"a new name with a slash through the link", deputy.PinQuery{Path: link + "/new/", Create: true}, unix.EISDIR},
+	} {
+		tc.q.TID, tc.q.TGID, tc.q.DirFD = tid, os.Getpid(), atFDCWD
+		p, err := deputyPin(tc.q, &followFacts{fsuid: other, protected: true}, 0)
+		if err == nil {
+			_ = unix.Close(p.FD)
+		}
+		if !errors.Is(err, tc.want) && (err != nil || tc.want != nil) {
+			t.Errorf("%s: pin = %v, want %v", tc.name, err, tc.want)
 		}
 	}
 	// The deputy's pin, as this process: unprivileged it owns the link and follows it; root does not own it, and

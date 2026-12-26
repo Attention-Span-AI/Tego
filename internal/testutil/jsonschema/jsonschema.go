@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package jsonschema validates a document against a JSON Schema file with the real validator
 // (github.com/santhosh-tekuri/jsonschema/v6, Apache-2.0), for tests only. The schemas under spec/ are the

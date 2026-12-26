@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -6,11 +6,14 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"path/filepath"
 	"reflect"
 	"testing"
 
+	"github.com/attention-span-ai/tego/internal/policy/decide"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
+	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
 
@@ -50,10 +53,10 @@ func TestNetRulesBands(t *testing.T) {
 		{"abi 8: same as 4", 8, contractWith(true, true), entries, uint64(profileFor(8).Net), []netCall{{tcp, 53, 0}, {tcp, 443, 0}, {tcp, 8080, 0}}},
 		{"abi 9: same as 4", 9, contractWith(true, true), entries, uint64(profileFor(9).Net), []netCall{{tcp, 53, 0}, {tcp, 443, 0}, {tcp, 8080, 0}}},
 		{"abi 10: udp joins", 10, contractWith(true, true), entries, uint64(profileFor(10).Net), []netCall{{bindUDP, 0, 0}, {both, 53, 0}, {both, 443, 0}, {both, 8080, 0}}},
-		{"abi 10, net.allow empty: handled, no rule", 10, contractWith(true, true), nil, uint64(profileFor(10).Net), nil},
-		{"abi 10, unix only: no udp bind", 10, contractWith(true, true), entries[4:], uint64(profileFor(10).Net), nil},
-		{"net.allow empty: handled, no rule", 7, contractWith(true, true), nil, uint64(profileFor(7).Net), nil},
-		{"unix only: no resolver port", 7, contractWith(true, true), entries[4:], uint64(profileFor(7).Net), nil},
+		{"abi 10, net.allow empty: the resolver alone", 10, contractWith(true, true), nil, uint64(profileFor(10).Net), []netCall{{bindUDP, 0, 0}, {both, 53, 0}}},
+		{"abi 10, unix only: the resolver alone", 10, contractWith(true, true), entries[4:], uint64(profileFor(10).Net), []netCall{{bindUDP, 0, 0}, {both, 53, 0}}},
+		{"net.allow empty: the resolver alone", 7, contractWith(true, true), nil, uint64(profileFor(7).Net), []netCall{{tcp, 53, 0}}},
+		{"unix only: the resolver alone", 7, contractWith(true, true), entries[4:], uint64(profileFor(7).Net), []netCall{{tcp, 53, 0}}},
 		{"no net section: unrestricted", 7, contractWith(true, false), entries, 0, nil},
 		{"nil contract fails closed", 7, nil, nil, uint64(profileFor(7).Net), nil},
 	}
@@ -85,40 +88,108 @@ func TestNetRulesBands(t *testing.T) {
 // TestLearnedLookupContractGetsPort53: the contract tego learn writes for a run that only looked names up through a
 // resolver off loopback (AlmaLinux 9.8's 10.0.2.3) keeps that resolver as its one entry, so, compiled, it gets port
 // 53 for TCP at ABI 4 and up, and for UDP too at ABI 10: the run's lookups pass the kernel layer as the decision
-// allows them (net.resolver). With net.allow empty, no port is granted, so the layer refuses a TCP connect made inside
-// the domain at ABI 4 and up and a UDP send at ABI 10 (R6, R22). An allowed connect is made by the supervisor outside
-// the domain (R6's backstop note), so what the empty list can refuse is an addressed UDP lookup the supervisor
-// continues, from ABI 10, which is why learn keeps the entry (internal/check/learn keepResolvers).
+// allows them (net.resolver). With net.allow empty the run gets the same port, since the decision allows the same
+// lookups (R6, R22).
 func TestLearnedLookupContractGetsPort53(t *testing.T) {
 	tcp := uint64(accessNetConnectTCP)
 	both := uint64(accessNetConnectTCP | accessNetConnectSendUDP)
 	bindUDP := uint64(accessNetBindUDP)
-	shapes := []struct {
-		name, allow string
-		want        map[int][]netCall
-	}{
-		{"the learned lookup contract", "\n    - \"udp://10.0.2.3:53\"", map[int][]netCall{
-			4: {{tcp, 53, 0}}, 7: {{tcp, 53, 0}}, 10: {{bindUDP, 0, 0}, {both, 53, 0}},
-		}},
-		{"net.allow empty", " []", map[int][]netCall{4: nil, 7: nil, 10: nil}},
-	}
-	for _, sh := range shapes {
-		text := "version: 0\nname: lookup\ncommand: [\"/bin/true\"]\nnet:\n  allow:" + sh.allow + "\n"
-		path := filepath.Join(t.TempDir(), "lookup.yaml")
-		c, ds, err := agent.LoadBytes(path, []byte(text), nil)
-		if err != nil {
-			t.Fatalf("%s: load: %v %v", sh.name, err, ds)
-		}
-		rt, ds, err := agent.Compile(c, config.Builtin(), agent.Offline())
-		if err != nil {
-			t.Fatalf("%s: compile: %v %v", sh.name, err, ds)
-		}
-		for abi, want := range sh.want {
+	want := map[int][]netCall{4: {{tcp, 53, 0}}, 7: {{tcp, 53, 0}}, 10: {{bindUDP, 0, 0}, {both, 53, 0}}}
+	for name, allow := range map[string]string{
+		"the learned lookup contract": "\n    - \"udp://10.0.2.3:53\"",
+		"net.allow empty":             " []",
+	} {
+		rt := compileNet(t, "net:\n  allow:"+allow+"\n")
+		for abi, want := range want {
 			_, fake := prepare(t, abi, rt)
 			if !reflect.DeepEqual(fake.nets, want) {
-				t.Errorf("%s at ABI %d: net rules = %+v, want %+v", sh.name, abi, fake.nets, want)
+				t.Errorf("%s at ABI %d: net rules = %+v, want %+v", name, abi, fake.nets, want)
 			}
 		}
+	}
+}
+
+// compileNet compiles a contract whose text after its command is section.
+func compileNet(t *testing.T, section string) *agent.RuleTable {
+	t.Helper()
+	text := "version: 0\nname: lookup\ncommand: [\"/bin/true\"]\n" + section
+	c, ds, err := agent.LoadBytes(filepath.Join(t.TempDir(), "lookup.yaml"), []byte(text), nil)
+	if err != nil {
+		t.Fatalf("load: %v %v\n%s", err, ds, text)
+	}
+	rt, ds, err := agent.Compile(c, config.Builtin(), agent.Offline())
+	if err != nil {
+		t.Fatalf("compile: %v %v\n%s", err, ds, text)
+	}
+	return rt
+}
+
+// TestResolverPortFollowsTheDecision is ADR 0179's table of the resolver's port: a contract that restricts the network
+// gets port 53 for TCP and UDP exactly where the decision allows the run's resolver, whatever it names under
+// net.allow, and with it the ephemeral UDP bind a client may make before it sends, unless net.listen says which binds
+// the run has. The rule names no address, so each row also asks the decision, which the supervisor gives for every
+// connect and send: the resolver is allowed where the port is open and refused where it is not, and another address on
+// port 53 is refused in every row that restricts the network.
+func TestResolverPortFollowsTheDecision(t *testing.T) {
+	both := uint64(accessNetConnectTCP | accessNetConnectSendUDP)
+	tcp := uint64(accessNetConnectTCP)
+	udp := uint64(accessNetConnectSendUDP)
+	bindUDP := uint64(accessNetBindUDP)
+	resolver, stranger := netip.MustParseAddrPort("10.0.2.3:53"), netip.MustParseAddrPort("203.0.113.9:53")
+	const system, off, broker = "", "  dns: {mode: off}\n", "  dns: {mode: broker, allow: [\"example.com\"]}\n"
+	for _, tc := range []struct {
+		name, section string
+		allowed       bool // the decision allows the run's resolver
+		want          []netCall
+	}{
+		{"no net: section, the default one", "", true, []netCall{{bindUDP, 0, 0}, {both, 53, 0}}},
+		{"allow: []", "net:\n  allow: []\n" + system, true, []netCall{{bindUDP, 0, 0}, {both, 53, 0}}},
+		{"allow: [], mode: system written", "net:\n  allow: []\n  dns: {mode: system}\n", true, []netCall{{bindUDP, 0, 0}, {both, 53, 0}}},
+		{"allow: [], mode: off", "net:\n  allow: []\n" + off, false, nil},
+		{"allow: [], mode: broker", "net:\n  allow: []\n" + broker, false, nil},
+		{"unix only", "net:\n  allow: [\"unix:@bus\"]\n" + system, true, []netCall{{bindUDP, 0, 0}, {both, 53, 0}}},
+		{"unix only, mode: off", "net:\n  allow: [\"unix:@bus\"]\n" + off, false, nil},
+		{"unix only, mode: broker", "net:\n  allow: [\"unix:@bus\"]\n" + broker, false, nil},
+		{"an address", "net:\n  allow: [\"tcp://192.0.2.1:443\"]\n" + system, true, []netCall{{bindUDP, 0, 0}, {both, 53, 0}, {tcp, 443, 0}}},
+		{"an address, mode: off", "net:\n  allow: [\"tcp://192.0.2.1:443\"]\n" + off, false, []netCall{{bindUDP, 0, 0}, {tcp, 443, 0}}},
+		{"an address, mode: broker", "net:\n  allow: [\"tcp://192.0.2.1:443\"]\n" + broker, false, []netCall{{bindUDP, 0, 0}, {tcp, 443, 0}}},
+		{"a server on port 53 named, mode: off", "net:\n  allow: [\"udp://192.0.2.1:53\"]\n" + off, false, []netCall{{bindUDP, 0, 0}, {udp, 53, 0}}},
+		{"allow: [], listen: []", "net:\n  allow: []\n  listen: []\n" + system, true, []netCall{{both, 53, 0}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := compileNet(t, tc.section)
+			_, fake := prepare(t, 10, rt)
+			if !reflect.DeepEqual(fake.nets, tc.want) {
+				t.Errorf("net rules at ABI 10 = %+v, want %+v", fake.nets, tc.want)
+			}
+			// The run's resolver list, as the runtime makes it (runResolvers).
+			var env decide.Env
+			if rt.DNS.SystemResolvers() {
+				env.Resolvers = []netip.AddrPort{resolver}
+			}
+			for _, proto := range []string{"tcp", "udp"} {
+				for _, kind := range []agent.ActionKind{agent.ActionNetConnect, agent.ActionNetSend} {
+					if proto == "tcp" && kind == agent.ActionNetSend {
+						continue
+					}
+					ask := func(to netip.AddrPort) agent.EvalResult {
+						return decide.EvaluateIn(rt, agent.Action{Kind: kind, Host: to.Addr().String(), Port: int(to.Port()), Proto: proto},
+							backend.TierLandlock, env)
+					}
+					if got := ask(resolver); (got.Verdict == agent.VerdictAllow) != tc.allowed {
+						t.Errorf("%s %s to the resolver: %s %q, want allowed %v", kind, proto, got.Verdict, got.Rule, tc.allowed)
+					}
+					if got := ask(stranger); got.Verdict == agent.VerdictAllow {
+						t.Errorf("%s %s to another server's port 53: %s %q, want it refused", kind, proto, got.Verdict, got.Rule)
+					}
+				}
+			}
+		})
+	}
+	// net: {mode: open} handles no net right, so no rule could be made and none is needed.
+	_, fake := prepare(t, 10, compileNet(t, "net: {mode: open}\n"))
+	if fake.created[0].Handled_access_net != 0 || fake.nets != nil {
+		t.Errorf("net: {mode: open}: handled %#x, rules %+v, want none", fake.created[0].Handled_access_net, fake.nets)
 	}
 }
 

@@ -1,10 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package deputy
 
 import (
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -85,6 +86,17 @@ func ReportFailure(stage int, errno unix.Errno, reason string) error {
 		return err
 	}
 	return sendMsg(stage, msg, make([]byte, oobSize), -1)
+}
+
+// SayHello is the deputy's hello on its end of the control socket: its own pid, which the launcher checks against the
+// kernel's attestation of the sender (Hello).
+func SayHello(control int) error {
+	hello := reply{op: opHello, pid: int32(os.Getpid())}
+	msg, err := hello.encode(make([]byte, maxReply))
+	if err != nil {
+		return err
+	}
+	return sendMsg(control, msg, make([]byte, oobSize), -1)
 }
 
 // Hello reads the deputy's hello from the launcher's end of the control socket, within timeout, and returns a client

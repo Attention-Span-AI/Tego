@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package viewtest
 
@@ -66,7 +66,7 @@ func TestViewsReadHarnessFixture(t *testing.T) {
 	if err != nil {
 		t.Fatalf("learn: %v", err)
 	}
-	if c := p.Contract(); strings.Contains(c, "/hook-state") || !strings.Contains(c, "1 file actions in the hook-state directory the run grants its harness") ||
+	if c := textOf(t, p); strings.Contains(c, "/hook-state") || !strings.Contains(c, "1 file actions in the hook-state directory the run grants its harness") ||
 		strings.Contains(c, "CODEX_HOME") {
 		t.Errorf("learn does not count the hook-state write as the harness's runtime grant:\n%s", c)
 	}

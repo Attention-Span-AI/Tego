@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agents
 
 import (
 	"bytes"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -199,8 +200,8 @@ func TestCodexRealKeyContractsSayHowTheyDiffer(t *testing.T) {
 	if strings.Contains(flat(readme), "The same boundary for a real") {
 		t.Errorf("%sREADME.md's file table still calls the real-key contracts the same boundary", poc)
 	}
-	if strings.Contains(flat(read("docs/CHANGELOG.md")), "codex-real-direct.yaml`: the same boundary for a real OpenAI") {
-		t.Error("docs/CHANGELOG.md still calls the real-key contracts the same boundary as the offline one")
+	if strings.Contains(flat(read("docs/CHANGELOG.md")+changelogEntries(t)), "codex-real-direct.yaml`: the same boundary for a real OpenAI") {
+		t.Error("the changelog still calls the real-key contracts the same boundary as the offline one")
 	}
 	for _, f := range []string{"examples/agents/codex.yaml", "examples/README.md", "examples/agents/README.md"} {
 		if strings.Contains(read(f), "twin") {
@@ -293,4 +294,23 @@ func fillOffline(extra ...string) []string {
 		"@DENY_READ@", "",
 		"@PASS_EXTRA@", "",
 	)
+}
+
+// changelogEntries is the text of every unreleased changelog entry, which tools/oss/fragments.py keeps as files in
+// changes/ and assembles into docs/CHANGELOG.md; the public tree has none.
+func changelogEntries(t *testing.T) string {
+	t.Helper()
+	var text strings.Builder
+	err := filepath.WalkDir(filepath.Join(pkgDir, "..", "..", "changes"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".frag") {
+			return err
+		}
+		entry, err := os.ReadFile(path)
+		text.WriteString("\n" + string(entry))
+		return err
+	})
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return text.String()
 }

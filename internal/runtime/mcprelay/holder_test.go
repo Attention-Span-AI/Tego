@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package mcprelay
 
@@ -267,5 +267,44 @@ func TestHTTPConnectionWhoseHolderCannotBeToldIsNotSearchedOnEveryCall(t *testin
 	}
 	if l := sk.of(record.KindMCP); len(l) != 6 || l[5].Verdict != record.VerdictRefused {
 		t.Fatalf("mcp lines %d", len(l))
+	}
+}
+
+// With the open deputy in its own leaf of the run's scope, the search for the holder of a connection walks the
+// agent's leaf and not the whole scope. The deputy hides its descriptors as the agent CLI does (both are not
+// dumpable), and walking the scope found two hiding processes and named neither: the call was refused as one whose
+// holder cannot be placed.
+func TestHTTPAskSearchesTheAgentLeafNotTheDeputy(t *testing.T) {
+	procs := layout(0, map[int]fdState{200: fdsHidden, 900: fdsHidden})
+	procs.dirs[3] = "g"
+	procs.pids["g"] = []int{100, 200}
+	procs.pids["r"] = []int{100, 200, 900} // the scope: the agent's two and the open deputy's
+	procs.start[900] = 9000
+	s, _, relay, reqs, mu := askedRelay(t, procs)
+	s.mu.Lock()
+	s.run.AgentCgroupID = 3
+	s.mu.Unlock()
+	code, body, _ := postJSON(t, relay, toolCall(1, "write_file"))
+	if code != 200 || strings.Contains(body, "-32001") {
+		t.Fatalf("status %d: %s: the asked call was refused although only the agent's leaf hides one process", code, body)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(*reqs) != 1 || (*reqs)[0].PID != 200 {
+		t.Fatalf("asked %+v, want one card for process 200", *reqs)
+	}
+}
+
+// A run that gave no agent leaf (a scope with none) is searched from its scope, as before.
+func TestHTTPAskSearchesTheScopeWhenThereIsNoAgentLeaf(t *testing.T) {
+	procs := layout(0, map[int]fdState{200: fdsHidden, 900: fdsHidden})
+	procs.pids["r"] = []int{100, 200, 900}
+	procs.start[900] = 9000
+	_, _, relay, reqs, mu := askedRelay(t, procs)
+	postJSON(t, relay, toolCall(1, "write_file"))
+	mu.Lock()
+	defer mu.Unlock()
+	if len(*reqs) != 0 {
+		t.Fatalf("asked %+v: two processes hide their descriptors, so none can be named and no card is shown", *reqs)
 	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -125,6 +125,7 @@ func TestVerdictUnderHeader(t *testing.T) {
 // run" as a green chip, the Narrows chip's colour, with the line it came in force at after it; before that it is the
 // plain "Putting it in force on this run…" line. Both are the r-act live region's own render, which live.js swaps.
 func TestLiveNowChip(t *testing.T) {
+	t.Parallel()
 	s, c, _, _ := askServer(t)
 	holdLock(t, filepath.Join(s.cfg.Ledger, actRun))
 	line := "/runs/" + actRun + "/lines/4"
@@ -279,6 +280,7 @@ func TestProjectPathsReadDotSlash(t *testing.T) {
 // ink (--c-ask, the waiting chip's colour); --c-ask-bar is the waiting banner's ground, which a dark page sets apart by
 // its orange seam rather than by a light slab, so the seam clears 3:1 on the banner and on the page.
 func TestAskCardAnswersAndBand(t *testing.T) {
+	t.Parallel()
 	s := newServer(t, fixture(t))
 	c := login(t, s)
 	page := get(t, s, c, "/approvals")
@@ -290,8 +292,8 @@ func TestAskCardAnswersAndBand(t *testing.T) {
 		t.Error("one answer is styled as the default")
 	}
 	banner := get(t, s, c, "/runs")
-	mustContain(t, "the banner's answers", banner, `<button class="btn ask-btn" type="submit" name="decision" value="approve">`,
-		`<button class="btn ask-btn" type="submit" name="decision" value="deny">`)
+	mustContain(t, "the banner's answers", banner, `<button class="btn ask-btn" type="submit" name="decision" value="approve" aria-label="Allow once: `,
+		`<button class="btn ask-btn" type="submit" name="decision" value="deny" aria-label="Deny: `)
 	tokens := get(t, s, c, "/static/tokens.css")
 	for name, tk := range map[string]map[string]string{
 		"light": tokenBlock(t, tokens, ":root {\n"),

@@ -163,7 +163,15 @@ Notes that make the table exact:
 
 **Requirement.** An (A) open is performed with the requesting task's full kernel context:
 - The same Landlock domain;
-- The same cgroup, so the plane's `tego_current_run` matches and fanotify's in-run test applies;
+- The same cgroup, so the plane's `tego_current_run` matches and fanotify's in-run test applies (*amended 2026-12-18,
+  ADR 0161: the deputy is in the `deputy/` leaf of the run's scope, beside the agent's `agent/`; the plane's run set has a
+  row for each leaf, with the run's own slot, and fanotify's test is a subtree test, so both still match*);
+  (*amended 2026-12-18, ADR 0161: the deputy shares the agent's Landlock domain, and from ABI 6 the stage stacks one more
+  layer after the deputy is started and before the filter, which scopes signals, so the agent's signals to the deputy are
+  refused by the kernel, and which handles reparenting only and allows it beneath the root directory (a Landlock layer denies a
+  rename or a link into another directory unless a rule allows it, and a directory that is not beneath the stage's root, such as
+  a disconnected one, stays refused by this layer, as by ADR 0113's terminal layer), so the run's own ruleset decides those as
+  before; the deputy's file rules are unchanged*)
 - The same credentials, namespaces and LSM label.
 
 The delivered file then carries what the kernel path's file would carry: the domain's `TRUNCATE` and
@@ -252,7 +260,7 @@ never by the copied name.
 | FIFO | (A) deputy open on the blocking path. It is counted against the relay ceiling with R21's standby backfill, and blocks as the kernel's open would |
 | socket inode | the deputy's open returns `ENXIO`, the kernel's answer |
 | char device, mem class 1:3/5/7/8/9 (`null`, `zero`, `full`, `random`, `urandom`) | (A) deputy open |
-| tty class (major 4, 5:0 `/dev/tty`, 5:2 `/dev/ptmx`, 136–143 pts) | (A) with `O_NOCTTY` forced. (R) when the agent's call lacks `O_NOCTTY` and the task is a session leader with no controlling tty, the one case where the kernel's open would acquire one. For 5:0, also (R) unless the task's `tty_nr` equals the deputy's. One `/proc/<tid>/stat` read, tty class only |
+| tty class (major 4, 5:0 `/dev/tty`, 5:2 `/dev/ptmx`, 136–143 pts) | (A) with `O_NOCTTY` forced. (R) when the agent's call lacks `O_NOCTTY` and the task is a session leader with no controlling tty, the one case where the kernel's open would acquire one. For 5:0, also (R) unless the task's `tty_nr` equals the deputy's. One `/proc/<tid>/stat` read, tty class only. *Amended 2026-12-24:* 5:0 opened by a task with no controlling terminal is `ENXIO` with no line, where the rules allow the open (note below) |
 | every other char or block device (for example `/dev/net/tun`, whose open uses the opener's netns) | (R) `EACCES`, reason `held-unsupported` |
 | `/proc/<pid>/…` for a pid in the run other than the deputy's own, `self` translated by the walk | (A) deputy open: same domain and credentials, so `ptrace_may_access` answers as it does for the agent. A non-dumpable agent gets `EACCES` where its own thread group would pass, a documented fail-closed divergence |
 | `/proc/<deputy-pid>/…` and `/proc/<deputy-tid>/…` — the open deputy's own thread group | (R) `EACCES`. The deputy runs the walk and the reopen itself, and a process always passes `ptrace_may_access` against its own thread group, so without a guard its own ptrace-gated entries (`mem`, `environ`, `auxv`, `maps`, `fd/N`, `cwd`, `root`, `exe`, `task/*/…`) would be delivered where the agent's own open is refused, the deputy being undumpable (`PR_SET_DUMPABLE 0`). Every pin refuses any lookup into the deputy's own `/proc/<tgid>` tree, or into the `/proc/<tid>` directory procfs keeps at its root for each of the deputy's other threads (a Go program always has several, and those directories have inodes of their own), with the agent's own errno, `EACCES` (`deputyProcDepth`; the numeric deputy pid is not what `self` translates to), the final component an `O_CREAT|O_EXCL` or trailing-slash `O_CREAT` pin names included, and so does a pin that ends inside the tree with no lookup there, through a magic link such as `/proc/self/fd/N` of an `O_PATH` descriptor a run process holds, or an `AT_EMPTY_PATH` descriptor (`landsInDeputyProc`). The tree is found on whatever procfs mount the pin crosses, a second instance or a bind mount of `/proc`, by asking whether the pid directory it hangs from has a `task/<n>` entry for `n` the deputy's tgid as that instance's own `self` names it (`proc_task_lookup` finds a thread id only within the directory's own thread group); a mount of part of a procfs, which the run cannot make, is refused as unsure. The plain world-readable entries (`status`, `stat`, `cmdline`) are refused too, a deliberate over-refusal: never more permissive than the agent's own, and the run has no business reaching the deputy through the gate. The deputy's `/proc/<tgid>` directory *itself*, and a thread's `/proc/<tid>`, reached with no further component, is (A), as the agent's own open of that listable directory is |
@@ -1257,8 +1265,11 @@ built; the 2026-10-05 note near the end says why.
   which pinned the link's target and delivered it where the task's own open fails. The deputy's
   walk now applies both (`followFacts.mayFollow`, in `execWalk` when the walk is the deputy's): the follower's fsuid
   and the sysctl are read once, before the deputy's filter, which allows no read and no getuid (`DeputyPinner`, which
-  `tego __open-deputy` passes to `deputy.Main`). The supervisor's own walks are unchanged: they place a name for a
-  verdict, and a link the kernel will not follow fails the continued syscall. Owners are compared raw; on an idmapped
+  `tego __open-deputy` passes to `deputy.Main`). The supervisor's walks that place a name for a verdict are unchanged: a
+  link the kernel will not follow fails the continued syscall. *Amended 2026-12-23: the supervisor's walk for a request
+  held for a person's answer, which is completed and never continued, applies both too (ADR 0047, amendment of that day);
+  and in either walk a link that ends the folder part of a name is no trailing link (`folderPart`), as in the kernel's.*
+  Owners are compared raw; on an idmapped
   mount the kernel compares mapped ones (a residual). `TestDeputyWalkFollowsLinksAsTheKernelDoes` (a link in `/tmp`
   followed by another uid: EACCES; by its owner, with the sysctl off, or mid-path: followed; it failed with the check
   removed) and `TestFollowFactsMayFollow`; as root, `TestHeldOpenDifferentialAcrossMounts` holds the two refusals and
@@ -1272,7 +1283,8 @@ built; the 2026-10-05 note near the end says why.
   pinned path names (`heldStickyCreate`, `stickyCreate`: the task's fsuid and the sysctl read only when that directory
   is sticky) and answers the kernel's `EACCES` (`TestStickyCreate`; as root the differential's
   `protected_regular_creat` and `protected_fifo_creat`, with the same opens without `O_CREAT` and one of the agent's own
-  file still opened).
+  file still opened). *Amended 2026-12-23: an open held for a person's answer gets the regular file's check before anyone
+  is asked (ADR 0047, amendment of that day).*
 - **A claimed gap, refuted.** D2 compares a later credential change at a root tier per object class, and no held code reads the
   task's credentials. None can happen in a held run: a gate needs `setuid` disabled (`gate requires an
   enforcing tier with io_uring and setuid disabled`), so every task of the run has no_new_privs and no capability, and
@@ -1574,7 +1586,8 @@ reach `allow`" and "with `>= allow`". A kind whose rules can sum to exactly `all
 held`, opens its (D) cells and needs the deputy, as `Evaluate` asks there (`TestGateThresholdBoundaries`
 checks `MayAsk`/`MayEscalate` against `Evaluate` at 49, 50 and 51).
 
-**2026-10-26, a UDP connect that sends nothing stays refused (D6).** Under a
+**2026-10-26, a UDP connect that sends nothing stays refused (D6).** *Amended 2026-12-25: on a socket that can no longer
+send it is made; "A name lookup's address probe" at the end.* Under a
 contract (`net.allow` naming `tcp://chatgpt.com:443`) a Codex run's ledger holds hundreds of refused UDP connects to port
 65535 of the addresses its lookups return: musl's `getaddrinfo` connects a UDP socket to each answer and reads
 `getsockname` to sort them (RFC 6724), and glibc's does the same on the service's port, then disconnects with
@@ -1985,7 +1998,7 @@ filter does not prohibit every profile transition. The hidden-ancestor live regr
 counterexample to trusting equal visible strings. This is an investigation of these interfaces and this
 launch path, not a claim that a future kernel interface or different helper design is impossible.
 
-The project lead's fallback is therefore explicit: `fs.apparmor_assume_root_namespace: true` is a top-level
+The fallback is therefore explicit: `fs.apparmor_assume_root_namespace: true` is a top-level
 contract-only administrator opt-in, off by default. An administrator who establishes root namespace
 visibility externally may accept the hidden-ancestor residual when depth is unreadable. A successfully
 read nonzero or malformed depth still refuses. Every other required fact and full-label comparison
@@ -2503,3 +2516,285 @@ killing or trapping action or the TSYNC flag, so a new filter of that kind is a 
 `sched_getaffinity` (the refresh's call on every host, with or without a `cpu.max`); a control child with no pin and a busy thread is killed within
 1.5 s (so the tripwire fires), and a deputy through `Main`, idle past a second and then served, lives. It failed before the
 change (the first request after the idle second: connection reset) and passes after.
+
+### Attribute changes of a deny_write target are refused without a plane, 2026-12-22
+
+**Before.** D1's row "built-in `deny_write` → mutation or chmod of a target" was built for the mutations only. At
+tier landlock and on tier cgroup's listener (L and C⊘) a chmod, chown, xattr or POSIX ACL change of a target went
+through: the filter notified the chmod family under `record: full` or a write gate only and the other two families
+under a write gate only, and the supervisor's `recordAttr` asked `denyWrite` only where a plane decided the run
+(`Options.PlaneAttrs`). CAPABILITIES said so ("not chmod, chown or xattr changes"), and the coverage table of
+2026-12-21 listed the class as held by the plane alone.
+
+**Now.** At L and C⊘ the supervisor refuses an attribute change at or beneath a `deny_write` target (the built-in set,
+a contract's `fs.deny_write` entries, the built-in refusals of ADR 0113): `EACCES`, one `refused` line under the
+target's rule, op `chmod`, `chown` or `xattr`, under `record: off` too. The cell is (D), as the row's mutations are:
+decided on a copy, disclosed by the same `best_effort` cells (`deny_write/default`, `fs.deny_write`), refused before
+launch under `fs.assurance: kernel`. At C+ and B nothing changes: the plane's hooks decide on the inode.
+
+1. **The filter.** A run whose table has a deny_write set (`agent.RuleTable.ProtectsWrites`, which is every compiled
+   table: the built-in refusals are never absent) notifies the Chmod and Attr families at every record level
+   (`filterOpts.guardAttrs`). The plane's filter leaves them out again where every attribute hook is attached
+   (`path_chmod`, `path_chown`, `inode_setxattr`, `inode_removexattr`, `inode_set_acl`, `inode_remove_acl`), unless
+   `record: full` or a write gate keeps them, so a plane run is notified of what it was notified of before. A plane
+   without the two ACL hooks (a kernel below 6.2, where an ACL is an xattr write) keeps the notifications: the
+   filter builder has no way to tell that kernel from one where the pair failed to attach, and the supervisor's
+   refusal ahead of the plane's is what `record: full` already did.
+2. **The supervisor.** `recordAttr` asks `denyWrite` at every tier. The pathname forms are read and walked as every
+   notified modification is. The descriptor forms (`fchmod`, `fchown`, `fsetxattr`, `fremovexattr`, and the `*at`
+   forms with `AT_EMPTY_PATH`) are decided on the file the task's `/proc/<pid>/fd` link names: a descriptor opened
+   read-only on a target changes its mode as well as a pathname does, and reads of a target are allowed. A
+   descriptor whose link cannot be read (a task that made itself non-dumpable, at tier landlock) is refused under
+   `fd-unreadable` while the table has a deny_write set, as an unreadable pathname is (`denyWrite`) and as a watch of
+   such a descriptor is.
+3. **The model.** `decide.evalAttr` answers refused at or beneath a target at tiers landlock and cgroup too
+   (`compile --test`, the conformance cells `denywrite-ancestors/chmod-git-config`, `chown-bashrc`,
+   `setxattr-profile`, `setfacl-zshrc` and `denywrite-mounted/chmod-on-mounted-tmpfs`, now `all: refused`). An
+   attribute change of a directory above a target stays allowed, as the plane's walk, which starts at the object, has
+   it.
+4. **The record.** A notified attribute change that is allowed is written as every notified modification is: at L and
+   C⊘ a chmod, chown or xattr change is a line under `record: summary` now (allow, named by the write entry that
+   covers it), where it was a line only under `full` (chmod) or a write gate. At C+ and B a run that uses the
+   plane's filter is not notified of them and its record is as before: the plane's refusal has its own line, and
+   an allowed change is a line under `full` (chmod) or a write gate.
+
+**What it does not do, stated.** The decision is on a copy. After CONTINUE the kernel reads the pathname again (a
+sibling thread can rewrite it; a peer can repoint a symlink or swap a directory on the way) and looks the descriptor
+up again (a sibling can `dup2` over it between the supervisor's read of the link and the kernel's use). A hard link
+to a target made before the run is a name no target spells. These are the residuals of the row's other cells, and
+only a plane closes them. An attribute change outside the deny_write set is refused at no tier (`fs.deny_chmod`
+stays absent). Timestamps (`utimensat`) are not notified, as under a write gate.
+
+**What a user must change.** Nothing in a contract. A tool that sets the mode, owner or an xattr of a git hook, a
+git config, a shell startup file or a harness setting inside a write folder now gets `EACCES` at these tiers, as its
+write of the same file does; naming the file in `fs.write` lifts a git or shell target as before (SEMANTICS §2). A
+program that made itself non-dumpable can change no attribute by descriptor in such a run.
+
+**Rejected.** Notifying the pathname forms only (a read-only descriptor of a target is enough to change its mode).
+Refusing every attribute change outside the write entries (no tier does, the plane included; that is the contract
+language's `fs.deny_chmod`, not this row). Reading a kernel version into the filter to drop the notifications on
+planes without ACL hooks.
+
+**Cost.** One supervisor round trip for each `chmod`, `chown` or xattr call of a run no plane decides, which is every
+such run: the built-in refusals are part of every compiled table. Measured with the supervisor's integration harness
+(the real filter, a real Loop, the target's own clock: `BenchmarkAttributeChangeRoundTrip`), the test binary built
+once and the whole set run eight rounds in turn on 4 pinned CPUs, 10,000 calls a case and round, at a machine load
+of 19 to 20 (other builds; no gate running): a notified `fchmodat` took 39.5 µs at its best round, `fchmod` on a
+descriptor 43.2 µs and `fchownat` 43.1 µs (73 to 74 µs on the mean of the rounds), against 1.3 to 2.2 µs for the
+same calls under the plain filter, and against 38.4 µs (mean 62 µs) for the tree's reference notified call,
+`BenchmarkSeccompNotifyRoundTrip`, in the same rounds. An attribute change so costs what any notified call costs,
+1.03 to 1.13 times the reference at best. A quiet-machine figure is owed: the machine was not below load 19 on the
+night this was measured, and the reference's earlier measurement, 40.97 and 40.28 µs on 4 pinned CPUs (ADR 0023,
+the FD-MID C6 rest and C7 note), was taken on a shared machine too. For the size of it in a run, Step 2's workload:
+`tar xpf` of 10,000 files with modes to restore makes about 10,100 mode changes, 0.4 s at the best figure above;
+Step 2 measured 586 ms for those calls under a write gate, in a real run at load 7 to 9.
+
+**As built.** `pkg/spec/agent` (`RuleTable.ProtectsWrites`), `internal/runtime/enforce/landlock`
+(`filterOpts.guardAttrs`, `planeSkip.attrs`), `internal/runtime/supervisor` (`recordAttr`), `internal/policy/decide`
+(`evalAttr`). Tests: `TestDenyWriteSetNotifiesTheAttributeFamilies`, `TestPlaneFilterLeavesAttributeChangesToItsHooks`,
+`TestAttributeChangeOfADenyWriteTargetIsRefusedWithoutAPlane` (every form, both tiers, summary and off),
+`TestAttributeChangeByAnUnreadableDescriptorIsRefused`, `TestAttributeChangeOfTegosOwnFoldersIsRefused`,
+`TestEvaluateAttr`, and on a real kernel `TestIntegrationAttributeChangeOfADenyWriteTarget` (under the filter
+without the notifications the kernel makes every change the test tries). A guest run as root on 6.17 with `bpf` in
+the LSM list held the five cells on every axis: the supervisor's line at tier landlock and on the listener, the
+plane's for the chown, xattr and ACL cells where a plane decides. Not run: a plane on a kernel below 6.2.
+`TestIntegrationOwnStateRuntimeParentIsRestored` changed with it: an agent's chmod of `$XDG_RUNTIME_DIR/tego` is
+refused now, and the run's end still gives back a mode that was taken all the same.
+`TestRootRunsCannotTakeTheKeptHelperSlots` (the root suites) changed in the same way: its agent's chmod of
+`/run/user/<uid>/tego` and of `slots/` in it is refused, one `refused` line each under `builtin.tego_surface`, and
+the test takes both modes itself for the person's check to give back. Run as root in a guest on 6.17 with `bpf` in
+the LSM list, it passed at tier landlock and at tiers cgroup and bpflsm with their planes; on a build whose
+supervisor refuses an attribute change only where a plane decides, its two tier-landlock cases failed (the agent's
+chmod went through, with an `allow` line). Not run: that test at tier cgroup on the fanotify listener, which it has
+no case for.
+
+### A mkdir of a name that is there already answers EEXIST, 2026-12-23
+
+**Before.** The supervisor decides a `mkdir` on the name alone. A program that makes sure of a folder it needs
+(`mkdir -p`, Node's recursive `mkdir`) calls `mkdir` first and goes on at `EEXIST`. For a folder the run may not write
+it got `EACCES` and a `refused` line in place of that, so an agent stopped at a folder it had, or its record held
+refusals of actions that change nothing.
+
+**Now.** Where the rules refuse a `mkdir` and the name is there, the supervisor answers `EEXIST` and writes no line, in
+every enforcing run, at every tier and for every agent. The kernel's own order is the same: `filename_create` looks the
+name up and answers `EEXIST` before it asks for any permission, so without the supervisor the call would end so under
+Landlock and under a plane too. A name that is not there is refused and recorded as before. `/` and a path that ends in
+`.` or `..` count as there when they lead to a folder; a last name that is a symbolic link counts as there, followed or not.
+
+**What it tells the program.** What its own `stat`, which no rule decides, tells it already. The look is made with the
+task's own credentials, root and working folder, so a name in a folder the task may not search stays `EACCES`. Credentials
+do not decide who may look into another process's `/proc` entries (`cwd`, `root`, `fd/N`, `fdinfo`): the kernel asks
+Landlock and the other security modules too, and the supervisor runs outside the run's Landlock domain. So a name behind
+the entries of a process other than the task's own, or such a process's folder itself, is not looked at: the call is
+decided and recorded as before this note, there or not, also where the task could have looked (a child of its own). R16b's
+walk of an exec calls the same steps unsure.
+
+**The cell is (R).** The answer is an errno, never CONTINUE, so the call makes nothing whatever the task changes between the
+look and the answer. At worst the program reads `EEXIST` for a folder that was there a moment before.
+
+**What a user must change.** Nothing in a contract. A count of refusals no longer holds these.
+
+**Not changed.** `symlink`, `link` and `mknod` answer in the same order in the kernel; nothing met them, and they are still
+refused by the name. A live block, and a gate that alone refuses the name, still refuse it. An observe run decides as
+before, and `tego compile --test`, which looks at no machine, still says a `mkdir` there is refused.
+
+**As built.** `internal/runtime/supervisor` (`mkdirOfWhatIsThere`, `NameExists`, `walkOwn`). Tests:
+`TestMkdirOfWhatIsThereIsTheKernelsAnswer`, `TestMkdirThroughAnotherProcessStaysRefused`,
+`TestMkdirOfWhatIsThereLeavesABlockAndAnObserveRun`.
+
+### A TRACEME asked of a parent outside the run is refused without a plane, 2026-12-22
+
+**Before.** Landlock's ptrace scope keeps a process of a run from attaching to one outside it, and admits the other
+direction: `ptrace(PTRACE_TRACEME)` makes the caller's parent its tracer, and a confined child may ask an unconfined
+parent. Only the decision plane's `ptrace_traceme` hook refused that (ADR 0024's control hooks), so at L and C⊘ the
+run's first process could make the launcher its tracer, and an orphan the subreaper above the run: a process that
+asked for no tracee then has that task's stops reported to its waits.
+
+**Now.** Every enforcing run's filter notifies `ptrace` when its request is `PTRACE_TRACEME` and no other ptrace
+call (`filterOpts.traceme`, `tracemeTest`: the request is a scalar, compared on both halves), and the supervisor
+continues it when the caller's parent is a process of the run and refuses it otherwise: `EACCES`, the plane's errno
+for the same request, and the plane's line, a `refused` line of op `ptrace_traceme` under rule `process-scope`
+naming the parent. The plane's filter leaves the notification out where its `ptrace_traceme` hook is attached.
+
+**The cell is (D).** The parent is the one `/proc/<pid>/stat` names when the supervisor reads it. A parent in the run
+that exits between that read and the kernel's own leaves the caller reparented to the subreaper outside the run,
+which the decision did not see. Only the plane's hook, which reads the parent in the call, closes that.
+
+**What a user must change.** Nothing in a contract. A debugger inside the run keeps working: its child asks a parent
+in the run. A program that calls `PTRACE_TRACEME` as the run's first process, or after its parent in the run has
+exited, now gets `EACCES` at every tier; at the plane tiers it already did. A run whose cgroup the supervisor does
+not know refuses every TRACEME, as it refuses a resource-limit change of another process.
+
+**As built.** `internal/runtime/enforce/landlock` (`tracemeTest`, `planeSkip.traceme`),
+`internal/runtime/supervisor` (`handleTraceme`). Tests: `TestFilterNotifiesTracemeAlone`,
+`TestPrepareInstallsTheTracemeArm`, `TestTracemeOfAParentOutsideTheRunIsRefused`; the conformance cells
+`control/traceme-own-parent` (allowed on every axis) and `control/traceme-outside` (`all: refused process-scope`),
+which the same guest run held on every axis: the supervisor's line at tier landlock and on the listener, the plane's
+where one decides.
+
+### An open of /dev/tty by a task with no terminal answers ENXIO, 2026-12-24
+
+**Before.** `/dev/tty` names the controlling terminal of the task that opens it, so D4 delivers a held open of it only
+where the task's terminal is the deputy's. A task with none was refused, `EACCES` and a line with the rule
+`held-unsupported`, in a run started on a terminal, and in any run where the task leads its session and its call lacks
+`O_NOCTTY`. In the case left over the deputy's open failed and gave `ENXIO`, with a line that it did not complete. A
+shell opens `/dev/tty` at its start to find its terminal. Pi starts each command's shell in a session with none, so each
+command of a Pi run added a refusal that says nothing about the rules.
+
+**Now.** A held open of `/dev/tty` that the rules allow, by a task with no controlling terminal, answers `ENXIO` and
+writes no line, for every agent and at every tier where the supervisor holds the open. It is the kernel's own answer
+(`tty_open_current_tty`), a session leader's open without `O_NOCTTY` included: `/dev/tty` never gives a task a terminal.
+
+**What the rules refuse stays refused.** The floors and the gate are asked first, as the kernel asks its permission
+checks before the driver. An open with no write entry for `/dev/tty`, or one the gate refuses, is `EACCES` with its line.
+Such an open of a task with no terminal had the rule `held-unsupported` too, and now has the one that refuses it
+(`unmatched`, `gate.rules[...]`). An open the gate would ask a person about answers `ENXIO` with no question.
+
+**Whose terminal.** The `tty_nr` of the task the notification is from, read from its `/proc/<tid>/stat`, and the
+notification is asked for again after the read, so a number read of another task that took the id is never used. Where
+the file cannot be read the refusal of before stands.
+
+**The cell is (R).** The answer is an errno, never CONTINUE and never a descriptor. A task that gains a terminal between
+the read and the answer reads `ENXIO` once more than it had to, and may ask again.
+
+**What a user must change.** Nothing in a contract. A count of refusals no longer holds these.
+
+**Not changed.** A task with a terminal: the deputy's is delivered, any other is refused. `/dev/ptmx`, the consoles and
+the `pts` devices. An open the supervisor does not hold.
+
+**As built.** `internal/runtime/supervisor` (`heldTTY`, `heldPlan.noTTY`). Tests: `TestTheTerminalOfATaskThatHasNone`,
+`TestTheTerminalQuestionIsAskedOfALiveTask`.
+
+### A name lookup's address probe is made on a socket that cannot send, 2026-12-25
+
+**Before.** The note of 2026-10-26: a UDP connect no entry names was refused, whatever its port. A name lookup connects
+a UDP socket to each address it got and reads which source address the kernel chose (RFC 6724). With every probe
+refused it cannot tell an address with a route from one without, so glibc and musl put IPv6 first on a machine with no
+IPv6 route, and a program that tries only the first address fails. Each lookup left refusals of things nobody tried to
+reach.
+
+**Now.** A UDP connect to port 0 (glibc's, when the program names no service), 9 (Go's) or 65535 (musl's) that is refused
+only because no entry names it is made for the agent, on the relay's duplicate of its socket, after the socket was
+shut for sending and for receiving. The agent gets the kernel's own result. The line is `allow`, rule `net.lookup-probe`.
+
+**The service's own port.** glibc probes on the service's port when the program names one, as nearly every program does
+(`getaddrinfo("www.example.com", "443")`). So a UDP connect to an address and port that an entry of `net.allow` or
+`net.ask` names for TCP is a probe too, on a socket shut in the same way. Refused, it made every lookup of an allowed
+name put its IPv6 addresses first on a machine with no IPv6 route, and a host the rules ask about was asked about once
+for each of them before the one that works. A port no entry names at that address stays refused.
+
+**Why the reason of 2026-10-26 holds and is met.** It was that the connect is the only decision such a socket gets, so
+admitting it admits every later datagram. That is still so of a socket that can send. Here `shutdown(SHUT_WR)` comes
+first, on the open file description that every duplicate, every child and every receiver of the descriptor shares. The
+kernel has no call that takes it back, and every later send fails with `EPIPE`, also after a reset with `AF_UNSPEC`,
+another connect or `IPV6_ADDRFORM`. Nothing is widened: no datagram can reach an address the rules do not name,
+and none from it reaches the agent (step 6).
+
+**The order.** (1) The socket's domain (`AF_INET`, `AF_INET6`), type (`SOCK_DGRAM`) and protocol (`IPPROTO_UDP`) are read
+from the socket. (2) It has no local port: a socket that sent, was bound or is connected has one, and it is the agent's
+to use, so its sending side is not touched. (3) Its send queue is empty. (4) The shutdown; `ENOTCONN` is the kernel's
+answer for an unconnected socket, whose flag is set all the same. (5) The send queue is still empty. (6) A socket
+filter that drops every datagram that comes, locked, and read back. (7) The connect. Any other answer, one that cannot be
+read among them, is the refusal of before, with its words.
+
+**Why the queue is asked.** The kernel looks at the shutdown flag where it allocates a datagram's first buffer, and only
+there. A datagram that already waits on the socket (`UDP_CORK`, `MSG_MORE`) is therefore not held by the flag, and an
+IPv4 connect gives it the connected address. Step 5 holds this: the shutdown and a send take the same socket lock, so a
+socket whose queue is empty after the shutdown stays empty. In a run that decides datagrams the supervisor refuses such
+a send before (`datagram-corked`); the queue is asked because a socket can come from outside the run's own calls. Held
+by `TestIntegrationCorkedDataNeverReachesTheProbesAddress`, `TestIntegrationTheQueueIsReadAfterTheShutdown`,
+`TestIntegrationCorkingRacesTheProbe` and the conformance cell `net/probe-udp-undeclared`, each with a receiver at the
+address that must get nothing.
+
+**The two attempts tried hardest.** Data corked for a named address before the probe, on IPv4, IPv4-mapped and IPv6
+sockets, with and without a reset, and from a second thread during the probe: above. The same socket taken to a named
+address after the probe, through a duplicate and a descriptor passed over a unix socket: every send is `EPIPE`
+(`TestIntegrationAProbedSocketCanNeverSend`, whose control sockets reach both receivers).
+
+**The root tiers.** There the run's own connect4/6 decide the relayed connect on the agent's socket, and no row admits
+its address. After step 6 the supervisor asks for the one-shot credit an approved connect gets (`Handle.GrantProbe`): one
+connect, keyed by run, generation, socket cookie, protocol, port and the address in its sockaddr's own family, for a second at
+most, withdrawn once the relay returned. The agent can take it with a datagram to the same place on the same socket, which
+sends nothing (`EPIPE`) and leaves the probe refused. No other socket can take it, and a connect the agent makes by another
+way, an io_uring ring's, stays refused. The kernel programs are unchanged. A later send on an IPv6 socket connected to an
+IPv4 address meets their sendmsg4 before the shutdown: `EPERM`. Where no credit can be had the probe is refused as before.
+Under `net.limits.connections` the probe's socket counts while it is open, as every connected UDP socket does.
+
+**What stays refused.** Any other port or address. TCP, UDP-Lite, ping and raw sockets. A live block of the address, a
+deny, a `models:` guard, a gate, a source route. An observe run changes nothing and shuts nothing. An entry with no
+protocol names UDP too, so a connect it allows is made and one it asks about is asked, as before: the program may mean to
+talk to it. `tcp://` before a host to ask about keeps its lookups from asking.
+
+**What a socket keeps.** Its local port, which the lookup reads, and nothing else: it neither sends nor receives a
+datagram. Without step 6 a host that sends from its own port 9 or 65535 would reach a run that has no other socket to
+hear on. The kernel runs a socket's filter before it queues a UDP datagram, on every path (read in 5.14, 6.1 and 6.17),
+and `SO_LOCK_FILTER` holds against a detach, another filter of either kind and an unlock. Another thread can put its own
+filter there until the lock, so the program is read back after it and only that reading counts. This also lets a socket
+that was made ready before pass again. Held by `TestIntegrationAProbedSocketHearsNothing`,
+`TestIntegrationAProbedSocketsFilterIsTheOneRead` and `TestIntegrationSwappingTheFilterRacesTheProbe`.
+
+**What stays open: ICMP errors.** An ICMP error is no UDP datagram and passes no socket filter, and with `IP_RECVERR`
+(`IPV6_RECVERR`) set the socket's error queue also gives the agent the bytes the error quotes (`__udp4_lib_err` and
+`ip_icmp_error`, the same in 5.14, 6.1 and 6.17). So somebody who can forge an ICMP error for this socket, which takes
+its local address and port and the address and port the agent probed, can hand bytes to a run that has no network
+permission. It is not closed because the agent can set the option again after the relay, and the kernel has nothing that
+locks it as `SO_LOCK_FILTER` locks the filter.
+
+**What a reader of an older record sees.** Refusals, rule `unmatched`, of UDP connects to these ports. They are not
+rewritten. The receipt's headline, the closing line and the dashboard's verdict count them apart, as "address lookups
+that sent nothing" (`syslookup.LookupAttempt`). They count one only where the record is certain that it was a UDP connect
+and no datagram, and no total of `--json` changes.
+
+**A refused address of an allowed name's port.** The line also says when none of Tego's lookups of the names allowed on
+that port returned the address (`what`). The refusal is right, but it looked like a rule that does not work. The names are
+the contract's own, and the agent reads them in its reason.
+
+**What a program meets.** A program that connects a UDP socket to one of these ports to send there gets the connect, and
+`EPIPE` at its first send, where it had `EACCES` at the connect. It names the address in `net.allow` as before.
+
+**As built.** `internal/runtime/supervisor` (`relayLookupProbe`, `shutBothWays`), `agent.LookupProbeRule`; readers:
+`syslookup.NoPlace`, `internal/check/learn` (`isRouteProbe`). With a real glibc:
+`TestIntegrationGetaddrinfoSortsAsWithoutTego`; at the root tiers `TestRootLookupProbe` and, on each kernel,
+`TestNetLookupProbeOnRealKernel`. glibc asks two addresses on one socket and resets it with `AF_UNSPEC`
+between them, which clears the local port, so step 2 passes. A library that did not reset would have its second probe
+refused as before.

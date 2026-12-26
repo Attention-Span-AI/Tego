@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/attention-span-ai/tego/internal/platform/dns"
+	"github.com/attention-span-ai/tego/internal/platform/proc"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
@@ -69,6 +71,15 @@ type fakeKernel struct {
 	// udpCorked is what UDPCorked answers (a UDP socket with UDP_CORK set), and udpCorkedErr fails the read.
 	udpCorked    bool
 	udpCorkedErr error
+	// A lookup probe's socket (shutBothWays): its local port, what each read of its send queue answers in order
+	// (sendQueues), what the shutdown and the filter answer, and sockSteps, the order those calls and the connects were
+	// made in.
+	localPort    int
+	localPortErr error
+	sendQueues   []int
+	shutErr      error
+	dropErr      error
+	sockSteps    []string
 	// sendHook, when set, runs at the start of every SendToRaw, outside mu, so a test can hold a relayed send in
 	// flight while the loop handles another notification.
 	sendHook func()
@@ -91,7 +102,24 @@ type fakeKernel struct {
 	pidfdOpenedFor []int
 	// signalled records every SignalPidFD: the pidfd, the signal, and how many responses preceded it.
 	signalled []pidfdSignal
-	sendErrno error
+	// onSignal runs before each signal through a pidfd, with the pid it was opened for, and onOpen after each pidfd is
+	// opened; interruptible is a listener without WAIT_KILLABLE_RECV.
+	onSignal      func(pid int)
+	onOpen        func(pid int)
+	pidfdPid      map[int]int
+	interruptible bool
+	// creds, sessions, taskState and taskFlags are what Creds and Stat answer per task: taskCreds, session 0, a sleeping
+	// task and no flags where they say nothing. dead are the processes ProcCgroup and ProcPgrp know and no cgroup.procs lists.
+	// cgroupProcsErr fails CgroupProcs, and onProcs runs before each of its reads, under mu, with the count of them.
+	creds          map[int]sys.TaskCreds
+	sessions       map[int]int
+	taskState      func(tid int) byte
+	taskFlags      map[int]uint32
+	dead           map[int]bool
+	cgroupProcsErr error
+	onProcs        func(reads int)
+	procsReads     int
+	sendErrno      error
 	// tgidReads counts Tgid calls, the /proc/<tid>/status reads tgidOf's cache saves.
 	tgidReads int
 	// sendFails and idValidFails fail the next Send or ID_VALID calls, one error each, in order;
@@ -221,6 +249,9 @@ type fakeKernel struct {
 	// notification, as an agent racing its own syscall can.
 	realWalks bool
 	afterWalk func()
+	// afterReadV, when set, runs after each ReadMemV with the count of them so far: a test changes the target's memory
+	// between two reads of one notification, as a second thread of the task can.
+	afterReadV func(reads int)
 	// goneOnSend has an answered notification's id read gone from then on, as the kernel's does once
 	// SECCOMP_IOCTL_NOTIF_SEND took the answer: a walk made after the answer cannot vouch for the task.
 	goneOnSend bool
@@ -228,9 +259,13 @@ type fakeKernel struct {
 	// stays out of every test that does not ask for it. scanned counts the scans.
 	scans   map[string]dirScan
 	scanned int
-	// finalLinks answers FinalIsLink, and finalStats counts its calls.
-	finalLinks map[string]bool
-	finalStats int
+	// finalLinks answers FinalIsLink, finalLinkErrs fails it for a name, and finalStats counts its calls.
+	finalLinks    map[string]bool
+	finalLinkErrs map[string]error
+	finalStats    int
+	// missing answers Missing, which calls onMissing first.
+	missing   map[string]bool
+	onMissing func()
 	// finalDirs answers FinalIsDir, finalDirErrs fails it for a name, and dirStats counts its calls.
 	finalDirs    map[string]bool
 	finalDirErrs map[string]error
@@ -439,6 +474,12 @@ func (f *fakeKernel) ReadMemV(pid int, segs []memSeg, buf []byte) (int, error) {
 			break
 		}
 	}
+	if f.afterReadV != nil {
+		f.mu.Lock()
+		reads := f.memReadVs
+		f.mu.Unlock()
+		f.afterReadV(reads)
+	}
 	return off, nil
 }
 
@@ -533,6 +574,50 @@ func (f *fakeKernel) pgrpLocked(pid int) (int, error) {
 	return 0, unix.ESRCH
 }
 
+func (f *fakeKernel) CgroupProcs(cgroup string) ([]int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.cgroupProcsErr != nil {
+		return nil, f.cgroupProcsErr
+	}
+	f.procsReads++
+	if f.onProcs != nil {
+		f.onProcs(f.procsReads)
+	}
+	var pids []int
+	for pid, at := range f.cgroups {
+		if (at == cgroup || strings.HasPrefix(at, cgroup+"/")) && !f.dead[pid] {
+			pids = append(pids, pid)
+		}
+	}
+	slices.Sort(pids)
+	return pids, nil
+}
+
+func (f *fakeKernel) Stat(tid int) (proc.Stat, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	pid := tid
+	if t, ok := f.tgid[tid]; ok {
+		pid = t
+	}
+	g, err := f.pgrpLocked(pid)
+	st := proc.Stat{PID: tid, State: 'S', Pgrp: g, Session: f.sessions[pid], Flags: f.taskFlags[tid]}
+	if f.taskState != nil {
+		st.State = f.taskState(tid)
+	}
+	return st, err
+}
+
+func (f *fakeKernel) Creds(tid int) (sys.TaskCreds, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c, ok := f.creds[tid]; ok {
+		return c, nil
+	}
+	return f.taskCreds, f.taskErr
+}
+
 // ProcessGroups scans the fake's pids through groupsOf, the scan sysKernel runs over /proc.
 func (f *fakeKernel) ProcessGroups() (map[int][]int, error) {
 	f.mu.Lock()
@@ -586,13 +671,23 @@ func (f *fakeKernel) OpenPidFD(pid int) (int, error) {
 	f.pidfdOpenedFor = append(f.pidfdOpenedFor, pid)
 	f.openFDs++
 	f.nextFD++
+	if f.pidfdPid == nil {
+		f.pidfdPid = map[int]int{}
+	}
+	f.pidfdPid[f.nextFD] = pid
 	return f.nextFD, nil
 }
 
 // OpenPidFDProcess is the fallback a kernel below 6.9 forces: a process-scoped pidfd, which the real
 // one only accepts for a thread-group leader. The fake models exactly that in OpenPidFD's leadersOnly
 // branch, so the two share one implementation and a test can watch which id each was asked for.
-func (f *fakeKernel) OpenPidFDProcess(pid int) (int, error) { return f.OpenPidFD(pid) }
+func (f *fakeKernel) OpenPidFDProcess(pid int) (int, error) {
+	fd, err := f.OpenPidFD(pid)
+	if err == nil && f.onOpen != nil {
+		f.onOpen(pid)
+	}
+	return fd, err
+}
 
 // pidfdSignal is one SignalPidFD call; afterResponses is how many answers the loop had sent by then.
 type pidfdSignal struct {
@@ -603,10 +698,18 @@ type pidfdSignal struct {
 
 func (f *fakeKernel) SignalPidFD(pidfd int, sig unix.Signal) error {
 	f.mu.Lock()
+	pid := f.pidfdPid[pidfd]
+	f.mu.Unlock()
+	if f.onSignal != nil {
+		f.onSignal(pid)
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.signalled = append(f.signalled, pidfdSignal{pidfd: pidfd, sig: sig, afterResponses: len(f.responses)})
 	return nil
 }
+
+func (f *fakeKernel) WaitKillable() bool { return !f.interruptible }
 
 func (f *fakeKernel) SameFiles(a, b int) (bool, error) {
 	f.mu.Lock()
@@ -675,9 +778,47 @@ func (f *fakeKernel) Connected(fd int) bool {
 	return f.connected
 }
 
+func (f *fakeKernel) LocalPort(int) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sockSteps = append(f.sockSteps, "port")
+	return f.localPort, f.localPortErr
+}
+
+// SendQueue answers the reads in order from sendQueues, then 0; an entry below 0 fails its read.
+func (f *fakeKernel) SendQueue(int) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sockSteps = append(f.sockSteps, "queue")
+	if len(f.sendQueues) == 0 {
+		return 0, nil
+	}
+	n := f.sendQueues[0]
+	f.sendQueues = f.sendQueues[1:]
+	if n < 0 {
+		return 0, unix.EINVAL
+	}
+	return n, nil
+}
+
+func (f *fakeKernel) ShutSend(int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sockSteps = append(f.sockSteps, "shut")
+	return f.shutErr
+}
+
+func (f *fakeKernel) DropReceived(int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sockSteps = append(f.sockSteps, "drop")
+	return f.dropErr
+}
+
 func (f *fakeKernel) ConnectRaw(fd int, sa []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.sockSteps = append(f.sockSteps, "connect")
 	f.connects = append(f.connects, append([]byte(nil), sa...))
 	return f.connectErr
 }
@@ -1082,7 +1223,8 @@ func (f *fakeKernel) ScanDir(dir string) (dirScan, error) {
 	return s, nil
 }
 
-// FinalIsLink is the fake final-name stat: a name in links is a symlink.
+// FinalIsLink is the fake final-name stat: a name in finalLinks is a symlink, and one in finalLinkErrs cannot be
+// looked at.
 func (f *fakeKernel) FinalIsLink(p string) (bool, error) {
 	if f.realWalks {
 		return sysKernel{}.FinalIsLink(p)
@@ -1090,8 +1232,24 @@ func (f *fakeKernel) FinalIsLink(p string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.finalStats++
+	if err, ok := f.finalLinkErrs[p]; ok {
+		return false, err
+	}
 	_, ok := f.finalLinks[p]
 	return ok, nil
+}
+
+// Missing is the fake stat of a name no file has: one in missing.
+func (f *fakeKernel) Missing(p string) bool {
+	if f.onMissing != nil {
+		f.onMissing()
+	}
+	if f.realWalks {
+		return sysKernel{}.Missing(p)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.missing[p]
 }
 
 // FinalIsDir is the fake final-name stat: a name in finalDirs is a directory.

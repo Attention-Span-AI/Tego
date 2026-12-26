@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package backend
 
@@ -39,8 +39,8 @@ const (
 	// row is how the run's record says so.
 	CapUnixAbstractScope Capability = "net.unix_abstract_scope"
 	// CapChmodDeny is a chmod refused under the contract's write rules. Only tier 3's path_chmod hook can: no
-	// Landlock ABI has a chmod right, tier 1's filter does not notify chmod and fanotify has no permission
-	// event for it. Last, so no earlier row's index moves (R23).
+	// Landlock ABI has a chmod right, the supervisor asks the deny_write set about a chmod, not the write entries,
+	// and fanotify has no permission event for it. Last, so no earlier row's index moves (R23).
 	CapChmodDeny Capability = "fs.deny_chmod"
 	// Appended destination admission rows preserve earlier ledger indices.
 	CapTCPDestinationKernel  Capability = "net.tcp_destination_kernel"

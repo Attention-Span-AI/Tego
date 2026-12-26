@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # shellcheck shell=bash
 #
 # Sourced by pydeps.sh and overhead/run.sh: fetch pip's bootstrapper at a pinned commit and refuse it unless its

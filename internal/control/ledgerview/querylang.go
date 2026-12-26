@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -20,10 +20,10 @@ import (
 //	kind:change
 //
 // A word is a literal substring, like the plain search (Filter.Text). A leading - leaves out what the token names
-// (kind, verdict, prog, rule, host, run, agent, target and words). The same key twice means either value (kind:exec
+// (kind, verdict, prog, rule, path, host, run, agent, target and words). The same key twice means either value (kind:exec
 // kind:net); kind:change is not a ledger kind: no line matches it. It asks the Logs page for the rule changes (a
-// change, an undo, a new rules file), and with another kind named it asks for both. pid, path, source, since, until and after take one value, the last given. prog is the program the line's
-// process was running (program.go), by name (prog:curl) or by path (prog:/usr/bin, prog:~/bin/tool, read as path: reads one). target is what a By target group is named by (TargetKey): the one spelling of a path or host the lines naming it share. path is a path and what is under it, whole names only: path:/a/b holds /a/b/c,
+// change, an undo, a new rules file), and with another kind named it asks for both. pid, path, source, since, until and after take one value, the last given (each -path: is left out). prog is the program the line's
+// process was running (program.go), by name (prog:curl) or by path (prog:/usr/bin, prog:~/bin/tool, read as path: reads one), and on a refused start also the one it tried. target is what a By target group is named by (TargetKey): the one spelling of a path or host the lines naming it share. path is a path and what is under it, whole names only: path:/a/b holds /a/b/c,
 // not /a/bc (Filter.PathPrefix). A key the language does not know stays a word,
 // so text such as unix:/run/x or http://host is searched as written, except a mistyped key (verdit:refused, program:curl),
 // which is an error that names the key it looks like. A bare AND between two terms changes nothing (every term must
@@ -41,7 +41,7 @@ type Token struct {
 // The query keys, and the ones a leading - can negate.
 var (
 	queryKeys   = []string{"kind", "verdict", "pid", "prog", "rule", "path", "host", "run", "agent", "source", "since", "until", "after", "target", "step"}
-	negatedKeys = []string{"kind", "verdict", "prog", "rule", "host", "run", "agent", "target"}
+	negatedKeys = []string{"kind", "verdict", "prog", "rule", "path", "host", "run", "agent", "target"}
 )
 
 // verdictWords maps what a person may type for a verdict to the verdict Logs counts (verdictOf).
@@ -345,7 +345,7 @@ func example(key string) string {
 // apply adds token t to f.
 func apply(f *Filter, t Token, now time.Time, loc *time.Location) error {
 	if t.Neg && t.Key != "" && !slices.Contains(negatedKeys, t.Key) {
-		return fmt.Errorf("-%s: cannot be left out; only kind, verdict, prog, rule, host, run, agent, target and words can", t.Key)
+		return fmt.Errorf("-%s: cannot be left out; only kind, verdict, prog, rule, path, host, run, agent, target and words can", t.Key)
 	}
 	add := func(pos, neg *[]string, v string) {
 		if t.Neg {
@@ -397,7 +397,11 @@ func apply(f *Filter, t Token, now time.Time, loc *time.Location) error {
 		}
 		f.PID = n
 	case "path":
-		f.PathPrefix = t.Value
+		if t.Neg {
+			f.Not.Paths = append(f.Not.Paths, t.Value) // each one is left out, where only the last one asked for counts
+		} else {
+			f.PathPrefix = t.Value
+		}
 	case "source":
 		f.Source = strings.ToLower(t.Value)
 	case "since", "until":
@@ -560,7 +564,7 @@ func (f Filter) And(g Filter) Filter {
 	n.Kinds, n.Verdicts, n.Rules = cat(f.Not.Kinds, g.Not.Kinds), cat(f.Not.Verdicts, g.Not.Verdicts), cat(f.Not.Rules, g.Not.Rules)
 	n.Hosts, n.Runs, n.Agents = cat(f.Not.Hosts, g.Not.Hosts), cat(f.Not.Runs, g.Not.Runs), cat(f.Not.Agents, g.Not.Agents)
 	n.Words, n.Programs = cat(f.Not.Words, g.Not.Words), cat(f.Not.Programs, g.Not.Programs)
-	n.Targets = cat(f.Not.Targets, g.Not.Targets)
+	n.Targets, n.Paths = cat(f.Not.Targets, g.Not.Targets), cat(f.Not.Paths, g.Not.Paths)
 	out.HideSys, out.OnlyRefus, out.Facets = f.HideSys || g.HideSys, f.OnlyRefus || g.OnlyRefus, f.Facets || g.Facets
 	out.HideNoise = f.HideNoise || g.HideNoise
 	out.none = out.none || f.none || g.none

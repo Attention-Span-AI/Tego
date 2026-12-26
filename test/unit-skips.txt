@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # The skips CI's unit step allows (scripts/skipgate.sh): `go test ./...` with no tags, as the runner user, in
 # its systemd user manager. Any other skip fails the step, so a test that quietly stops running is noticed
@@ -13,10 +13,12 @@ internal/platform/sys TestExecveGainHelper # helper process for TestExecveAfterC
 internal/platform/sys TestKernelWithoutPidfdThreadHelper # helper process for TestKernelWithoutPidfdThread
 internal/platform/sys TestPidfdSignalBlockedThreadHelper # helper process for TestPidfdSendSignalTargetsTheThreadGroup
 internal/runtime/mcprelay TestHolderHelper # helper process for TestRealProcsTellAHiddenProcessFromOneThatHoldsNothing
+internal/runtime/launch TestSignalScopeReparentHelper # helper process for TestSignalScopeLayerKeepsReparenting (it applies the open deputy's signal-scope layer to itself, so it runs in a child of the test)
 internal/platform/sys TestInheritedHelper # helper process for TestInheritedKinds, TestInheritedSealed and TestInheritedRefusesStdio (Inherited's seal needs a process that made no owner)
 internal/platform/sys TestCloseInheritedFromHelper # helper process for TestCloseInheritedFrom
 internal/platform/sys TestMakeUndumpableHelper # helper process for TestMakeUndumpable (a process that made itself undumpable, looked at from outside)
 internal/scan TestUndumpableScanHelper # helper process for TestScanSaysAnUndumpableProcessIsUnreadable (a launcher that made itself undumpable, looked at by the scan)
+pkg/spec/agent TestProbeSweepPart # helper process for TestProbeSweep (each sweeps its share of the fixtures: the probes a case fails are the whole process's)
 internal/platform/peer TestSelfInANamespaceOfItsOwnHelper # helper process for TestSelfInANamespaceOfItsOwn (the run-membership rule inside a cgroup namespace of its own)
 internal/testutil TestNoFDLeakChild # TestNoFDLeakFailsOnALeak's child
 internal/testutil TestLeakChild # TestLeakCheckMainFailsOnALeak's child
@@ -31,6 +33,7 @@ internal/control/web TestHelperLockHolder # helper process that holds a run's lo
 internal/control/ledgerview TestHelperLockHolder # helper process that holds a run's lock as the stand-in launcher for the live-state tests (a killed launcher's run reads lost)
 internal/runtime TestOtherCgroupNamespaceRefusedHelper # helper process for TestOtherCgroupNamespaceRefused (an answer from a cgroup namespace of its own)
 internal/runtime TestUndumpableAnswerHelper # helper process for TestUndumpableOperatorIsServedAnAgentIsNot (an answer from a process that made itself undumpable, as the dashboard does)
+internal/rulefile TestWithoutOpenat2Helper # helper process for TestWithoutOpenat2 (the rule journal's tests where a seccomp filter refuses openat2)
 internal/setup TestWithoutOpenat2Helper # helper process for TestWithoutOpenat2 (the setup tests where a seccomp filter refuses openat2)
 
 # Root only; CI's root-suites job runs them as root.
@@ -39,6 +42,8 @@ internal/cli TestOwnLogRefusesADirectorySwappedInAfterItsMkdir # needs root: the
 internal/cli TestUninstallRealEnvironmentIsRefusedInATestBuild # a product build (no tegotesthooks tag) has no guard to test: the real uninstall would run on the real home, so the test exercises the guarded build and skips otherwise; the tegotesthooks step runs it
 internal/doctor TestTestHookWithoutAProbeCgroup # reaching the attach step needs a program the kernel loaded, so root
 internal/runtime/enforce/landlock TestRootMissingWriteDirIsTheDroppedUsers # needs root to create a directory as another uid
+internal/runtime/enforce/landlock TestRootProjectTempIsTheDroppedUsers # needs root to make the temporary folder as another uid
+internal/runtime/enforce/landlock TestRootTempDirIsMadeOnlyWhereTheAgentCouldMakeIt # needs root to make TMPDIR's folder as another uid
 internal/runtime/supervisor TestDeputyWalkRefusesItsOwnProcOnEveryMount # needs root: mounts a procfs instance and two bind mounts
 
 # An untagged build carries no BPF objects; the -tags tegobpf builds (bpf-gen, root-suites) run these.
@@ -79,12 +84,15 @@ internal/runtime/supervisor TestAnUnfollowedFinalDotIsWherePathLookupLands/lchow
 internal/runtime/supervisor TestAnUnfollowedFinalDotIsWherePathLookupLands/lchown/out/lk/./plane=true # arm64 has no lchown(2)
 
 # Opt-in measurements: a budget check that reads a big ledger copy named in its environment, and skips without one.
-internal/control/web TestBuilderGovernedPreviewsCannotEvictPersonsReview/* # skips, naming the times, only when other work on the host leaves even a person's own check slow (over a second) or starves the lowest-priority checks of every CPU, or stalls the disk for a second or more (a small durable write beside the person's Save) while the Save runs; a governed request's priority itself is held in internal/contracts (TestGovernedHelperWorkerRunsAtTheLowestPriority) and, while the load runs, by this test
 pkg/policy/execmatch/rows TestStagedReadDifferential # opt-in: decides about 6.5 million staged prefixes only when TEGO_STAGED_DIFF is set (ADR 0048, 2026-11-11 amendment), and the nightly fuzz workflow's staged-read-differential job sets it (34 s); TestPrefixFinalHoldsEveryRow holds the same property in every run
 internal/control/web TestTwinJSWritesOnlyChanges # runs static/twin.js under node; skips where node is not installed
 internal/control/web TestTwinJSQuotesAsGo # runs static/twin.js under node; skips where node is not installed
 internal/control/web TestTwinJSWritesWhatTheFormDoes # runs static/twin.js under node; skips where node is not installed
 internal/control/web TestLiveRegionsRetryQuietRevision # runs static/live.js under node; skips where node is not installed
+internal/adapters/pi TestRequestsGoToTheListenerOfTheirAddress # runs the Pi extension under node; skips where node is not installed
+internal/adapters/pi TestThePersonIsToldOfAModelWithNoRoute # runs the Pi extension under node; skips where node is not installed
+internal/adapters/pi TestARefusalListedAtTheEndKeepsPiGoingOnce # runs the Pi extension under node; skips where node is not installed
+internal/adapters/pi TestTheRelaysServersAreRegisteredInPi # runs the Pi extension under node; skips where node is not installed
 
 # The node row's differential tests run node itself and need one of the captured versions (v20.19.4 or v22.21.1).
 pkg/policy/execmatch/rows TestNodeRowCodeDifferential # compares the node row with node 20.19.4/22.21.1's own reading; skips without node, under -short, or for an unpinned version

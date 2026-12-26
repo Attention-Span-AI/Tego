@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -212,10 +212,10 @@ func (s *Server) serveRegions(w http.ResponseWriter, r *http.Request, have map[s
 	}
 }
 
-// serveGet is the handler of a page's GET: the MCP tools and Model routes pages (mcp_tools.go, model_routes.go), else
-// the route table. A region request reaches the same handlers as the page's own load does.
+// serveGet is the handler of a page's GET: the MCP tools pages (mcp_tools.go), else the route table and the layers.
+// A region request reaches the same handlers as the page's own load does.
 func (s *Server) serveGet(w http.ResponseWriter, r *http.Request) {
-	if s.mcpGet(w, r) || s.routesGet(w, r) {
+	if s.mcpGet(w, r) {
 		return
 	}
 	s.route(w, r)

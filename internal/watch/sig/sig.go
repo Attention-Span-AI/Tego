@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package sig recognises an agent process from facts about it (M2). It is pure: the
 // caller reads /proc and hands over what it found, so the rules are tested without a process.
@@ -10,7 +10,7 @@
 //	node .../claude-code/cli.js  an argv pattern: the program, then arguments, each matched in order (below)
 //	file:259:1048577             a file identity: the executable is this device and inode, whatever it is called
 //
-// The shipped list (Default) names claude, codex, opencode and gemini, and nothing else in this package knows
+// The shipped list (Default) names claude, codex, opencode, gemini and pi, and nothing else in this package knows
 // them: a user adds a rule, replaces a shipped one by giving it the same name, or removes it, through Merge.
 // Tego never needs to know what an agent is; a rule only says which running programs the operator calls one.
 //
@@ -59,7 +59,7 @@ const maxComm = 15
 func (r Rule) Match(f Facts) bool {
 	switch {
 	case r.Basename != "":
-		return base(f.Exe) == r.Basename || (len(f.Argv) > 0 && base(f.Argv[0]) == r.Basename) ||
+		return nameOf(f.Exe) == r.Basename || (len(f.Argv) > 0 && nameOf(f.Argv[0]) == r.Basename) ||
 			(len(r.Basename) <= maxComm && f.Comm == r.Basename)
 	case r.Path != "":
 		return f.Exe == r.Path
@@ -113,6 +113,18 @@ func matchToken(tok, s string) bool {
 	}
 	ok, err := path.Match(tok, s)
 	return err == nil && ok
+}
+
+// nameOf is the program name of path p: its last element, and for a Nix wrapper's real program (".claude-wrapped", which
+// nixpkgs' wrappers start under that name, or under the script's name where they keep argv[0]) the name it wraps.
+func nameOf(p string) string {
+	b := base(p)
+	if name, ok := strings.CutPrefix(b, "."); ok {
+		if name, ok = strings.CutSuffix(name, "-wrapped"); ok && name != "" {
+			return name
+		}
+	}
+	return b
 }
 
 func base(p string) string {
@@ -277,8 +289,11 @@ func (l List) Match(f Facts) (Rule, bool) {
 	return Rule{}, false
 }
 
-// Default is the shipped list: claude, codex, opencode and gemini, each by the name of its program and by the
+// Default is the shipped list: claude, codex, opencode, gemini and pi, each by the name of its program and by the
 // node entry point an npm install runs. It is data, no more: a caller may use any other list.
+//
+// Pi runs in node and names its own process pi, so its name is found in argv[0] and the comm. Two letters are a name
+// another program may have; "pi=" takes the rules out of a list (Merge).
 func Default() List {
 	return List{
 		{Name: "claude", Basename: "claude"},
@@ -290,6 +305,8 @@ func Default() List {
 		{Name: "gemini", Basename: "gemini"},
 		{Name: "gemini", Argv: []string{"node", ".../bin/gemini"}},
 		{Name: "gemini", Argv: []string{"node", ".../@google/gemini-cli/dist/index.js"}},
+		{Name: "pi", Basename: "pi"},
+		{Name: "pi", Argv: []string{"node", ".../@earendil-works/pi-coding-agent/dist/bundle/cli.js"}},
 	}
 }
 

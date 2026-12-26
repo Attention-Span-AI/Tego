@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -67,6 +67,8 @@ func TestBuiltinBindDecisionTable(t *testing.T) {
 		{"net section with no listener", false, false, 0, false, ruleUnmatched},
 		{"configured control port", true, false, 7433, false, agent.BuiltinTegoSurface},
 		{"legacy control port", true, false, 8484, false, agent.BuiltinTegoSurface},
+		{"a second account's dashboard port", true, false, 8485, false, agent.BuiltinTegoSurface},
+		{"the last dashboard port", true, false, agent.DashboardPortLast, false, agent.BuiltinTegoSurface},
 		{"route query without net", true, true, 0, true, ruleRouteQuery},
 		{"route query with net", false, true, 0, true, ruleRouteQuery},
 	} {

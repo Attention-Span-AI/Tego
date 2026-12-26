@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # check-installer-repo.sh OWNER/REPO — scripts/install.sh names the repository a release is built in.
 #

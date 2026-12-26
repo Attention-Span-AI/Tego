@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Runs the server as a child and appends every byte the client writes to its stdin to argv[2].
 const fs = require('fs'); const { spawn } = require('child_process');
 const out = fs.openSync(process.argv[2], 'a');

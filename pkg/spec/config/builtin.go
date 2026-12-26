@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package config
 
@@ -63,7 +63,7 @@ func Builtin() *Machine {
 			Notify:  Setting[[]string]{Value: DefaultAskNotify(), Source: src},
 		},
 		Record: RecordConfig{Ringbuf: Setting[ByteSize]{Value: DefaultRingbuf, Source: src},
-			MaxRunBytes: Ceiling[ByteSize]{Source: src}},
+			MaxRunBytes: Ceiling[ByteSize]{Source: src}, SegmentBytes: Setting[ByteSize]{Source: src}},
 		BPF: BPFConfig{Linger: Setting[time.Duration]{Value: DefaultBPFLinger, Source: src},
 			RingBudget: Setting[ByteSize]{Value: DefaultRingBudget, Source: src},
 			Plane:      Setting[string]{Value: PlaneAuto, Source: src},

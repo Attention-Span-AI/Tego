@@ -2,7 +2,7 @@ load:
 compile:
 warning: $REPO/examples/agents/anthropic-sdk-python.yaml:30:11: net.allow "api.anthropic.com:443" is the agent's own route to the anthropic model host, which capture: uprobe reads at tier cgroup or above; a run at a lower tier captures through the forwarder instead, and direct model access stays refused [model-direct-bypass]
   fix: keep it for uprobe capture and pin tier: cgroup so the run never falls to a lower tier, or set capture: forwarder and remove it
-warning: $REPO/examples/agents/anthropic-sdk-python.yaml:36:9: limits.wall 30m is a hard cap on the run's whole time: it ends the run at that mark even while the agent is working or the person is typing [wall-hard-cap]
+note: $REPO/examples/agents/anthropic-sdk-python.yaml:36:9: limits.wall 30m is a hard cap on the run's whole time: it ends the run at that mark even while the agent is working or the person is typing [wall-hard-cap]
   fix: for an interactive session set limits.stall_after (the person's typing counts as activity) and keep wall for a bound on the whole job
 table:
 {
@@ -73,6 +73,16 @@ table:
     "At": "$HOME/.gemini",
     "Path": "$HOME/.gemini/mcp-oauth-tokens.json",
     "Resolved": "$HOME/.gemini/mcp-oauth-tokens.json"
+   },
+   {
+    "At": "$HOME/.pi",
+    "Path": "$HOME/.pi/agent/auth.json",
+    "Resolved": "$HOME/.pi/agent/auth.json"
+   },
+   {
+    "At": "$HOME/.pi",
+    "Path": "$HOME/.pi/agent/mcp-auth.json",
+    "Resolved": "$HOME/.pi/agent/mcp-auth.json"
    },
    {
     "At": "$HOME/.copilot",
@@ -226,8 +236,28 @@ table:
    },
    {
     "At": "$HOME/.config",
+    "Path": "$HOME/.config/sops/age",
+    "Resolved": "$HOME/.config/sops/age"
+   },
+   {
+    "At": "$HOME/.config",
+    "Path": "$HOME/.config/sops-nix/secrets",
+    "Resolved": "$HOME/.config/sops-nix/secrets"
+   },
+   {
+    "At": "$HOME/.config",
     "Path": "$HOME/.config/tego/agent.env",
     "Resolved": "$HOME/.config/tego/agent.env"
+   },
+   {
+    "At": "$HOME/.local",
+    "Path": "$HOME/.local/share/tego/codex-chatgpt",
+    "Resolved": "$HOME/.local/share/tego/codex-chatgpt"
+   },
+   {
+    "At": "$HOME/.local",
+    "Path": "$HOME/.local/share/tego/codex-api-key",
+    "Resolved": "$HOME/.local/share/tego/codex-api-key"
    },
    {
     "At": "$HOME/.mozilla",
@@ -328,6 +358,7 @@ table:
   "AskConfig": null,
   "AskDenyWrite": null,
   "AskReadRelaxes": null,
+  "BuiltInRows": null,
   "Builtins": {
    "IPCDirs": [
     "/tmp/tmux-4242",
@@ -531,6 +562,7 @@ table:
    },
    "Env": {
     "Deny": null,
+    "Keep": null,
     "Mask": null,
     "Pass": [
      "PATH",
@@ -723,6 +755,14 @@ table:
     "Rule": "fs.deny_read[$HOME/.gemini/mcp-oauth-tokens.json]"
    },
    {
+    "Pattern": "$HOME/.pi/agent/auth.json",
+    "Rule": "fs.deny_read[$HOME/.pi/agent/auth.json]"
+   },
+   {
+    "Pattern": "$HOME/.pi/agent/mcp-auth.json",
+    "Rule": "fs.deny_read[$HOME/.pi/agent/mcp-auth.json]"
+   },
+   {
     "Pattern": "$HOME/.copilot/config.json",
     "Rule": "fs.deny_read[$HOME/.copilot/config.json]"
    },
@@ -847,8 +887,24 @@ table:
     "Rule": "fs.deny_read[$HOME/.oci]"
    },
    {
+    "Pattern": "$HOME/.config/sops/age",
+    "Rule": "fs.deny_read[$HOME/.config/sops/age]"
+   },
+   {
+    "Pattern": "$HOME/.config/sops-nix/secrets",
+    "Rule": "fs.deny_read[$HOME/.config/sops-nix/secrets]"
+   },
+   {
     "Pattern": "$HOME/.config/tego/agent.env",
     "Rule": "fs.deny_read[$HOME/.config/tego/agent.env]"
+   },
+   {
+    "Pattern": "$HOME/.local/share/tego/codex-chatgpt",
+    "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-chatgpt]"
+   },
+   {
+    "Pattern": "$HOME/.local/share/tego/codex-api-key",
+    "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-api-key]"
    },
    {
     "Pattern": "$HOME/.mozilla/firefox",
@@ -1446,6 +1502,8 @@ table:
    "SSL_CERT_FILE",
    "PYTHONPATH"
   ],
+  "EnvKeep": null,
+  "EnvWhole": false,
   "Exec": [
    {
     "Basename": "python3",
@@ -1931,38 +1989,38 @@ table:
    {
     "Name": "base/python-dev",
     "SHA256": [
-     189,
-     188,
-     202,
-     74,
-     202,
-     74,
-     61,
-     9,
-     83,
-     224,
-     168,
-     150,
-     20,
-     151,
-     192,
-     77,
-     247,
-     16,
-     91,
-     177,
-     17,
-     162,
-     155,
-     241,
-     141,
-     36,
-     253,
-     128,
-     236,
-     155,
+     201,
+     115,
+     123,
+     51,
+     171,
+     137,
+     255,
+     170,
+     215,
+     172,
+     127,
+     87,
+     234,
+     169,
+     246,
+     4,
+     84,
+     88,
+     220,
+     215,
+     67,
+     244,
+     164,
+     249,
+     186,
+     87,
+     117,
+     107,
      187,
-     36
+     188,
+     149,
+     134
     ],
     "Source": "dir"
    }
@@ -2092,6 +2150,14 @@ table:
      "Rule": "fs.deny_read[$HOME/.gemini/mcp-oauth-tokens.json]"
     },
     {
+     "Pattern": "$HOME/.pi/agent/auth.json",
+     "Rule": "fs.deny_read[$HOME/.pi/agent/auth.json]"
+    },
+    {
+     "Pattern": "$HOME/.pi/agent/mcp-auth.json",
+     "Rule": "fs.deny_read[$HOME/.pi/agent/mcp-auth.json]"
+    },
+    {
      "Pattern": "$HOME/.copilot/config.json",
      "Rule": "fs.deny_read[$HOME/.copilot/config.json]"
     },
@@ -2216,8 +2282,24 @@ table:
      "Rule": "fs.deny_read[$HOME/.oci]"
     },
     {
+     "Pattern": "$HOME/.config/sops/age",
+     "Rule": "fs.deny_read[$HOME/.config/sops/age]"
+    },
+    {
+     "Pattern": "$HOME/.config/sops-nix/secrets",
+     "Rule": "fs.deny_read[$HOME/.config/sops-nix/secrets]"
+    },
+    {
      "Pattern": "$HOME/.config/tego/agent.env",
      "Rule": "fs.deny_read[$HOME/.config/tego/agent.env]"
+    },
+    {
+     "Pattern": "$HOME/.local/share/tego/codex-chatgpt",
+     "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-chatgpt]"
+    },
+    {
+     "Pattern": "$HOME/.local/share/tego/codex-api-key",
+     "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-api-key]"
     },
     {
      "Pattern": "$HOME/.mozilla/firefox",

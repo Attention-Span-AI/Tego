@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -37,7 +37,7 @@ func TestBlockOf(t *testing.T) {
 		{true, "exec.allow", "/usr/bin/cat", none, "exec:/usr/bin/cat"},
 		{true, "exec.allow", "./bin/", none, "exec:/p/proj/bin/"},
 		{true, "exec.allow", "git push", none, "exec:git push"},    // a command with words: the block that exec.deny of that text is (ADR 0171)
-		{true, "exec.allow", "git", rest, "!git push"},             // a command entry still admits git
+		{true, "exec.allow", "git", rest, "exec:git"},              // a command entry allows only part of git: no fact can say it allows what git did, the block is offered
 		{true, "exec.allow", "python3", rest, "!/usr/bin/python3"}, // the absolute entry still allows it
 		{true, "exec.allow", "/p/proj/tools/x", rest, "!./tools/"},
 		{false, "exec.allow", "git", nil, "!do more"},
@@ -91,7 +91,7 @@ func TestBlockOf(t *testing.T) {
 		{false, "exec.deny", "curl", map[string][]string{"exec.allow": {"sh"}}, "exec:curl"}, // exec.deny is not an edited list
 	}
 	for _, c := range cases {
-		k, v, why := blockOf(rule.Change{Remove: c.remove, Key: c.key, Entry: c.entry}, "/p/proj", "/h", c.rest)
+		k, v, why := blockOf(rule.Change{Remove: c.remove, Key: c.key, Entry: c.entry}, "/p/proj", "/h", c.rest, allAllowed)
 		switch {
 		case strings.HasPrefix(c.want, "!"):
 			if k != "" || !strings.Contains(why, c.want[1:]) {
@@ -116,7 +116,7 @@ func TestNowOptionsMarksAndDedupes(t *testing.T) {
 	}
 	now := map[string][]string{"fs.deny_read": {"./docs/"}, "net.allow": {"x.example.com:443"}}
 	never := []rule.Change{{Remove: true, Key: "fs.ask_read", Entry: "./docs/"}, {Key: "fs.deny_read", Entry: "./docs/"}}
-	opts := s.nowOptions(context.Background(), []string{"r-run", "r-watch"}, never, "/p", now)
+	opts := s.nowOptions(context.Background(), []string{"r-run", "r-watch"}, never, "/p", now, nil)
 	if len(opts) != 2 {
 		t.Fatalf("options = %+v, want one per run", opts)
 	}
@@ -129,13 +129,13 @@ func TestNowOptionsMarksAndDedupes(t *testing.T) {
 		}
 	}
 	held = false
-	opts = s.nowOptions(context.Background(), []string{"r-run"}, never, "/p", now)
+	opts = s.nowOptions(context.Background(), []string{"r-run"}, never, "/p", now, nil)
 	if len(opts) != 1 || opts[0].OK || !strings.Contains(opts[0].Why, "reads files directly") {
 		t.Errorf("without held reads: %+v", opts)
 	}
 	// A write block never waits for reads; a widening beside it says why it waits for the next run.
 	mixed := []rule.Change{{Remove: true, Key: "fs.write", Entry: "./tmp/"}, {Key: "net.allow", Entry: "x.example.com:443"}}
-	opts = s.nowOptions(context.Background(), []string{"r-run"}, mixed, "/p", now)
+	opts = s.nowOptions(context.Background(), []string{"r-run"}, mixed, "/p", now, nil)
 	if len(opts) != 2 || !opts[0].OK || opts[0].Block != "write:/p/tmp" || opts[1].OK || !strings.Contains(opts[1].Why, "do more") {
 		t.Errorf("mixed: %+v", opts)
 	}
@@ -160,7 +160,7 @@ func TestNowOptionsOlderLauncher(t *testing.T) {
 	changes := []rule.Change{{Remove: true, Key: "fs.write", Entry: "./tmp/"}, {Key: "fs.deny_read", Entry: "./docs/"}, {Key: "fs.deny_write", Entry: "./src/"},
 		{Remove: true, Key: "fs.ask", Entry: "./held/"}}
 	rest := map[string][]string{"fs.deny_read": {"./docs/"}, "fs.deny_write": {"./src/"}}
-	opts := s.nowOptions(context.Background(), []string{"r-r6", "r-plane"}, changes, "/p", rest)
+	opts := s.nowOptions(context.Background(), []string{"r-r6", "r-plane"}, changes, "/p", rest, nil)
 	got := map[string]NowOption{}
 	for _, o := range opts {
 		got[o.Run+" "+o.Change] = o
@@ -188,8 +188,11 @@ func TestNowOptionsOlderLauncher(t *testing.T) {
 		}
 	}
 	held = false
-	opts = s.nowOptions(context.Background(), []string{"r-r6"}, changes[1:2], "/p", rest)
+	opts = s.nowOptions(context.Background(), []string{"r-r6"}, changes[1:2], "/p", rest, nil)
 	if len(opts) != 1 || opts[0].OK || !strings.Contains(opts[0].Why, "reads files directly") {
 		t.Errorf("an older launcher's path block without held reads: %+v", opts)
 	}
 }
+
+// allAllowed is the compiled answer that agrees with the file's own reading: every place is allowed once the change is made.
+func allAllowed(string, string) bool { return true }

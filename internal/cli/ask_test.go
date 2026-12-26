@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -18,6 +18,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/ledger"
 	tegoruntime "github.com/attention-span-ai/tego/internal/runtime"
 	"github.com/attention-span-ai/tego/internal/runtime/ask"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/identity"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -68,7 +69,7 @@ func TestAskCLIActualPrivateBrokerListDetailAnswerAndCompletedRefusal(t *testing
 	var pending struct {
 		Pending []ask.Summary `json:"pending"`
 	}
-	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
+	testutil.Eventually(t, func() bool {
 		out.Reset()
 		errs.Reset()
 		if code := askAt(t.Context(), "ask", id, dir, "", false, false, true, "", &out, &errs); code != 0 {
@@ -77,14 +78,8 @@ func TestAskCLIActualPrivateBrokerListDetailAnswerAndCompletedRefusal(t *testing
 		if e = json.Unmarshal(out.Bytes(), &pending); e != nil {
 			t.Fatal(e)
 		}
-		if len(pending.Pending) == 1 {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if len(pending.Pending) != 1 {
-		t.Fatal("pending request absent")
-	}
+		return len(pending.Pending) == 1
+	}, "the pending request is listed")
 	askID := pending.Pending[0].AskID
 	out.Reset()
 	errs.Reset()
@@ -155,7 +150,8 @@ func newCLIRunServing(t *testing.T, root, id string, serves bool) string {
 // pendingAskID waits for the one request the broker holds and returns its ask id.
 func pendingAskID(t *testing.T, id, dir string) string {
 	t.Helper()
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+	var askID string
+	testutil.Eventually(t, func() bool {
 		var out, errs bytes.Buffer
 		if code := askAt(t.Context(), "ask", id, dir, "", false, false, true, "", &out, &errs); code != 0 {
 			t.Fatalf("list exit%d %s", code, &errs)
@@ -166,12 +162,13 @@ func pendingAskID(t *testing.T, id, dir string) string {
 		if err := json.Unmarshal(out.Bytes(), &pending); err != nil {
 			t.Fatal(err)
 		}
-		if len(pending.Pending) == 1 {
-			return pending.Pending[0].AskID
+		if len(pending.Pending) != 1 {
+			return false
 		}
-	}
-	t.Fatal("no request is pending")
-	return ""
+		askID = pending.Pending[0].AskID
+		return true
+	}, "a request is pending")
+	return askID
 }
 
 // `approve --always` and `deny --always` end to end over the real socket: the person is told the answer stands, the
@@ -270,7 +267,7 @@ func TestAskCLISecondAlwaysWhileTheFirstIsBeingRecordedIsRefused(t *testing.T) {
 		go func() { d, _ := broker.Request(t.Context(), req); decisions <- d }()
 	}
 	var ids []string
-	for deadline := time.Now().Add(2 * time.Second); len(ids) < 2 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+	testutil.Eventually(t, func() bool {
 		items, err := ask.ListFor(t.Context(), dir, os.Getpid())
 		if err != nil {
 			t.Fatal(err)
@@ -279,10 +276,8 @@ func TestAskCLISecondAlwaysWhileTheFirstIsBeingRecordedIsRefused(t *testing.T) {
 		for _, it := range items {
 			ids = append(ids, it.AskID)
 		}
-	}
-	if len(ids) != 2 {
-		t.Fatalf("held = %v, want two", ids)
-	}
+		return len(ids) >= 2
+	}, "two requests are held")
 	first := make(chan string, 1)
 	go func() {
 		var out, errs bytes.Buffer

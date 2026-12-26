@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -6,13 +6,16 @@ package runtime
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -21,6 +24,11 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/attention-span-ai/tego/internal/platform/sys"
+	"github.com/attention-span-ai/tego/internal/runtime/enforce"
+	"github.com/attention-span-ai/tego/internal/runtime/enforce/landlock"
+	"github.com/attention-span-ai/tego/internal/runtime/launch"
+	"github.com/attention-span-ai/tego/internal/runtime/supervisor"
+	"github.com/attention-span-ai/tego/internal/testutil"
 )
 
 // jobShell starts bash as the session leader of p, the way a terminal starts a login shell, with job control on
@@ -138,7 +146,8 @@ func (p *pty) waitLflag(t *testing.T, canonical bool) uint32 {
 // the terminal modes it saved before the agent ran and stops with the same signal, and the shell reports the job
 // stopped (148 = 128+SIGTSTP). Continued, tego resumes the agent: in the foreground (fg) with the agent's own modes
 // back on the terminal; continued in the background (kill -CONT to tego alone, so nothing else resumes the agent),
-// without touching the terminal. Either way the agent finishes and tego exits with its status.
+// without touching the terminal. Either way the agent finishes and tego exits with its status. Codex and vim stop their
+// whole process group instead (kill(0, SIGTSTP)), which tego is in: it comes to the same.
 //
 // A launcher sharing a terminal with its agent follows the agent's own stop.
 func TestIntegrationAStoppedAgentStopsTegoAndResumes(t *testing.T) {
@@ -146,8 +155,9 @@ func TestIntegrationAStoppedAgentStopsTegoAndResumes(t *testing.T) {
 	if err != nil {
 		t.Skipf("no sleep: %v", err)
 	}
-	for _, mode := range []string{"fg", "bg"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct{ name, mode, stops string }{{"fg", "fg", "$$"}, {"bg", "bg", "$$"}, {"group", "fg", "0"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			mode := tc.mode
 			bin := tegoBinary(t)
 			f := newFixture(t, contractFor("ijobstop", []string{"/bin/sh"},
 				[]string{"/bin/sh", "/usr/bin/sh", "/bin/sleep", "/usr/bin/sleep", sleep}))
@@ -157,7 +167,7 @@ func TestIntegrationAStoppedAgentStopsTegoAndResumes(t *testing.T) {
 			agent := `while read -r k v; do [ "$k" = SigIgn: ] && echo "$v" > out/sigign; done < /proc/self/status
 echo $$ > out/pid
 while [ ! -e out/go ]; do sleep 0.05; done
-kill -TSTP $$
+kill -TSTP ` + tc.stops + `
 echo resumed > out/resumed
 while [ ! -e out/done ]; do sleep 0.05; done
 exit 7`
@@ -226,6 +236,215 @@ while [ ! -e out/cont ]; do sleep 0.05; done
 				t.Fatalf("tego exited %s, want the agent's 7", code)
 			}
 		})
+	}
+}
+
+// launcherDirEnv holds the project folder of a launcher that is a copy of this test binary (runAsLauncher).
+const launcherDirEnv = "TEGO_TEST_LAUNCHER_DIR"
+
+// runAsLauncher is a run in dir with this process as its launcher, a shell's job on a pseudo-terminal, for a level or a
+// kernel the command would not choose here. The agent, script, exits 7.
+func runAsLauncher(t *testing.T, dir, contract string, enforceWith func(*fixture) enforce.Backend, script string) {
+	f := newFixtureIn(t, dir, contract, nil)
+	deps := f.deps(t, nil)
+	deps.Enforce = enforceWith(f)
+	deps.Stdio = Stdio{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	res, err := Run(ctx, f.rt, []string{"/bin/sh", "-c", script}, deps)
+	if err != nil || res.ExitCode != 7 {
+		t.Fatalf("the run ended with %+v, %v; want the agent's own exit 7", res, err)
+	}
+}
+
+// startLauncher starts a copy of this test as that launcher, a job of a shell on p. shell is the shell's script, which has
+// the launcher's command as "$@"; the run's folder is returned.
+func startLauncher(t *testing.T, p *pty, shell string) (dir string) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir = t.TempDir()
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the terminal shows:\n%s", p.written())
+		}
+	})
+	jobShell(t, p, append(os.Environ(), launcherDirEnv+"="+dir), shell, self, "-test.run", "^"+t.Name()+"$")
+	waitForFile(t, filepath.Join(dir, "out", "pid"), time.Minute)
+	return dir
+}
+
+// TestIntegrationALauncherThatCannotStopLetsItsAgentGoOn: Ctrl-Z typed at a run of the cgroup level stopped the agent and not
+// tego, whose listener answers for the whole machine. No shell prompt came back and no key did anything. The agent goes
+// on now, and a line on the terminal says so, once for a Ctrl-Z that is held down. A stand-in for the level needs no root.
+func TestIntegrationALauncherThatCannotStopLetsItsAgentGoOn(t *testing.T) {
+	if dir := os.Getenv(launcherDirEnv); dir != "" {
+		contract := strings.Replace(contractFor("iheld", []string{"/bin/sh"},
+			[]string{"/bin/sh", "/usr/bin/sh", "/bin/sleep", "/usr/bin/sleep"}), "tier: landlock\n", "", 1)
+		runAsLauncher(t, dir, contract, func(f *fixture) enforce.Backend { return tier2Standin{inner: f.backend} }, `trap 'n=$((n+1)); : > out/on$n' CONT
+echo $$ > out/pid
+until [ -e out/done ]; do /bin/sleep 0.05; done
+exit 7`)
+		return
+	}
+	p := openPTY(t)
+	dir := startLauncher(t, p, `"$@"; echo "exit=$?"`)
+	line := []byte("cannot pause a run at this level")
+	start := time.Now()
+	for i := 1; i <= 2; i++ {
+		if _, err := p.master.Write([]byte{0x1a}); err != nil { // Ctrl-Z: the terminal stops its whole foreground job
+			t.Fatal(err)
+		}
+		waitForFile(t, filepath.Join(dir, "out", "on"+strconv.Itoa(i)), 20*time.Second)
+	}
+	if n := bytes.Count(p.written(), line); n < 1 || n > 1 && time.Since(start) < goOnQuiet {
+		t.Errorf("the line came %d times for two Ctrl-Z, want once\n%s", n, p.written())
+	}
+	touch(t, filepath.Join(dir, "out", "done"))
+	if code := p.waitOutput(t, regexp.MustCompile(`exit=(\d+)`), 30*time.Second); code != "0" {
+		t.Fatalf("the launcher ended with %s\n%s", code, p.written())
+	}
+}
+
+// TestIntegrationAGroupStopBelowABI6: an agent that stops its whole process group (kill(0, SIGTSTP), as Codex and vim do)
+// where the supervisor sends that signal. The shell sees its job stopped once for each call, with every process of the run
+// stopped, and fg brings all of them back, also an agent that stops again as soon as it runs.
+func TestIntegrationAGroupStopBelowABI6(t *testing.T) {
+	const stops, again = 3, 20
+	if dir := os.Getenv(launcherDirEnv); dir != "" {
+		contract := contractFor("igroupstop", []string{"/bin/sh"}, []string{"/bin/sh", "/usr/bin/sh", "/bin/sleep", "/usr/bin/sleep"})
+		runAsLauncher(t, dir, contract, func(*fixture) enforce.Backend {
+			return abiBackend{b: landlock.New(landlock.Options{ABI: 5})}
+		}, `/bin/sh -c 'echo $$ > out/child; until [ -e out/done ]; do /bin/sleep 0.05; done' &
+until [ -s out/child ]; do /bin/sleep 0.05; done
+echo $$ > out/pid
+for i in 1 2 3; do
+	until [ -e out/go$i ]; do /bin/sleep 0.05; done
+	kill -TSTP 0 && : > out/back$i
+done
+until [ -e out/done ]; do /bin/sleep 0.05; done
+wait # the child's end is a signal too: one that comes while the agent's own kill waits for tego ends that call with EINTR
+i=0
+while [ $i -lt `+strconv.Itoa(again)+` ]; do kill -TSTP 0 && i=$((i+1)) || exit 9; done
+exit 7`)
+		return
+	}
+	p := openPTY(t)
+	shell := `"$@"; echo "job1=$?."` // no loop around fg: bash leaves one when a job in it stops
+	for i := 1; i <= stops; i++ {
+		shell += fmt.Sprintf(`
+until [ -e "$%s/fg%d" ]; do sleep 0.05; done
+fg; echo "job%d=$?."`, launcherDirEnv, i, i+1)
+	}
+	for i := stops + 1; i <= stops+again; i++ {
+		shell += fmt.Sprintf("\nfg; echo \"job%d=$?.\"", i+1)
+	}
+	dir := startLauncher(t, p, shell)
+	agent, child := atoiFile(t, filepath.Join(dir, "out", "pid")), atoiFile(t, filepath.Join(dir, "out", "child"))
+	job := func(i int) string {
+		return p.waitOutput(t, regexp.MustCompile(fmt.Sprintf(`job%d=(\d+)\.`, i)), 30*time.Second)
+	}
+	for i := 1; i <= stops; i++ {
+		touch(t, filepath.Join(dir, "out", "go"+strconv.Itoa(i)))
+		if status := job(i); status != "148" {
+			t.Fatalf("stop %d: the shell saw the job end %s, want 148 (stopped by SIGTSTP)\n%s", i, status, p.written())
+		}
+		// The child may be starting its sleep (vfork): that start waits, in state D, for tego, which is stopped too.
+		if a, c := procState(t, agent), procState(t, child); a != "T" || c != "T" && c != "D" {
+			t.Errorf("stop %d: the agent is in state %s and its child in %s, want T (stopped)", i, a, c)
+		}
+		touch(t, filepath.Join(dir, "fg"+strconv.Itoa(i)))
+		waitForFile(t, filepath.Join(dir, "out", "back"+strconv.Itoa(i)), 30*time.Second)
+		waitRunning(t, agent)
+		waitRunning(t, child)
+	}
+	touch(t, filepath.Join(dir, "out", "done"))
+	for i := stops + 1; i <= stops+again; i++ {
+		if status := job(i); status != "148" {
+			t.Fatalf("stop %d, asked for as soon as the agent ran again: the shell saw %s, want 148\n%s", i, status, p.written())
+		}
+	}
+	if status := job(stops + again + 1); status != "0" {
+		t.Fatalf("the launcher ended with %s\n%s", status, p.written())
+	}
+}
+
+// TestIntegrationResumeLeavesAnotherJobStopped: an agent can move into the process group of another job of its shell
+// (setpgid). Continued after a stop, only the run goes on, and the person's other job stays as they left it.
+func TestIntegrationResumeLeavesAnotherJobStopped(t *testing.T) {
+	other := stoppedChild(t, 0)
+	agent := stoppedChild(t, other.PID)
+	(&runner{child: agent}).resume(other.PID, time.Now(), nil)
+	waitRunning(t, agent.PID)
+	if s := procState(t, other.PID); s != "T" {
+		t.Errorf("the other job is in state %s, want T (stopped)", s)
+	}
+}
+
+// stoppedChild is a stopped process of group, or of one it leads when that is 0.
+func stoppedChild(t *testing.T, group int) *launch.Child {
+	t.Helper()
+	cmd := exec.Command("sleep", "60")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: group}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	fd, err := sys.PidfdOpenProcessFD(cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fd.Close() })
+	stopChild(t, cmd.Process.Pid)
+	return &launch.Child{PID: cmd.Process.Pid, PidFD: fd}
+}
+
+func stopChild(t *testing.T, pid int) {
+	t.Helper()
+	if err := unix.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Eventually(t, func() bool { return procState(t, pid) == "T" }, "the process stops")
+}
+
+// TestIntegrationAStoppedRunHoldsTheSignalsToGroups: from the agent's stop until it goes on the supervisor begins no signal to
+// a process group. A stop that was over by the time the launcher held them is not followed.
+func TestIntegrationAStoppedRunHoldsTheSignalsToGroups(t *testing.T) {
+	raised := make(chan os.Signal, 1) // the launcher's own stop, caught here
+	signal.Notify(raised, syscall.SIGTSTP)
+	defer signal.Stop(raised)
+	r := &runner{child: stoppedChild(t, unix.Getpgrp()), sup: new(supervisor.Loop)}
+	cont := make(chan os.Signal, 1)
+	follow := func() <-chan struct{} {
+		done := make(chan struct{})
+		go func() { defer close(done); r.answerStop(t.Context(), nil, syscall.SIGTSTP, cont) }()
+		return done
+	}
+
+	done := follow()
+	<-raised
+	var held atomic.Bool
+	held.Store(true)
+	go func() { r.sup.HoldGroupSignals().Release(); held.Store(false) }()
+	testutil.Never(t, func() bool { return !held.Load() }, 50*time.Millisecond, "a signal to a group while the run is stopped")
+	cont <- syscall.SIGCONT
+	<-done
+	testutil.Eventually(t, func() bool { return !held.Load() }, "signals to groups go on with the run")
+	waitRunning(t, r.child.PID)
+
+	stopChild(t, r.child.PID)
+	hold := r.sup.HoldGroupSignals()
+	done = follow()
+	if err := unix.Kill(r.child.PID, syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	waitRunning(t, r.child.PID)
+	hold.Release()
+	<-done
+	if len(raised) != 0 {
+		t.Error("the launcher stopped for an agent that goes on")
 	}
 }
 

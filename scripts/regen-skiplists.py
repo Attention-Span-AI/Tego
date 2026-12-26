@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Remove the skip-list entries scripts/check-skiplists.sh calls stale, for scripts/regen.sh.
 
-An entry is "<package> <test> [row=ROW] # <reason>" in test/unit-skips.txt, test/integration-skips.txt,
-test/vm/root-skips.txt and test/vm/root-must-pass.txt. This removes an entry only when its package directory is gone,
+An entry is "<package> <test> [row=ROW] # <reason>" in test/unit-skips.txt and test/integration-skips.txt. This removes an entry only when its package directory is gone,
 no `func <Test>(` is in that package's _test.go files, or the same package and test are listed twice (the later
 line goes). An entry's reason is a person's sentence: it is never edited, and a skip the lists do not name yet is
 not added (that is a decision about a test). Usage: regen-skiplists.py ROOT. Prints one "REGEN:" line per removal.
@@ -13,7 +12,7 @@ import os
 import re
 import sys
 
-LISTS = ["test/unit-skips.txt", "test/integration-skips.txt", "test/vm/root-skips.txt", "test/vm/root-must-pass.txt"]
+LISTS = ["test/unit-skips.txt", "test/integration-skips.txt"]
 
 
 def module(root):

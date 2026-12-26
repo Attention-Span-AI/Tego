@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # run.sh — the overhead benchmark: what does running a workload under `tego run` cost against
 # running it bare, per enforcement tier and record mode. The budget this
@@ -169,14 +169,12 @@ chmod 755 "$work" # config.Load refuses a layer directory anyone but its owner m
 mkdir -p "$(dirname "$out")"
 
 if [ -z "$tego" ]; then
-  # The binary `make build` ships, static and with the tier-2 BPF objects (an untagged build is tier 1 only, so
-  # doctor called tier cgroup "not built into this binary" even as root, and its skip rows named that instead of
-  # what the machine lacks), plus tegotesthooks: the product anchors every run in the invoking user's own
+  # The binary `make build` ships, static, plus tegotesthooks: the product anchors every run in the invoking user's own
   # ~/.tego/chain.log, which no setting redirects, so a benchmark of thousands of runs would fill the developer's
   # anchor with lines whose ledgers are removed as the benchmark goes. The hooks build
   # adds descriptor-ownership checks (internal/platform/sys/fd_testhooks.go); test/vm/perf.sh measures the same build.
   note "building tego"
-  ( cd "$repo_root" && CGO_ENABLED=0 go build -buildmode=exe -tags tegobpf,tegotesthooks -trimpath -ldflags '-s -w' -o "$work/tego" ./cmd/tego )
+  ( cd "$repo_root" && CGO_ENABLED=0 go build -buildmode=exe -tags tegotesthooks -trimpath -ldflags '-s -w' -o "$work/tego" ./cmd/tego )
   tego="$work/tego"
 fi
 # A binary handed in with --tego that is not a test build ignores the variables below and anchors in ~/.tego: refused,

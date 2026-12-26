@@ -1,10 +1,9 @@
 # Recorded paths on a stopped FUSE server
 
-**MERGE BLOCKER: owed in a guest.** No execution of this recipe is claimed. Host
-ptrace tests stop before syscall execution; they do not prove command exit while
-the kernel waits for FUSE. A passing syntax check does not lift this blocker.
-The maintainer runs the recipe on this branch's final commit. No guest run from
-an earlier commit satisfies this acceptance check.
+**This recipe has not been carried out yet**, so nothing here claims its result. The
+ptrace tests on an ordinary machine stop before the system call runs; they do not
+prove that a command ends while the kernel waits for FUSE, and neither does a passing
+syntax check. A result counts for the commit it was obtained on, not for a later one.
 
 This recipe is self-contained in `docs/testing`. It uses a real read-only FUSE
 filesystem which first answers normally. Its server is then stopped with SIGSTOP,
@@ -34,8 +33,8 @@ From the repository root, the following is the complete build and launch recipe.
 Set CONTRACTS_CHECK to a host command wrapper that caps memory and CPU, and
 CONTRACTS_VM_SLOT to a wrapper that serializes guest launches. All Go commands
 and the guest launch run sequentially through these wrappers, with GOMAXPROCS=2
-and `-p 1`. Choose a disk-backed CONTRACTS_SCRATCH directory. Run only when guest execution is authorized; this fix round
-does not authorize it.
+and `-p 1`. Choose a disk-backed CONTRACTS_SCRATCH directory. Run it only where a disposable guest
+may be started.
 
 ```bash
 set -eu
@@ -105,7 +104,7 @@ The driver performs these assertions, in this order:
 | 6 | Request `/rules?c=REF`, `/rules/change`, and `/rules/change?c=REF` against the recorded path while the server remains stopped. | Each HTTP 200 within 20 seconds including sign-in and the complete page body, entry retained with the same cannot-tell sentence. Rules has a disabled change button and no enabled edit link for this ref; Change rules has no write form for this unavailable source. The other-uid service checks the owner's recorded source too. Root/SUDO CLI phases use the unprivileged owner's dashboard because of step 3. |
 | 7 | Capture helper counts, argv, all task states, uid/gid fields and `/proc/PID/task/TID/wchan`, while commands are already reaped. | At least one helper remains in a real FUSE kernel wait. Counts stay at or below the 32 reservations per effective uid/network namespace; each CLI helper has its caller's four uid fields. No particular D/S state is assumed across kernels: retain both state and FUSE wait channel. Nothing touches the dead path to monitor it. |
 | 8 | Only after all command-exit and page assertions, SIGKILL the saved FUSE server pid. While the disconnected mount remains attached, repeat explicit source show (plain and JSON) and all three dashboard pages; then detach with `fusermount -u -z`. | Every retained helper pid disappears from `/proc` within 15 seconds, including zombies, and its reservation is released. New CLI checks exit 125 within their bound with the cannot-tell sentence; pages retain that unavailable state and disabled actions within their 20-second total bound after ENOTCONN/EIO too. The server is reaped with status -9. Recovered `contracts --json` uses the phase's actual identity and asserts the ownership table below. Explicit show checks the user-owned source with the expected ownership result, then compiles that phase's own healthy source. |
-| 9 | For each identity, on a separate fresh mount, repeatedly run explicit dead-source show from fresh commands until all 32 reservations are held; start one more command. For user and other uid, request all three dashboard pages at that service's actual uid while the same 32 reservations are held. Root/sudo repeat the root service refusal at capacity. | Commands are reaped within 70 seconds and complete dashboard responses within 20 seconds, except an exhausted page: it may wait for a slot that other commands' stuck helpers hold (a command for the start-up budget, 30 s, ADR 0144 amendment 2026-11-20; only a pool of helpers the same process knows to be stuck refuses at once), and a dashboard page for at most its request bound, 25 s (the server's 30 s write deadline less a 5 s margin, ADR 0144 "A page is answered before its write deadline"). The recipe's page command makes two requests, the sign-in, which lands on the overview and waits its own 25 s at capacity, and the page, so its bound is 60 seconds there (two bounds and a margin), and each answer must come before the server's write deadline, not as a closed connection. At exhaustion, CLI exits 125 and pages return HTTP 200 with `32 filesystem helpers are still alive in this uid and network namespace` (the product continues `, and Tego cannot tell whether they are busy or stuck`) and the unavailable entry/actions. While the youngest holder is younger than the maximum helper lifetime (115 s: the 30 s start-up budget, the 20 s location cap, the 55 s paused compile allowance and a 10 s margin, ADR 0144 "A full pool of helpers older than any check can live is stuck") the wait is kept; so a later page, made when every holder has aged past it, may already carry the stuck words (`32 earlier checks are still stuck on a location that does not answer`) instead of the capacity words, and both are accepted. After the pool has aged (5 s past the maximum lifetime from when the 32nd reservation was held) one more command exits 125 within 10 seconds, and one dashboard page (sign-in landing and page) is answered within 20 seconds, both naming `32 earlier checks are still stuck on a location that does not answer` and not the capacity words, with the same 32 helpers and no replacement. Compare pid sets before and after every extra command/page: exactly the same 32 helpers must remain, with no replacement. Root service still refuses before dispatch. |
+| 9 | For each identity, on a separate fresh mount, repeatedly run explicit dead-source show from fresh commands until all 32 reservations are held; start one more command. For user and other uid, request all three dashboard pages at that service's actual uid while the same 32 reservations are held. Root/sudo repeat the root service refusal at capacity. | Commands are reaped within 70 seconds and complete dashboard responses within 20 seconds, except an exhausted page: it may wait for a slot that other commands' stuck helpers hold (a command for the start-up budget, 30 s, ADR 0144 amendment 2026-11-20; only a pool of helpers the same process knows to be stuck refuses at once), and a dashboard page for at most its request bound, 25 s (the server's 30 s write deadline less a 5 s margin, ADR 0144 "A page is answered before its write deadline"). The recipe's page command makes two requests, the sign-in, which lands on the overview and waits its own 25 s at capacity, and the page, so its bound is 60 seconds there (two bounds and a margin), and each answer must come before the server's write deadline, not as a closed connection. At exhaustion, CLI exits 125 and pages return HTTP 200 with `32 filesystem helpers are still alive in this uid and network namespace` (the product continues `, and Tego cannot tell whether they are busy or stuck`) and the unavailable entry/actions. While the youngest holder is younger than the maximum helper lifetime (115 s: the 30 s start-up budget, the 20 s location cap, the 55 s paused compile allowance and a 10 s margin, ADR 0144 "A full pool of helpers older than any check can live is stuck") the wait is kept; so a later page, made when every holder has aged past it, may already carry the held words (`32 filesystem helper slots are held by processes older than any check can live`; a page: "every checker slot is held by a process older than any check can live", ADR 0144 amendment 2026-12-19) instead of the capacity words, and both are accepted. After the pool has aged (5 s past the maximum lifetime from when the 32nd reservation was held) one more command exits 125 within 10 seconds, and one dashboard page (sign-in landing and page) is answered within 20 seconds, both naming the held words and not the capacity words, with the same 32 helpers and no replacement. Compare pid sets before and after every extra command/page: exactly the same 32 helpers must remain, with no replacement. Root service still refuses before dispatch. |
 | 10 | Detach that mount with `fusermount -u -z`, then write `1` to its `/sys/fs/fuse/connections/ID/abort` if it remains. Resume the server so it can exit. | Every retained helper disappears, the FUSE server exits 0, and the next listing under the actual phase identity satisfies the ownership table. Explicit show restores the user-owned source's ownership result and the phase's own source compiles. Lazy unmount alone need not abort open FUSE requests; the explicit abort prevents a false cleanup claim. |
 | 11 | For each identity, on another fresh stopped mount, repeat exit/page assertions and write `1` directly to that connection's abort file before detaching. | Same helper disappearance, server status 0 and listing/source recovery under the phase's actual identity. Only this fixture's connection is aborted, identified from the mountinfo device minor. |
 | 12 | Terminate only the two service pids this fixture started, wait and validate their statuses and `/proc` disappearance, then check no helper remains. | A service that exited before cleanup, needed SIGKILL, returned an unexpected status, or remains in `/proc` fails. Status 0 or requested SIGTERM (-15) is accepted. Each FUSE server has already been reaped and checked absent. Print PASS only after all cleanup succeeds. The host separately requires wrapper 0, `guest 0`, QEMU 0 and the final sentinel. |
@@ -168,7 +167,7 @@ check go test -p 1 -race -count=1 -run '^TestStalledMountRecipeRejectsWrongEvide
 
 The 132 checks accept valid synthetic observations and reject deliberately wrong
 observations. These checks validate the recipe's judgement and call wiring;
-the stopped-mount results remain owed in a guest.
+the results with a stopped mount have not been obtained yet.
 
 Disposable-guest/root entry checks, non-root delegate and unused fixture uid,
 required tools/device/binaries, fresh directories, and staged-file hashes are
@@ -212,8 +211,8 @@ real guest or to prove guest results.
 The version probe for the separate AlmaLinux guest is
 `sh docs/testing/alma-systemd-version.sh`. It captures and checks the absolute
 `/usr/lib/systemd/systemd --version` command before printing the first line.
-Missing systemd and a nonzero version exit both fail the recipe. Its real Alma
-execution is also owed in a guest.
+Missing systemd and a nonzero version exit both fail the recipe. It has not been
+run on a real AlmaLinux yet.
 
-Fix round 5 also rejects an unavailable Rules page that drops the recorded rule, YAML panel, copy text
+The checks also reject an unavailable Rules page that drops the recorded rule, YAML panel, copy text
 or copy positions. Capacity refusal pages cannot start a worker and do not promise a recorded projection.

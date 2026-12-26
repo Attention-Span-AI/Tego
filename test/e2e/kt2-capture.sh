@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # kt2-capture.sh — kill test 2 (95% of pairs captured, gaps explained;
 # docs/FEATURES.md "R8 / kill test 2": "uprobe path (system Python + OpenSSL,
@@ -115,10 +115,11 @@ if ! reason="$(kt_tier_available "$tego" "$ftier")"; then
 	result forwarder SKIP "tier $ftier unavailable: $reason"
 else
 	kt_note "forwarder half: $STEPS steps through the forwarder at tier $ftier, then a direct connect to the model host"
-	# The contract has no net: section, as this half's contract always had. R38 makes the forwarder's
-	# port the only route to a declared model host once capture: forwarder is active, so the direct
-	# connect has to be refused whether or not the contract says anything else about the network.
+	# The contract allows every destination (net: {mode: open}). R38 makes the forwarder's port the
+	# only route to a declared model host once capture: forwarder is active, so the direct connect
+	# has to be refused though the contract's network rules admit it.
 	rundir="$(run_half forwarder "$ftier" 'capture: forwarder
+net: {mode: open}
 env:
   pass: ["PATH", "HOME", "DIRECT"]')"
 	d="$work/forwarder"

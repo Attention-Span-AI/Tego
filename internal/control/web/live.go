@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -234,7 +234,7 @@ func foldKey(e ledgerview.Event) string {
 func (s *Server) labelRun(run *ledgerview.Run, rows []ledgerview.Row) {
 	lists := rulesview.RunLists(s.cfg.Ledger, run.ID)
 	for i := range rows {
-		rows[i].Label = ruleLabel(rows[i].Event, lists)
+		rows[i].Label = rowRuleLabel(rows[i].Event, lists)
 	}
 	relabelLive(rows, func(string) *ledgerview.Run { return run })
 }
@@ -278,8 +278,10 @@ func (s *Server) rows(w http.ResponseWriter, r *http.Request, id string) {
 	s.labelRun(run, rows)
 	ledgerview.GroupSteps(rows, run)
 	var buf bytes.Buffer
+	reads := readContextOf(run, s.signals(nil).ownOf(run))
+	reads.verdict = v
 	t := tlMarkedOf(tlOf(rows, run.Live, run.Contract != "", liveChanges(s.feed(r.Context()), run, rows, after, r.URL.Query().Get("verdict"))),
-		v, run.Tier == "observe", ledgerview.RunHome(run), readContextOf(run, s.signals(nil).ownOf(run)))
+		v, run.Tier == "observe", ledgerview.RunHome(run), reads)
 	if err := s.pages["run"].ExecuteTemplate(&buf, "tlrows", withNumbers(t, runNumbers(run))); err != nil {
 		http.Error(w, "tego-control serve: render: "+err.Error(), http.StatusInternalServerError)
 		return

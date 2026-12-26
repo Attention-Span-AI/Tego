@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -290,6 +290,74 @@ func TestPinsRemoveKeepsTheBuildUnderAPlaneItCannotRemove(t *testing.T) {
 	}
 	if _, err := os.Stat(runSet); err != nil {
 		t.Errorf("the build's run set was unpinned under a plane that could not be removed: %v", err)
+	}
+}
+
+// TestARemovalKeepsTheBuildUnderAProbeItCannotUnpin is R14 for the capture probes, on both ways a build goes: a
+// removal by its pins alone (gc, a sweep) and the last launcher out's. A probe that stays pinned keeps the build's
+// links, programs and maps, the error names what is left, and the next removal takes all of it. Unpinned under the
+// probe, the maps were re-created by the next launcher while the probe wrote to the old ones. A non-empty directory
+// stands in for a pin whose unlink fails, as root too.
+func TestARemovalKeepsTheBuildUnderAProbeItCannotUnpin(t *testing.T) {
+	t.Parallel()
+	for name, removal := range map[string]func(pinLayout, sharedLink) error{
+		"by its pins": func(p pinLayout, _ sharedLink) error { return p.remove() },
+		"last launcher out": func(p pinLayout, l sharedLink) error {
+			return (&bpfKernel{pins: p, shared: []sharedLink{l}}).unpin()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pins, err := newPinLayout(t.TempDir(), "hash")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := pins.create(); err != nil {
+				t.Fatal(err)
+			}
+			stuck := filepath.Join(pins.Root, uprobePins, "2-1497-abc", "1")
+			free := filepath.Join(pins.Root, uprobePins, "2-1498-abd", "0")
+			kept := []string{
+				filepath.Join(pins.Links, ebpfbindings.ProgFileOpen),
+				filepath.Join(pins.Progs, ebpfbindings.ProgFileOpen),
+				filepath.Join(pins.Maps, ebpfbindings.MapRunSet),
+			}
+			for _, pin := range append([]string{filepath.Join(stuck, "held"), free}, kept...) {
+				if err := os.MkdirAll(filepath.Dir(pin), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(pin, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			shared := sharedLink{Link: &orderedLink{pin: kept[0]}, pin: kept[0]}
+			err = removal(pins, shared)
+			if err == nil {
+				t.Fatal("a removal that left a probe pinned: nil error")
+			}
+			for _, want := range []string{stuck, pins.Root, "other links, programs and maps"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the error does not say %q is left: %v", want, err)
+				}
+			}
+			for _, pin := range kept {
+				if _, err := os.Stat(pin); err != nil {
+					t.Errorf("%s was removed under a probe that stayed pinned: %v", pin, err)
+				}
+			}
+			if _, err := os.Stat(free); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("another library's probe, which could be unpinned, stayed: %v", err)
+			}
+			if err := os.RemoveAll(stuck); err != nil {
+				t.Fatal(err)
+			}
+			if err := removal(pins, shared); err != nil {
+				t.Fatalf("the next removal, with the probe gone: %v", err)
+			}
+			if _, err := os.Stat(pins.Root); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the build is left after the next removal: %v", err)
+			}
+		})
 	}
 }
 

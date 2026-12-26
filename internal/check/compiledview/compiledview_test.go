@@ -1,8 +1,39 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package compiledview
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/attention-span-ai/tego/pkg/spec/agent"
+	"github.com/attention-span-ai/tego/pkg/spec/backend"
+)
+
+// TestOwnServersInTheView: a run whose rules let the agent run its own servers says so among its connections, and says
+// that it does nothing at a level that needs root.
+func TestOwnServersInTheView(t *testing.T) {
+	row := func(own bool, tier backend.Tier) *Rule {
+		d := NewDeclaration("agent.yaml")
+		d.HasNet, d.OwnServers = true, own
+		v := Build(d, &agent.RuleTable{Tier: tier, OwnServers: own}, tier, "")
+		for _, r := range v.Rules() {
+			if r.RuleKey == agent.OwnServersRule {
+				return &r
+			}
+		}
+		return nil
+	}
+	if r := row(false, backend.TierLandlock); r != nil {
+		t.Errorf("without the key the view says %+v", r)
+	}
+	r := row(true, backend.TierLandlock)
+	if r == nil || r.Effect != EffectAllow || r.EnforcedText != TextTegoConnect || r.Sentence != "Can run its own servers on this computer, on any port, and connect to them" {
+		t.Errorf("the view says %+v", r)
+	}
+	if r := row(true, backend.TierBPFLSM); r == nil || r.Enforced || r.EnforcedText != TextOwnServersTier {
+		t.Errorf("at a level that needs root the view says %+v", r)
+	}
+}
 
 func TestDeclarationUsesSharedCompiledSentences(t *testing.T) {
 	d := NewDeclaration("agent.yaml")

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -7,7 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -40,9 +42,9 @@ func Compose(terminal func(*record.Event), stages ...Stage) func(*record.Event) 
 // the run's lines were lost: eight processes making refused connects for 3 s left 17,748 lines and 97,538
 // drops, every exec, connect and model exchange of the run among them, as channel-full counts. Now a flood
 // fills the lane of the producer it drives and no other. The supervisor's lane also pushes back: its worker
-// waits for room, up to supervisorBacklogWait (auditd's backlog_wait_time), before it drops, and a worker
+// waits for room, up to backlogWait (auditd's backlog_wait_time), before it drops, and a worker
 // that waits is a notification of the agent's that waits, so a flooding agent is slowed to what the ledger
-// can write rather than let past it. The capture lane waits longer, captureBacklogWait, because a lost
+// can write rather than let past it. The capture lane waits as long: a lost
 // ssl_response is spend the token and cost budgets never see. The default lane never waits: it carries only
 // the run's own lines and gaps. The kernel recorder and the tier-2 listener have lanes of their own, where
 // a wait would stall the kernel's ring or the host's opens.
@@ -72,9 +74,9 @@ type Lane int
 const (
 	// LaneDefault carries the run's own lines (its gaps) and any producer not given a lane; it never waits.
 	LaneDefault Lane = iota
-	// LaneSupervisor carries the seccomp supervisor's lines; a full lane waits up to supervisorBacklogWait.
+	// LaneSupervisor carries the seccomp supervisor's lines; a full lane waits up to backlogWait.
 	LaneSupervisor
-	// LaneCapture carries model traffic; a full lane waits up to captureBacklogWait.
+	// LaneCapture carries model traffic; a full lane waits up to backlogWait.
 	LaneCapture
 	// LaneKernel carries the tier's kernel recorder; it never waits, which would stall the kernel's ring.
 	LaneKernel
@@ -83,16 +85,14 @@ const (
 	numLanes
 )
 
-// How long a producer of each lane waits for room before it drops. The supervisor's wait slows a flooding
-// agent to the ledger's pace without holding a notification long enough to look like a hung syscall; the
-// capture wait outlasts any pipeline stall short of a ledger that has stopped writing, which ends the run.
-const (
-	supervisorBacklogWait = 250 * time.Millisecond
-	captureBacklogWait    = 5 * time.Second
-)
+// backlogWait is how long a producer waits for room in a full lane before it drops. It outlasts any stall of the pipeline
+// short of a ledger that has stopped writing, which ends the run: a lane is full only when the pipeline is a whole queue
+// behind, and while it writes at all the few that wait get room at once. The supervisor's wait was 250 ms, and a flooding
+// agent on a machine that stood still for longer (a load of 56 on 14 processors, a disk that took 1.6 s for a write) lost lines.
+const backlogWait = 5 * time.Second
 
 // laneWait is each lane's wait for room.
-var laneWait = [numLanes]time.Duration{LaneSupervisor: supervisorBacklogWait, LaneCapture: captureBacklogWait}
+var laneWait = [numLanes]time.Duration{LaneSupervisor: backlogWait, LaneCapture: backlogWait}
 
 // NewQueue makes a queue whose every lane holds capacity events (default 4096).
 func NewQueue(capacity int) *Queue {
@@ -200,10 +200,12 @@ func (q *Queue) anyDropped() bool {
 const UnmatchedRule = agent.UnmatchedRule
 
 // runStamp is what the pipeline fills in on an event a producer left blank: the launcher's own pid
-// and tid, and the run's cgroup id.
+// and tid, and the run's cgroup id. Leaves are the ids of the scope's leaves, which the kernel stamps on what it
+// records, because it takes the cgroup of the task itself: every line of the run names the scope's id.
 type runStamp struct {
 	PID, TID int
 	Cgroup   uint64
+	Leaves   []uint64
 }
 
 // stampRule is the first pipeline stage: it completes the decision fields
@@ -219,7 +221,7 @@ func stampRule(s runStamp) Stage {
 			if ev.PID == 0 {
 				ev.PID, ev.TID = s.PID, s.TID
 			}
-			if ev.Cgroup == 0 && ev.Kind != record.KindRunEnd {
+			if ev.Cgroup == 0 && ev.Kind != record.KindRunEnd || slices.Contains(s.Leaves, ev.Cgroup) {
 				ev.Cgroup = s.Cgroup
 			}
 			if ev.Kind.IsAction() {
@@ -645,6 +647,7 @@ func refusedPayload(ev *record.Event) json.RawMessage {
 		CommandList   string `json:"command_list,omitempty"`
 		Mechanism     string `json:"mechanism,omitempty"`
 		DecisionPlane string `json:"decision_plane,omitempty"`
+		What          string `json:"what,omitempty"`
 	}
 	if len(ev.Payload) > 0 {
 		_ = json.Unmarshal(ev.Payload, &p)
@@ -652,6 +655,9 @@ func refusedPayload(ev *record.Event) json.RawMessage {
 	out := record.RefusedPayload{Op: p.Op, Mechanism: p.Mechanism, DecisionPlane: p.DecisionPlane}
 	if p.CommandList == "deny" || p.CommandList == "ask" || p.CommandList == "unlisted" {
 		out.CommandRule, out.CommandMatch = p.CommandRule, p.CommandMatch
+	}
+	if ev.Kind == record.KindNet && !strings.HasPrefix(p.Dst, "unix:") {
+		out.What = p.What // a socket's `what` is named again from its path by every reader
 	}
 	switch {
 	case p.Target != "":

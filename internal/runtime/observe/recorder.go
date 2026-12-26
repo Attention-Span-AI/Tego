@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package observe
 
@@ -1468,6 +1468,11 @@ func (r *Recorder) handleExec(rec *Record) {
 	// A truncated path is a prefix of the one the process exec'd, and a prefix can name an entry the file is not
 	// (Evaluate cleans "/usr/bin/git////..." into /usr/bin/git), so it is matched against nothing (E4).
 	path := rec.Exec.Path
+	if joined && naming.RelayedServer && path == naming.RawPath {
+		// The relay's stage ran the server through /proc/self/fd/<n>, which names no program: the line names the file
+		// the supervisor's decision walked to, and the entry is matched by it.
+		path = naming.Path
+	}
 	m := execMatch{Rule: RuleUnmatched, Verdict: record.VerdictObserved}
 	switch {
 	case rec.Exec.PathTruncated || unreadable:
@@ -1566,9 +1571,9 @@ func (r *Recorder) handleOpen(rec *Record) {
 	} else {
 		m = r.rules.matchFS(path)
 	}
-	write := isWrite(rec.FS.Flags)
+	write, listed := isWrite(rec.FS.Flags), false
 	if !write && !rec.FS.PathTruncated {
-		m = r.rules.absentRead(path, m)
+		m, listed = r.rules.absentRead(path, rec.FS.Flags&unix.O_DIRECTORY != 0, m)
 	}
 	if r.listenerRefused(rec, path) {
 		// The fanotify listener refused this open after the Landlock ruleset let it through, and wrote its line,
@@ -1589,6 +1594,9 @@ func (r *Recorder) handleOpen(rec *Record) {
 				return record.VerdictRefused, record.ReasonWriteOutsideContract
 			}
 			return record.VerdictRefused, record.ReasonReadDenied
+		}
+		if listed {
+			return record.VerdictAllow, ""
 		}
 		if write && m.Entry == nil && rec.FS.RetOK {
 			// A write-open outside every entry: the Landlock ruleset the run inherits grants no write there, so
@@ -1633,6 +1641,9 @@ func (r *Recorder) handleOpen(rec *Record) {
 	rule := fv.ruleOr(m.Rule)
 	if builtinTTY && verdict == record.VerdictRefused {
 		rule = agent.BuiltinOtherTTY
+	}
+	if listed && verdict == record.VerdictAllow {
+		rule += record.DirNamesSuffix
 	}
 	if write && verdict == record.VerdictAllow && !rec.FS.PathTruncated {
 		rule = r.grantName(record.FSOpen, path, rule)

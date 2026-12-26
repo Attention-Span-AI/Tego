@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -103,7 +103,7 @@ func (rt *RuleTable) RecordBaseline(p *record.RunStartPayload, m *config.Machine
 	if err != nil {
 		return err
 	}
-	facts := baselineRecordFacts{DenyWrite: rt.DenyWrite, Absent: rt.AbsentDenyRead, FS: rt.FS, FSAsk: rt.FSAsk, Exec: rt.Exec, Reads: rt.Reads, HoldsNotifications: rt.HoldsFSNotifications(), ExecPinned: execPinned}
+	facts := baselineRecordFacts{DenyWrite: recordedRows(rt.DenyWrite), Absent: rt.AbsentDenyRead, FS: rt.FS, FSAsk: rt.FSAsk, Exec: rt.Exec, Reads: rt.Reads, HoldsNotifications: rt.HoldsFSNotifications(), ExecPinned: execPinned}
 	for i, e := range bt.Entries {
 		cell := cells[i]
 		if (e.Key == config.BaselineDenyRead || e.Key == config.BaselineDenyWrite) && strings.HasPrefix(e.Value, "~/") && b.OwnerKnown {
@@ -321,6 +321,17 @@ func ReplayRecordedBaseline(source *Contract, p record.RunStartPayload) (*Baseli
 	}
 	handle.facts = &facts
 	return handle, nil
+}
+
+// recordedRows is rows as the replay facts record them: without the names the built-in deny_write set holds on a
+// target's way (FSRule.Names, ADR 0177) and the links a row's spelling passes through (FSRule.Through), which neither
+// a baseline entry's membership nor its coverage cell reads, so the record keeps the shape it had before either.
+func recordedRows(rows []FSRule) []FSRule {
+	out := slices.Clone(rows)
+	for i := range out {
+		out[i].Names, out[i].Through = nil, nil
+	}
+	return out
 }
 
 func baselineRelationPaths(key config.BaselineKey, fs, ask []FSRule, exec []ExecRule) []string {

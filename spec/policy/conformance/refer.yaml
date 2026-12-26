@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # refer: a hard link and a rename as the Landlock ruleset every tier keeps decides them (hook_path_link,
 # current_check_refer_path): MAKE_REG and REFER on the ends' directories, never on the file, and REFER's rule that the
 # file gains no right where it lands (security/landlock/fs.c no_more_access). A file-level write entry grants no

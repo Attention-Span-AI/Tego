@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 
 # The chain check (record v1, integrity scope)
 
@@ -10,7 +10,7 @@ are right, or who wrote the files: whoever can write both `events.jsonl` and `ch
 Go's `pkg/spec/record/chaincheck` is held to this page by the shared vectors in
 [`vectors/chain`](vectors/chain/README.md). `tego events <run> --verify` uses it with the schema check of
 `Event.ValidateAt` on top. Added 2026-11-11 (ADR 0146): Go remains the only enforcer; this release extracts pure
-chain checking and publishes shared vectors. A second, independent checker is planned, not shipped.
+chain checking and publishes shared vectors. There is no second, independent checker.
 Each rule below that `README.md` did not state, and that was read from Go, is marked *(written down 2026-11-11)*.
 
 ## 1. Inputs
@@ -21,9 +21,9 @@ head to (`README.md`, `run_end`).
 
 ## 1a. The segmented run directory
 
-*(added 2026-11-26)* This section defines a layout that a later release writes. No release writes it yet and no run in
-the field has it: every run directory still holds `events.jsonl`, and everything on this page about that file is
-unchanged by what follows. The pure chain check and the record library beneath the commands (the Go reader, verifier,
+*(added 2026-11-26)* This section defines the layout a run has when `record.segment_bytes` is set (from v0.2.0). Without
+the setting every run directory holds `events.jsonl`, and everything on this page about that file is unchanged by what
+follows. The pure chain check and the record library beneath the commands (the Go reader, verifier,
 state probe and follower) read the layout from this release on; the changelog says which commands do.
 
 A run whose record is split holds the files `events.000000.jsonl`, `events.000001.jsonl`, and so on, and **no

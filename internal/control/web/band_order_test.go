@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -10,37 +10,25 @@ import (
 	"golang.org/x/net/html"
 )
 
-// bandPrecedesQueue checks the actual document/tab positions of both answers
-// against the queue's first link, without searching ahead for an answer label.
-func bandPrecedesQueue(doc *html.Node) bool {
-	var band, queue *html.Node
-	walk(doc, func(n *html.Node) {
-		if id, _ := attr(n, "id"); id == "ask-banner" {
-			band = n
-		}
-		if cl, _ := attr(n, "class"); cl == "panel approval-queue" {
-			queue = n
-		}
-	})
-	if band == nil || queue == nil {
-		return false
-	}
-	in := func(n, root *html.Node) bool {
-		for p := n; p != nil; p = p.Parent {
-			if p == root {
-				return true
-			}
-		}
-		return false
-	}
+// rowAnswersFollowTheirLink checks the actual document and tab positions on Approvals' queue: each row's Allow once
+// and Deny are the two stops right after the row's own link, so a person who reaches a request answers that request
+// and no other, and the page has no band of its own for the oldest one.
+func rowAnswersFollowTheirLink(doc *html.Node) bool {
 	type control struct {
 		node     *html.Node
 		dom, tab int
 	}
 	var controls []control
-	dom := 0
+	var rows []*html.Node
+	dom, banner := 0, false
 	walk(doc, func(n *html.Node) {
 		dom++
+		if id, _ := attr(n, "id"); id == "ask-banner" {
+			banner = true
+		}
+		if cl, _ := attr(n, "class"); cl == "ap-row" {
+			rows = append(rows, n)
+		}
 		if !focusable(n) {
 			return
 		}
@@ -54,24 +42,7 @@ func bandPrecedesQueue(doc *html.Node) bool {
 		}
 		controls = append(controls, control{n, dom, tab})
 	})
-	var firstQueue, allow, deny *html.Node
-	positions := map[*html.Node]int{}
-	for _, c := range controls {
-		n := c.node
-		positions[n] = c.dom
-		if in(n, queue) && n.Data == "a" && firstQueue == nil {
-			firstQueue = n
-		}
-		if in(n, band) && n.Data == "button" {
-			switch v, _ := attr(n, "value"); v {
-			case "approve":
-				allow = n
-			case "deny":
-				deny = n
-			}
-		}
-	}
-	if firstQueue == nil || allow == nil || deny == nil || positions[allow] >= positions[firstQueue] || positions[deny] >= positions[firstQueue] {
+	if banner || len(rows) == 0 {
 		return false
 	}
 	slices.SortStableFunc(controls, func(a, b control) int {
@@ -86,48 +57,71 @@ func bandPrecedesQueue(doc *html.Node) bool {
 		}
 		return a.dom - b.dom
 	})
+	at := map[*html.Node]int{}
 	for i, c := range controls {
-		positions[c.node] = i
+		at[c.node] = i
 	}
-	return positions[allow] < positions[firstQueue] && positions[deny] < positions[firstQueue]
+	in := func(n, root *html.Node) bool {
+		for p := n; p != nil; p = p.Parent {
+			if p == root {
+				return true
+			}
+		}
+		return false
+	}
+	for _, row := range rows {
+		var link, allow, deny *html.Node
+		walk(row, func(n *html.Node) {
+			switch v, _ := attr(n, "value"); {
+			case n.Data == "a" && link == nil && in(n, row):
+				link = n
+			case n.Data == "button" && v == "approve":
+				allow = n
+			case n.Data == "button" && v == "deny":
+				deny = n
+			}
+		})
+		if link == nil || allow == nil || deny == nil || at[allow] != at[link]+1 || at[deny] != at[link]+2 {
+			return false
+		}
+	}
+	return true
 }
 
-func TestBandOrderRejectsQueueBeforeAnswers(t *testing.T) {
+func TestRowAnswersFollowTheirLink(t *testing.T) {
 	s := newServer(t, twoRequestFixture(t))
 	c := login(t, s)
 	doc := parseHTML(t, "Approvals", getRaw(t, s, c, "/approvals"))
-	if !bandPrecedesQueue(doc) {
-		t.Fatal("answers are not before the queue")
-	}
-	var band, queue *html.Node
-	walk(doc, func(n *html.Node) {
-		if id, _ := attr(n, "id"); id == "ask-banner" {
-			band = n
-		}
-		if cl, _ := attr(n, "class"); cl == "panel approval-queue" {
-			queue = n
-		}
-	})
-	band.Parent.RemoveChild(band)
-	queue.Parent.AppendChild(band)
-	if bandPrecedesQueue(doc) {
-		t.Fatal("check accepts a queue before the band's answers")
+	if !rowAnswersFollowTheirLink(doc) {
+		t.Fatal("a row's answers do not directly follow its link")
 	}
 }
 
-func TestBandOrderRejectsEarlierQueueTabIndex(t *testing.T) {
+func TestRowAnswersRejectAnAnswerBeforeItsLink(t *testing.T) {
 	s := newServer(t, twoRequestFixture(t))
 	c := login(t, s)
 	doc := parseHTML(t, "Approvals", getRaw(t, s, c, "/approvals"))
-	var queue *html.Node
+	var row *html.Node
 	walk(doc, func(n *html.Node) {
-		if cl, _ := attr(n, "class"); cl == "panel approval-queue" {
-			queue = n
+		if cl, _ := attr(n, "class"); row == nil && cl == "ap-row" {
+			row = n
 		}
 	})
+	form := row.LastChild
+	row.RemoveChild(form)
+	row.InsertBefore(form, row.FirstChild)
+	if rowAnswersFollowTheirLink(doc) {
+		t.Fatal("check accepts answers before their request's link")
+	}
+}
+
+func TestRowAnswersRejectEarlierTabIndex(t *testing.T) {
+	s := newServer(t, twoRequestFixture(t))
+	c := login(t, s)
+	doc := parseHTML(t, "Approvals", getRaw(t, s, c, "/approvals"))
 	found := false
-	walk(queue, func(n *html.Node) {
-		if !found && n.Data == "a" && focusable(n) {
+	walk(doc, func(n *html.Node) {
+		if cl, _ := attr(n, "class"); !found && n.Data == "a" && cl == "phone-row" {
 			n.Attr = append(n.Attr, html.Attribute{Key: "tabindex", Val: "1"})
 			found = true
 		}
@@ -135,7 +129,21 @@ func TestBandOrderRejectsEarlierQueueTabIndex(t *testing.T) {
 	if !found {
 		t.Fatal("no queue link")
 	}
-	if bandPrecedesQueue(doc) {
-		t.Fatal("check accepts the queue first in actual tab order")
+	if rowAnswersFollowTheirLink(doc) {
+		t.Fatal("check accepts a link pulled ahead of its answers in the actual tab order")
+	}
+}
+
+func TestRowAnswersRejectABanner(t *testing.T) {
+	s := newServer(t, twoRequestFixture(t))
+	c := login(t, s)
+	doc := parseHTML(t, "Approvals", getRaw(t, s, c, "/approvals"))
+	walk(doc, func(n *html.Node) {
+		if n.Data == "main" {
+			n.AppendChild(&html.Node{Type: html.ElementNode, Data: "section", Attr: []html.Attribute{{Key: "id", Val: "ask-banner"}}})
+		}
+	})
+	if rowAnswersFollowTheirLink(doc) {
+		t.Fatal("check accepts a banner for a request the list already shows")
 	}
 }

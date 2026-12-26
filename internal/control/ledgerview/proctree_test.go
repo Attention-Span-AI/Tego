@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -57,6 +57,26 @@ func treeShaped(t testing.TB) (*xrun, map[string]uint64) {
 	return x, s
 }
 
+// TestAProcessThatListensCountsNoConnection: a port or a socket a program opens is no connection it made, so it is
+// neither among a process's connections nor among its hosts.
+func TestAProcessThatListensCountsNoConnection(t *testing.T) {
+	x := newXRun(t, "r-3f9c2a1b-0dmeggtrb9ncn-tree02")
+	x.add(100, `"kind":"run_start","source":"supervisor","command":["codex"],"cwd":"/home/u/proj","tier":"landlock","launcher_pid":100,"launcher_start_ns":5`)
+	x.exec(200, 6, "100/5", false, "node", "server.js")
+	for _, op := range []string{"bind", "listen"} {
+		x.add(200, fmt.Sprintf(`"kind":"net","source":"seccomp","rule":"unmatched","verdict":"observed","op":"%s","dst":"127.0.0.1:8080","proto":"tcp"`, op))
+	}
+	x.add(200, `"kind":"net","source":"seccomp","rule":"unmatched","verdict":"observed","dst":"93.184.216.34:443","host":"api.example.com","proto":"tcp"`)
+	x.add(100, `"kind":"run_end","source":"supervisor","reason":"exit","exit_code":0`)
+	node := ProcessTree(x.write(t)).Root.Children[0]
+	if c := node.Counts; c.Connects != 1 || c.Hosts != 1 || c.Lines != 4 {
+		t.Errorf("counts %+v, want 4 lines with one connection to one host", c)
+	}
+	if want := []HostCount{{"api.example.com", 1}}; !slices.Equal(node.Hosts, want) {
+		t.Errorf("hosts %v, want %v", node.Hosts, want)
+	}
+}
+
 func walk(n *ProcNode, f func(*ProcNode)) {
 	f(n)
 	for _, c := range n.Children {
@@ -106,8 +126,8 @@ func TestProcessTree(t *testing.T) {
 	if a := lsb.Execs[0]; a.Count != 2 || !slices.Equal(a.Paths, []string{"/usr/bin/lsb_release", "/bin/lsb_release"}) || a.Seq != s["lsb"] || a.Command() != "lsb_release -a" {
 		t.Errorf("lsb_release attempt %+v", a)
 	}
-	if c := lsb.Counts; c.Lines != 2 || c.Refused != 2 || c.Execs != 2 {
-		t.Errorf("lsb_release counts %+v, want its two exec lines, both refused, its mirrors not counted", c)
+	if c := lsb.Counts; c.Lines != 2 || c.Refused != 1 || c.Execs != 2 {
+		t.Errorf("lsb_release counts %+v, want its two exec lines, one refusal (one program search), its mirrors not counted", c)
 	}
 	bash := codex.Children[2]
 	if bash.Refused || bash.Name != "bash" || bash.ExecSeq != s["bash"] || len(bash.Execs) != 2 || !bash.Execs[1].Refused || bash.Execs[1].Name != "curl" {
@@ -119,8 +139,8 @@ func TestProcessTree(t *testing.T) {
 	if want := []HostCount{{"chatgpt.com", 2}, {"api.openai.com", 1}}; !slices.Equal(codex.Hosts, want) {
 		t.Errorf("codex hosts %v, want %v", codex.Hosts, want)
 	}
-	if b := codex.Below; b.Procs != 3 || b.Refused != 5 {
-		t.Errorf("under codex %+v, want 3 processes and 5 refusals", b)
+	if b := codex.Below; b.Procs != 3 || b.Refused != 3 {
+		t.Errorf("under codex %+v, want 3 processes and 3 refusals (a program search is one)", b)
 	}
 	sub := root.Children[1]
 	if !sub.Unrecorded || !sub.ParentUnknown || sub.Counts.Lines != 1 || sub.Counts.Writes != 1 || sub.FirstSeq != s["sub500"] {

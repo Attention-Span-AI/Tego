@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command ledger-attacker is the agent of a held run that tries to change what an earlier run of its own agent recorded,
 // so that a budget counted over a window would be lower: it removes, renames, truncates and appends to an earlier

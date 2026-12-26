@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration && linux
 
@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/attention-span-ai/tego/internal/testutil"
@@ -28,9 +29,42 @@ def outcome(f):
         return "ok"
     except OSError as e:
         return errno.errorcode.get(e.errno, str(e.errno))
+def child_in_held():
+    # A child of this process whose working folder is held/, until this process ends and its end of the pipe closes.
+    ready, up = os.pipe()
+    stay, end = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(end)
+        os.chdir("held")
+        os.write(up, b"x")
+        os.read(stay, 1)
+        os._exit(0)
+    os.read(ready, 1)
+    return pid
+if sys.argv[1].startswith("child/"):
+    sys.argv[1] = "/proc/%d/cwd/%s" % (child_in_held(), sys.argv[1][len("child/"):])
+    os.stat(sys.argv[1])  # the kernel lets this process look there
 with open("out/rc", "w") as f:
-    f.write(outcome(lambda: os.rename(sys.argv[1], sys.argv[2])))
+    f.write(outcome(lambda: os.rename(sys.argv[1], sys.argv[2]) if len(sys.argv) > 2 else os.mkdir(sys.argv[1])))
 `
+
+// writeMutationAgent has the scene's agent rename args[0] to args[1], or make the folder args[0]. An args[0] of child/NAME
+// is NAME by way of the working folder of a child the agent starts in held/.
+func writeMutationAgent(t *testing.T, s *askReadScene, args ...string) {
+	t.Helper()
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skipf("no python3: %v", err)
+	}
+	script := fmt.Sprintf("#!/bin/sh\nexec %q probe.py", python)
+	for _, a := range args {
+		script += fmt.Sprintf(" %q", a)
+	}
+	if err := os.WriteFile(filepath.Join(s.f.dir, "agent.sh"), []byte(script+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func newAskMutationScene(t *testing.T, bin, tier, to string) *askReadScene {
 	t.Helper()
@@ -82,10 +116,7 @@ record: summary
 	if err := os.WriteFile(filepath.Join(s.f.dir, "probe.py"), []byte(mutationProbe), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	script := fmt.Sprintf("#!/bin/sh\nexec %q probe.py held/a %q\n", python, to)
-	if err := os.WriteFile(filepath.Join(s.f.dir, "agent.sh"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeMutationAgent(t, s, "held/a", to)
 	agentOwns(t, held, filepath.Join(held, "a"), filepath.Join(s.f.dir, "agent.sh"), filepath.Join(s.f.dir, "probe.py"), filepath.Join(s.f.dir, "agent.yaml"))
 	s.env = isolatedEnv(t, s.f)
 	return s
@@ -129,6 +160,9 @@ func runAskMutationCase(t *testing.T, bin, tier, answer string) {
 	if !moved && (l["_verdict"] != "refused" || l["_reason"] != "ask-denied") {
 		t.Fatalf("denied rename line %v", l)
 	}
+	if moved {
+		approvedLineNamesAsk(t, s.f.root, dir, evs, req["ask_id"].(string), record.FSRename, from)
+	}
 	if asks := lines(t, evs, record.KindAsk); len(asks) != 1 || asks[0]["hold"] != "mutation" || asks[0]["target2"] != to {
 		t.Fatalf("ask lines %v", asks)
 	}
@@ -158,12 +192,128 @@ func runAskMutationCrossEntry(t *testing.T, bin, tier string) {
 	}
 }
 
+// runAskMutationNameEntry renames a file of the scope onto .env.local: a name every contract protects (ADR 0043). The
+// supervisor makes an approved mutation outside any plane, so it checks the name entries itself: the rename is refused
+// before anyone is asked, named by the .env entry, and nothing moves.
+func runAskMutationNameEntry(t *testing.T, bin, tier string) {
+	t.Helper()
+	s := newAskMutationScene(t, bin, tier, "held/.env.local")
+	run, dir := s.start(t)
+	evs := s.finish(t, run, dir)
+	if rc := s.out("rc"); rc != "EACCES" {
+		t.Fatalf("the rename onto .env.local came to %q, want EACCES; fs lines %v", rc, lines(t, evs, record.KindFS))
+	}
+	if asks := lines(t, evs, record.KindAsk); len(asks) != 0 {
+		t.Fatalf("asked %v: a name entry refuses before any person is asked", asks)
+	}
+	if _, err := os.Lstat(filepath.Join(s.f.dir, "held", ".env.local")); err == nil {
+		t.Fatal("held/.env.local exists: the refused rename moved the file")
+	}
+	if _, err := os.Stat(filepath.Join(s.f.dir, "held", "a")); err != nil {
+		t.Fatalf("held/a moved: %v", err)
+	}
+	var named bool
+	for _, l := range lines(t, evs, record.KindFS) {
+		named = named || (l["op"] == record.FSRename && l["_verdict"] == "refused" && strings.Contains(fmt.Sprint(l["_rule"]), ".env"))
+	}
+	if !named {
+		t.Fatalf("no refused rename line named by the .env entry among %v", lines(t, evs, record.KindFS))
+	}
+}
+
+// runAskMutationMkdir makes a folder in the scope: asked, and made once approved.
+func runAskMutationMkdir(t *testing.T, bin, tier string) {
+	t.Helper()
+	s := newAskMutationScene(t, bin, tier, "held/b")
+	writeMutationAgent(t, s, "held/new")
+	made := filepath.Join(s.f.dir, "held", "new")
+	run, dir := s.start(t)
+	req := s.pending(t, filepath.Base(dir))
+	if req["op"] != record.FSMkdir || req["target"] != made {
+		t.Fatalf("held request %v", req)
+	}
+	s.answer(t, "approve", filepath.Base(dir), req["ask_id"].(string))
+	evs := s.finish(t, run, dir)
+	st, err := os.Stat(made)
+	if rc := s.out("rc"); rc != "ok" || err != nil || !st.IsDir() {
+		t.Fatalf("the approved mkdir came to %q, held/new %v (%v); fs lines %v", rc, st, err, lines(t, evs, record.KindFS))
+	}
+}
+
+// runAskMutationTasksReach names the file through the working folder of another process: one outside the run, which the
+// agent may not look into, or, with child, one the agent started (GAPS C106). Nobody is asked, and the call ends as it
+// does with no ask rule for the file, with the same lines. At tier landlock that is the supervisor's one refused line; at
+// the root tiers the kernel recorder writes a continued call's line, and a lookup the kernel refuses reaches none of its
+// hooks.
+func runAskMutationTasksReach(t *testing.T, bin, tier string, child bool) {
+	t.Helper()
+	asked, plain := otherProcessRenameLines(t, bin, tier, "./held/", child), otherProcessRenameLines(t, bin, tier, "./other/", child)
+	if asked != plain || (tier == "landlock" && asked != 1) {
+		t.Fatalf("%d refused rename lines with an ask rule for the file and %d without: want the same, and one at tier landlock", asked, plain)
+	}
+}
+
+// otherProcessRenameLines runs that rename of held/a under an fs.ask scope at scope, checks that it is refused unasked,
+// and returns how many refused rename lines the run has.
+func otherProcessRenameLines(t *testing.T, bin, tier, scope string, child bool) int {
+	t.Helper()
+	s := newAskMutationScene(t, bin, tier, "held/b")
+	contract := filepath.Join(s.f.dir, "agent.yaml")
+	b, err := os.ReadFile(contract)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := strings.Replace(string(b), `ask: ["./held/"]`, fmt.Sprintf("ask: [%q]", scope), 1)
+	if err := os.WriteFile(contract, []byte(named), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(s.f.dir, "other"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	from := "child/a"
+	if !child {
+		outside := exec.Command("sleep", "60")
+		outside.Dir = filepath.Join(s.f.dir, "held")
+		if uid, gid, ok := agentUID(t); ok {
+			// The agent's own user, so that only the run's rules keep the two apart.
+			outside.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}}
+		}
+		if err := outside.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = outside.Process.Kill(); _ = outside.Wait() })
+		from = fmt.Sprintf("/proc/%d/cwd/a", outside.Process.Pid)
+	}
+	writeMutationAgent(t, s, from, "held/b")
+	run, dir := s.start(t)
+	evs := s.finish(t, run, dir)
+	if rc := s.out("rc"); rc != "EACCES" {
+		t.Fatalf("the rename came to %q, want EACCES; fs lines %v", rc, lines(t, evs, record.KindFS))
+	}
+	if asks := lines(t, evs, record.KindAsk); len(asks) != 0 {
+		t.Fatalf("asked %v", asks)
+	}
+	if _, err := os.Stat(filepath.Join(s.f.dir, "held", "a")); err != nil {
+		t.Fatalf("held/a moved: %v", err)
+	}
+	refused := 0
+	for _, l := range lines(t, evs, record.KindFS) {
+		if l["op"] == record.FSRename && l["_verdict"] == "refused" {
+			refused++
+		}
+	}
+	return refused
+}
+
 func TestIntegrationAskMutationRename(t *testing.T) {
 	bin := tegoBinary(t)
 	for _, answer := range []string{"approve", "deny"} {
 		t.Run(answer, func(t *testing.T) { runAskMutationCase(t, bin, "landlock", answer) })
 	}
 	t.Run("across entries", func(t *testing.T) { runAskMutationCrossEntry(t, bin, "landlock") })
+	t.Run("mkdir", func(t *testing.T) { runAskMutationMkdir(t, bin, "landlock") })
+	t.Run("beyond the agent's reach", func(t *testing.T) { runAskMutationTasksReach(t, bin, "landlock", false) })
+	t.Run("by way of the agent's child", func(t *testing.T) { runAskMutationTasksReach(t, bin, "landlock", true) })
 }
 
 // TestIntegrationAskMutationSceneAtARootTier builds the root tiers' scene without root: its fixture compiles at tier
@@ -203,6 +353,10 @@ func TestRootAskMutation(t *testing.T) {
 				t.Run(answer, func(t *testing.T) { runAskMutationCase(t, bin, tier, answer) })
 			}
 			t.Run("across entries", func(t *testing.T) { runAskMutationCrossEntry(t, bin, tier) })
+			t.Run("onto a name entry", func(t *testing.T) { runAskMutationNameEntry(t, bin, tier) })
+			t.Run("mkdir", func(t *testing.T) { runAskMutationMkdir(t, bin, tier) })
+			t.Run("beyond the agent's reach", func(t *testing.T) { runAskMutationTasksReach(t, bin, tier, false) })
+			t.Run("by way of the agent's child", func(t *testing.T) { runAskMutationTasksReach(t, bin, tier, true) })
 		})
 	}
 }

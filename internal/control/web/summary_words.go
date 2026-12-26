@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -13,8 +13,23 @@ func contractFilterURL(query, state string) string {
 	return "/rules?" + url.Values{"filters": {"1"}, "q": {query}, "state": {state}}.Encode()
 }
 
-// phoneRuleName identifies the access category. Exact targets and full rule
-// sentences belong to the linked Rule page rather than the phone summary row.
+// phoneRuleEntry is the entry a rule row is about, for the line under its category in the phone's summary row: two
+// rows of one category are told apart by it. The full rule sentence still belongs to the linked Rule page. A built-in
+// rule has a fixed name of its own and no entry. A long entry is shortened in the middle, as a request's target is.
+func phoneRuleEntry(r ruleRow) string {
+	key := strings.ToLower(r.Key)
+	if strings.HasPrefix(key, "built-in.") || strings.HasPrefix(key, "builtin.") {
+		return ""
+	}
+	entry := r.Target
+	if entry == "" {
+		entry = r.Value // a live block names its value
+	}
+	return cutTarget("", "", strings.Join(strings.Fields(entry), " "), 46)
+}
+
+// phoneRuleName identifies the access category: the title of the phone's summary row. The entry is the line under
+// it (phoneRuleEntry).
 func phoneRuleName(r ruleRow) string {
 	key := strings.ToLower(r.Key)
 	// Built-in rules have fixed names of their own: each row names its category, never a path.

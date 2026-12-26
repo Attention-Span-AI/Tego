@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package liveblock
 
@@ -45,6 +45,9 @@ type Set struct {
 	serial uint64
 	// timed is a Set holding a block with an until or a from: only then does a match read the clock.
 	timed bool
+	// placed is how many of the compiled entries a person placed (not a fence refusal), counted once where the entries are
+	// compiled, whatever blocks each becomes: a kind of block added later is counted without its own list being known here.
+	placed int
 }
 
 // window is when a block refuses: from its from (zero: now) until its until (zero: no end), each judged on both clocks
@@ -67,8 +70,11 @@ func (w window) active(c Clock) bool {
 type execBlock struct {
 	e Entry
 	w window
-	// dir is a value ending in "/": every program beneath it.
-	dir bool
+	// dir is a value ending in "/": every program beneath it. path is the folder a dir block matches: the entry's value,
+	// or (alias) its Real, the folder the value led to when the block was written. Both refuse under the entry's rule.
+	dir   bool
+	path  string
+	alias bool
 	// base is a bare program name.
 	base bool
 	id   FileID
@@ -124,6 +130,9 @@ func CompileEntries(entries []Entry, serial uint64, res Resolved) *Set {
 	}
 	s := &Set{serial: serial}
 	for _, e := range entries {
+		if !e.Fence {
+			s.placed++
+		}
 		w := window{until: e.Until, from: e.From}
 		if !e.Until.IsZero() {
 			w.untilPin, w.untilPinned = res.Boot[DeadlineKey(e.Key(), e.Until)]
@@ -139,10 +148,16 @@ func CompileEntries(entries []Entry, serial uint64, res Resolved) *Set {
 				s.words = append(s.words, wordsBlock{e: e, w: w})
 				continue
 			}
-			b := execBlock{e: e, w: w, dir: strings.HasSuffix(e.Value, "/"), base: !strings.HasPrefix(e.Value, "/")}
+			b := execBlock{e: e, w: w, path: e.Value, dir: strings.HasSuffix(e.Value, "/"), base: !strings.HasPrefix(e.Value, "/")}
 			b.id, b.idOK = res.Files[e.Value]
 			b.grant = e.Match == MatchLink && !b.dir && !b.base
 			s.exec = append(s.exec, b)
+			if b.dir && e.Real != "" {
+				// The folder was written through a link: the supervisor also knows a program by its own path, in the
+				// real folder.
+				b.path, b.alias = e.Real, true
+				s.exec = append(s.exec, b)
+			}
 		case KindNet:
 			b := netBlock{e: e, w: w}
 			switch {
@@ -228,7 +243,9 @@ func (s *Set) Fenced() int {
 		}
 	}
 	for _, b := range s.exec {
-		count(b.e)
+		if !b.alias {
+			count(b.e)
+		}
 	}
 	for _, b := range s.words {
 		count(b.e)
@@ -245,6 +262,17 @@ func (s *Set) Fenced() int {
 		}
 	}
 	return n
+}
+
+// Placed is how many of s's entries a person placed (not a fence refusal of an Adjustable run's own), in force now, waiting
+// for their time or already over; 0 for a nil Set. A block is dropped at a restart, so an approval given before one
+// that is still to come, or has been, must not outlive it: the launcher keeps every approval out of what it passes on
+// while this is not 0.
+func (s *Set) Placed() int {
+	if s == nil {
+		return 0
+	}
+	return s.placed
 }
 
 // The Has* methods are structural: they report that s holds such a block, refusing now or not (one that ended, or one
@@ -368,7 +396,7 @@ func (s *Set) MatchExec(names []string, id FileID, idOK bool, g Grant) (Entry, b
 					return b.e, true
 				}
 			case b.dir:
-				if strings.HasPrefix(n, b.e.Value) {
+				if strings.HasPrefix(n, b.path) {
 					return b.e, true
 				}
 			case n == b.e.Value:

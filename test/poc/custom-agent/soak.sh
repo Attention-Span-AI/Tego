@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # soak.sh -- a long unattended run of the custom agent under tego, sampled every minute (README.md). It
 # answers: over hours, does tego leak memory or descriptors, burn cpu, slow the agent, fill a disk, or fail the run for

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -7,6 +7,8 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -15,11 +17,15 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 )
 
-// pathCall and netCall are one logged landlock_add_rule each (I3).
+// pathCall and netCall are one logged landlock_add_rule each (I3). Path, IsDir and id are what the number named
+// during the call: an enumerated sibling, closed after its rule (ruleSibling), is known to a test by them alone.
 type pathCall struct {
 	FD     int
 	Access uint64
 	Flags  int
+	Path   string
+	IsDir  bool
+	id     devIno
 }
 
 type netCall struct {
@@ -43,6 +49,8 @@ type fakeSyscalls struct {
 	addErrAt  int // fail the n-th path rule (1-based) when addErr is set; 0 = first
 
 	rulesets map[int]devIno // what each ruleset number CreateRuleset handed out named then, for ProbeRuleset
+
+	keep func(fd int) error // called with each path rule's descriptor when set (prepareKeeping)
 }
 
 func (f *fakeSyscalls) CreateRuleset(attr *unix.LandlockRulesetAttr, flags int) (int, error) {
@@ -99,9 +107,17 @@ func (f *fakeSyscalls) ProbeRuleset(fd int) error {
 }
 
 func (f *fakeSyscalls) AddPathRule(_ int, attr *unix.LandlockPathBeneathAttr, flags int) error {
-	f.paths = append(f.paths, pathCall{FD: int(attr.Parent_fd), Access: attr.Allowed_access, Flags: flags})
+	call := pathCall{FD: int(attr.Parent_fd), Access: attr.Allowed_access, Flags: flags}
+	call.Path, _ = os.Readlink("/proc/self/fd/" + strconv.Itoa(call.FD))
+	var st unix.Stat_t
+	call.IsDir = unix.Fstat(call.FD, &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFDIR
+	call.id = devIno{dev: st.Dev, ino: st.Ino}
+	f.paths = append(f.paths, call)
 	if f.addErr != nil && len(f.paths) > f.addErrAt {
 		return f.addErr
+	}
+	if f.keep != nil {
+		return f.keep(call.FD)
 	}
 	return nil
 }
@@ -137,7 +153,11 @@ func fsRule(kind agent.FSKind, path string) agent.FSRule {
 // prepare runs Prepare at the given ABI with a fake kernel and returns the concrete handle.
 func prepare(t *testing.T, abi int, rt *agent.RuleTable) (*Handle, *fakeSyscalls) {
 	t.Helper()
-	fake := &fakeSyscalls{abi: abi}
+	return prepareWith(t, &fakeSyscalls{abi: abi}, rt)
+}
+
+func prepareWith(t *testing.T, fake *fakeSyscalls, rt *agent.RuleTable) (*Handle, *fakeSyscalls) {
+	t.Helper()
 	b := New(Options{syscalls: fake})
 	h, err := b.Prepare(context.Background(), rt, Run{})
 	if err != nil {
@@ -145,6 +165,25 @@ func prepare(t *testing.T, abi int, rt *agent.RuleTable) (*Handle, *fakeSyscalls
 	}
 	t.Cleanup(func() { _ = h.Close() })
 	return h, fake
+}
+
+// prepareKeeping is prepare with a ruleset that keeps every inode it has a rule for until the test ends, as the
+// kernel's does. A test that makes files after Prepare and expects the Snapshot to refuse them needs it: without that
+// reference a listed file that is deleted, one of another test in the folders above TMPDIR included, lends its inode
+// number to the next file made, and the Snapshot takes the new file for the listed one.
+func prepareKeeping(t *testing.T, abi int, rt *agent.RuleTable) *Handle {
+	t.Helper()
+	fake := &fakeSyscalls{abi: abi}
+	fake.keep = func(fd int) error {
+		kept, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+		if err != nil {
+			return err
+		}
+		t.Cleanup(func() { _ = unix.Close(kept) })
+		return nil
+	}
+	h, _ := prepareWith(t, fake, rt)
+	return h
 }
 
 // prepareErr runs Prepare expecting failure and returns the error.
@@ -162,20 +201,66 @@ func prepareErr(t *testing.T, abi int, rt *agent.RuleTable, fake *fakeSyscalls) 
 	return err
 }
 
-// entry finds the held entry for path; ok false when none.
+// ruled is every entry the set holds, each with the rights of every rule the fake took on its inode, as the kernel
+// unions them, then every inode it took a rule on that the set does not hold: the enumerated siblings (ruleSibling),
+// with FD -1. Without a fake's log it is the held entries alone.
+func ruled(fds *fdSet, sc landlockSyscalls) []openPath {
+	out := slices.Clone(fds.open)
+	f, ok := sc.(*fakeSyscalls)
+	if !ok {
+		return out
+	}
+	for _, c := range f.paths {
+		if i, held := fds.ids[c.id]; held {
+			out[i].Access |= accessFS(c.Access)
+			continue
+		}
+		out = append(out, c.sibling())
+	}
+	return out
+}
+
+// sibling is the entry of a rule whose descriptor the set did not keep.
+func (c *pathCall) sibling() openPath {
+	return openPath{FD: -1, Path: c.Path, Kind: kindDenySibling, Access: accessFS(c.Access), IsDir: c.IsDir, id: c.id}
+}
+
+// entries is ruled of a handle: every entry Prepare held or gave a rule.
+func (h *Handle) entries() []openPath { return ruled(h.fds, h.sc) }
+
+// entry is the one of entries for path, ok false when none. It builds no list: a test asks it for every name of a
+// folder, and the folders above TMPDIR may hold tens of thousands.
 func (h *Handle) entry(path string) (openPath, bool) {
-	for _, p := range h.fds.open {
-		if p.Path == path {
-			return p, true
+	var calls []pathCall
+	if f, ok := h.sc.(*fakeSyscalls); ok {
+		calls = f.paths
+	}
+	for i, e := range h.fds.open {
+		if e.Path != path {
+			continue
+		}
+		for j := range calls {
+			if at, held := h.fds.ids[calls[j].id]; held && at == i {
+				e.Access |= accessFS(calls[j].Access)
+			}
+		}
+		return e, true
+	}
+	for j := range calls {
+		if calls[j].Path != path {
+			continue
+		}
+		if _, held := h.fds.ids[calls[j].id]; !held {
+			return calls[j].sibling(), true
 		}
 	}
 	return openPath{}, false
 }
 
-// entriesUnder counts held entries of kind directly under dir.
+// entriesUnder counts entries of kind directly under dir.
 func (h *Handle) entriesUnder(dir string, kind entryKind) int {
 	n := 0
-	for _, p := range h.fds.open {
+	for _, p := range h.entries() {
 		if p.Kind == kind && filepath.Dir(p.Path) == dir {
 			n++
 		}

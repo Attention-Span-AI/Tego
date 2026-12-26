@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package config
 
@@ -54,6 +54,7 @@ func (g merger) apply(m *Machine, d *layerData) {
 	setting(&m.Retention, d.retention, g)
 	setting(&m.GCInterval, d.gcInterval, g)
 	lower(&m.Record.MaxRunBytes, d.maxRunBytes, "record.max_run_bytes", ByteSize.String, g)
+	setting(&m.Record.SegmentBytes, d.segmentBytes, g)
 	setting(&m.StopGrace, d.stopGrace, g)
 	setting(&m.Ask.Timeout, d.askTimeout, g)
 	setting(&m.Ask.Notify, d.askNotify, g)

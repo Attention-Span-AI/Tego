@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package budgetwindow
 
@@ -125,10 +125,12 @@ const slack = time.Minute
 // sslMarker is what a model response's line holds; a line without it is not decoded for the count.
 var sslMarker = []byte(string(record.KindSSLResponse))
 
+// carryKey keeps apart what is priced apart: the minute, and every mark of a response that changes its price.
 type carryKey struct {
-	minute   int64
-	model    string
-	modified bool
+	minute     int64
+	model      string
+	modified   bool
+	inputBound bool
 }
 
 // Read returns the spend of this agent's earlier runs inside the window.
@@ -262,10 +264,11 @@ func readRun(ctx context.Context, dir, id string, req Request, from time.Time, h
 		if !ok || ev.TS.Before(from) {
 			continue
 		}
-		k := carryKey{minute: ev.TS.Unix() / 60, model: u.Model, modified: u.Modified}
+		k := carryKey{minute: ev.TS.Unix() / 60, model: u.Model, modified: u.Modified, inputBound: u.InputBound}
 		c := sums[k]
 		if c == nil {
-			c = &limits.CarryUse{At: time.Unix(k.minute*60, 0).UTC(), Usage: ledger.TokenUsage{Model: u.Model, Modified: u.Modified}}
+			c = &limits.CarryUse{At: time.Unix(k.minute*60, 0).UTC(),
+				Usage: ledger.TokenUsage{Model: u.Model, Modified: u.Modified, InputBound: u.InputBound}}
 			sums[k] = c
 		}
 		add(&c.Usage, u)

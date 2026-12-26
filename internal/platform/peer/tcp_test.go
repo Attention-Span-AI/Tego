@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package peer
 
@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/attention-span-ai/tego/internal/platform/sockdiag"
 	"github.com/attention-span-ai/tego/internal/runscope"
 )
 
@@ -111,7 +112,7 @@ func TestParseDiagInfoReadsTheInode(t *testing.T) {
 	ne := binary.NativeEndian
 	body := make([]byte, diagMsgLen, diagMsgLen+16)
 	body[0] = unix.AF_INET
-	putDiagTuple(body[4:], unix.AF_INET, client, server)
+	sockdiag.PutTuple(body[4:], unix.AF_INET, client, server)
 	ne.PutUint32(body[diagMsgLen-4:], 987654)
 	attr := make([]byte, 12)
 	ne.PutUint16(attr[0:], 12)
@@ -142,7 +143,7 @@ func TestParseDiagCgroup(t *testing.T) {
 	reply := func(tupleFrom netip.AddrPort, attrs ...[]byte) []byte {
 		body := make([]byte, diagMsgLen)
 		body[0] = unix.AF_INET
-		putDiagTuple(body[4:], unix.AF_INET, tupleFrom, server)
+		sockdiag.PutTuple(body[4:], unix.AF_INET, tupleFrom, server)
 		for _, a := range attrs {
 			body = append(body, a...)
 		}
@@ -195,34 +196,9 @@ func TestParseDiagCgroup(t *testing.T) {
 	}
 }
 
-// TestDiagProbeENOENT: tcpDiagMissing's empty dump says the kernel has no TCP socket diagnostics only when its answer
-// carries ENOENT, as an NLMSG_ERROR or an NLMSG_DONE's status; a plain NLMSG_DONE, a listed socket, another errno or a
-// short answer leaves the miss ErrNoSocket.
-func TestDiagProbeENOENT(t *testing.T) {
-	ne := binary.NativeEndian
-	answer := func(typ uint16, status int32) []byte {
-		m := make([]byte, diagHdrLen+4)
-		ne.PutUint32(m[0:], uint32(len(m)))
-		ne.PutUint16(m[4:], typ)
-		ne.PutUint32(m[diagHdrLen:], uint32(status))
-		return m
-	}
-	for _, tc := range []struct {
-		name string
-		msg  []byte
-		want bool
-	}{
-		{"error ENOENT", answer(diagErrorType, -int32(unix.ENOENT)), true},
-		{"done ENOENT", answer(unix.NLMSG_DONE, -int32(unix.ENOENT)), true},
-		{"done", answer(unix.NLMSG_DONE, 0), false},
-		{"error EPERM", answer(diagErrorType, -int32(unix.EPERM)), false},
-		{"a socket listed", answer(unix.SOCK_DIAG_BY_FAMILY, -int32(unix.ENOENT)), false},
-		{"short", answer(diagErrorType, -int32(unix.ENOENT))[:diagHdrLen+2], false},
-	} {
-		if got := diagProbeENOENT(tc.msg); got != tc.want {
-			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
-		}
-	}
+// TestTCPSocketCgroupOfNoSocket: on this machine the kernel either answers TCP lookups or does not; a lookup of no socket
+// says which (the probe's own table is platform/sockdiag's TestProbeAnsweredENOENT).
+func TestTCPSocketCgroupOfNoSocket(t *testing.T) {
 	// On this machine: the kernel either answers TCP lookups or does not; a lookup of no socket says which.
 	_, err := TCPSocketCgroup(netip.MustParseAddrPort("127.0.0.1:1"), netip.MustParseAddrPort("127.0.0.1:2"))
 	if !errors.Is(err, ErrNoSocket) && !errors.Is(err, ErrNoTCPDiag) && !errors.Is(err, unix.EPROTONOSUPPORT) {

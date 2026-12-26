@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build linux && amd64
 
@@ -85,8 +85,8 @@ func TestConfigAbsentLayerAccesses(t *testing.T) {
 	}
 }
 
-// A statfs passes the audit only as the look at a layer's ancestor that config.ThroughProc makes (GAPS C250's pending
-// exception): not of a sibling folder, not of an unrelated path, and no other call that follows links.
+// A statfs passes the audit only as the look at a layer's ancestor that config.ThroughProc makes (ADR 0144's exception
+// to I10): not of a sibling folder, not of an unrelated path, and no other call that follows links.
 func TestWalkLookTakesStatfsOnlyOfALayersAncestors(t *testing.T) {
 	layer := "/home/u/.tego/config.yaml"
 	statfs := testutil.Syscall{Name: "statfs", Nr: unix.SYS_STATFS}

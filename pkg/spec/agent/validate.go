@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -61,6 +61,7 @@ func validateMerged(ds *diags, c *Contract, top string) {
 	validateMCP(ds, c)
 	validateMCPTools(ds, c)
 	validateBusinessRules(ds, c)
+	validateModelTLS(ds, c)
 	validateModelRoutes(ds, c) // before credentials, whose allow entries may name a route's backend
 	validateCredentials(ds, c)
 	validateExec(ds, c)
@@ -126,6 +127,7 @@ func validateLists(ds *diags, c *Contract) {
 		dupes(ds, c, "exec.ask", c.Exec.Ask)
 	}
 	dupes(ds, c, "env.pass", c.Env.Pass)
+	dupes(ds, c, "env.keep", c.Env.Keep)
 	dupes(ds, c, "env.deny", c.Env.Deny)
 }
 
@@ -190,6 +192,19 @@ func validateExec(ds *diags, c *Contract) {
 	total := 0
 	for _, l := range execLists {
 		for i, e := range l.of(c.Exec) {
+			if name, pkg := PackageEntry(e); pkg {
+				// ADR 0174 D12: a package entry grants a toolchain's files; it is a whole first word and a program name.
+				at := c.origins[l.key+"."+strconv.Itoa(i)]
+				switch {
+				case l.list != execmatch.ListAllow:
+					ds.errorf(at, CodeExecRule, "%s %q: a package entry grants files; it cannot refuse or ask", l.key, e).
+						fix("name the program in %s by its name instead", l.key)
+				case !packageNameRe.MatchString(name):
+					ds.errorf(at, CodeExecRule, "exec.allow %q: package: takes one program name (letters, digits, . _ + -), no path, no space", e).
+						fix("write package:gcc, package:ld, package:go or package:rustc")
+				}
+				continue
+			}
 			if l.list == execmatch.ListAllow && !execmatch.IsPattern(e) {
 				continue
 			}
@@ -257,6 +272,12 @@ func validateEnv(ds *diags, c *Contract) {
 	for i, n := range c.Env.Pass {
 		if _, ok := deny[n]; ok {
 			ds.warnf(c.origins["env.pass."+strconv.Itoa(i)], CodeRedundantRule, "env.pass %s is removed again by env.deny", n).
+				fix("drop it from one of the two lists")
+		}
+	}
+	for i, n := range c.Env.Keep {
+		if _, ok := deny[n]; ok {
+			ds.warnf(c.origins["env.keep."+strconv.Itoa(i)], CodeRedundantRule, "env.keep %s is removed again by env.deny", n).
 				fix("drop it from one of the two lists")
 		}
 	}
@@ -378,8 +399,10 @@ type modelAllow struct {
 
 // modelAllows lists the net.allow host entries that name a declared models[] endpoint, with their positions. Both
 // sides are compared in CanonicalHost's spelling, so api.example.com. and [::1] match as the guard matches them.
+// The default section's entries are none: Load made them, one per endpoint the agent may connect to itself (ADR
+// 0179); under the forwarder the guard refuses them, and the author has no line to remove.
 func modelAllows(c *Contract) []modelAllow {
-	if c.Net == nil || len(c.Models) == 0 {
+	if c.Net == nil || c.netDefault || len(c.Models) == 0 {
 		return nil
 	}
 	models := make(map[string]string, len(c.Models))

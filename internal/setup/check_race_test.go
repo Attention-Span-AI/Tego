@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package setup
 
@@ -71,8 +71,8 @@ func TestApplyRefusesALinkSwappedInAfterTheCheck(t *testing.T) {
 			if err == nil || ok || made != nil {
 				t.Fatalf("Apply through a swapped-in link: made %q, ok %v, err %v", made, ok, err)
 			}
-			if !strings.Contains(err.Error(), link+" is a symbolic link") {
-				t.Errorf("the error does not name the link %s: %v", link, err)
+			if !strings.Contains(err.Error(), link+" is a symbolic link where a folder was expected") {
+				t.Errorf("the error does not name the link %s, where a folder was expected: %v", link, err)
 			}
 			if strings.Contains(err.Error(), "yourself") { // made by hand through the link, the folder lands where it leads
 				t.Errorf("the error offers to make the folder through the link: %v", err)
@@ -134,7 +134,7 @@ func TestCreateOutsideTheProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	made, err = Create(&Result{MakeDirs: []string{filepath.Join(base, "socks", "sub")}}, dir)
-	if err == nil || made != nil || !strings.Contains(err.Error(), filepath.Join(base, "socks")+" is a symbolic link") {
+	if err == nil || made != nil || !strings.Contains(err.Error(), filepath.Join(base, "socks")+" is a symbolic link where a folder was expected") {
 		t.Fatalf("Create through a link outside the project: made %q, err %v", made, err)
 	}
 	if es, _ := os.ReadDir(elsewhere); len(es) > 0 {

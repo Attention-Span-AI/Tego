@@ -13,6 +13,7 @@ group programs default_kind="exec" default_hits=0
   rule exec.allow | sh | exec[sh] | allow | hits 0
   rule exec.allow | git | exec[git] | allow | hits 11000
 group network default_kind="net" default_hits=11000
+  rule built-in.datagrams |  |  | deny | hits 0
 group env default_kind="" default_hits=0
 group limits default_kind="" default_hits=0
 group live default_kind="" default_hits=0
@@ -24,7 +25,6 @@ group always-on default_kind="" default_hits=0
   rule builtin.other_tty |  | builtin.other_tty | deny | hits 0
   rule built-in.own-records |  |  | deny | hits 0
   rule built-in.contract |  |  | deny | hits 0
-  rule built-in.host-sockets |  | host-sockets | deny | hits 0
   rule built-in.route-read |  | route-query | allow | hits 0
   rule built-in.no-setuid |  |  | deny | hits 0
   rule record |  |  | note | hits 0

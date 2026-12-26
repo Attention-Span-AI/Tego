@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package inforce
 
@@ -24,10 +24,14 @@ func Words(ruleKey string) string {
 		return "Not in contract"
 	case "net.resolver":
 		return "DNS lookup"
+	case "net.lookup-probe":
+		return "Address lookup, cannot send"
 	case "held-unsupported":
 		return "Cannot hold"
 	case "host-sockets":
 		return "Host socket"
+	case "own_servers":
+		return "The agent's own server"
 	case "builtin.host_ipc":
 		return "Host IPC refused"
 	case "builtin.tego_surface":
@@ -56,6 +60,19 @@ func Words(ruleKey string) string {
 			v = val
 		}
 		return "Fence: " + v
+	}
+	if v, ok := inner("live.lift"); ok {
+		// A lift of something the fence does not hold, refused: the request's own kind says nothing a person needs.
+		if _, val, cut := strings.Cut(v, ":"); cut {
+			v = val
+		}
+		return "Lift refused: " + v
+	}
+	if v, ok := inner("models"); ok {
+		return "Model, only through Tego: " + v
+	}
+	if v, ok := inner("models.port"); ok {
+		return "Port kept for the model: " + v
 	}
 	if v, ok := inner("net"); ok {
 		v = strings.TrimPrefix(strings.TrimPrefix(v, "tcp://"), "udp://")

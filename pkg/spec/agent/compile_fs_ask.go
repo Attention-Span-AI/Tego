@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -35,6 +35,7 @@ func (k *compiler) fsAsk() {
 		c.origins["fs.write."+key] = k.pos("fs.ask." + key)
 	}
 	fork.c, fork.rt, fork.ds, fork.askScope = &c, &table, diags{}, true
+	fork.probeErrs = nil // its own, kept with the compiler's after b.writes
 	ledger := ""
 	if k.m.LedgerRoot.Value != "" {
 		ledger = k.abs(k.m.LedgerRoot.Value)
@@ -42,6 +43,16 @@ func (k *compiler) fsAsk() {
 	mt, _ := k.mountTable() // fs already reports unavailable metadata
 	b := &fsBuilder{k: &fork, mt: mt}
 	b.writes(fs.Write, ledger)
+	// A probe the copy's search could not make refuses the compile as the compiler's own do: the rows no approval
+	// reopens (AskDenyWrite) would otherwise be built from the answer the failure made.
+	for _, e := range fork.probeErrs {
+		k.probeFailed(e)
+	}
+	for _, r := range table.RootOnlyPlaces { // ADR 0174 D16: a place an ask-only contract takes as absent is listed too
+		if !slices.ContainsFunc(k.rt.RootOnlyPlaces, func(o RootOnlyPlace) bool { return o.Path == r.Path }) {
+			k.rt.RootOnlyPlaces = append(k.rt.RootOnlyPlaces, r)
+		}
+	}
 	for _, d := range fork.ds.list {
 		d.Message, d.Fix = strings.ReplaceAll(d.Message, "fs.write", "fs.ask"), strings.ReplaceAll(d.Fix, "fs.write", "fs.ask")
 		k.ds.list = append(k.ds.list, d)

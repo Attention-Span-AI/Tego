@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # LAB ONLY. Runs after explicit owner setup; no agent or caller command is run.
 set -euo pipefail
 : "${COSIGN_SHA256:?configure the independently checked v3.1.3 amd64 binary hash}"

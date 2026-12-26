@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -200,7 +201,11 @@ func (p *printer) ask(c *AskConfig) {
 	if c.OnTimeout == AskOnTimeoutRefuseAlways {
 		onTimeout += " (a timed-out ask's operation, rule and target are refused at once for the rest of the run)"
 	}
-	p.line("ask       hold=%s timeout=%s max_pending=%d on_timeout=%s", string(c.Hold), Duration(c.Timeout).String(), c.MaxPending, onTimeout)
+	remember := "the run"
+	if c.Remember > 0 {
+		remember = "the run and the agent's later runs for " + c.Remember.String() + " (tego ask forget undoes one)"
+	}
+	p.line("ask       hold=%s timeout=%s max_pending=%d on_timeout=%s remember=%s", string(c.Hold), Duration(c.Timeout).String(), c.MaxPending, onTimeout, remember)
 }
 
 // fs prints the fs entries; held says a run at tier landlock holds its reads (ADR 0069), so a deny_read the ruleset
@@ -369,15 +374,18 @@ func (p *printer) execCommands(rt *RuleTable) {
 
 func (p *printer) net(rt *RuleTable) {
 	rules := rt.Net
-	// The heading says what a section the contract left out leaves open (SEMANTICS §1), since its entries (an implicit
-	// grant) or their absence print exactly like a section that refuses all else (R1): with no net: section the IP
-	// side is unrestricted and, unless host_sockets: true opens them, the unix side is the run's own sockets only (ADR
-	// 0070), so "net unrestricted" alone would say the host's daemon sockets are reachable.
+	// The heading says what the contract's net: form leaves open (SEMANTICS §1), since its entries (an implicit grant)
+	// or their absence print exactly like a section that refuses all else (R1): under net: {mode: open} the IP side is
+	// unrestricted and, unless host_sockets: true opens them, the unix side is the run's own sockets only (ADR 0070),
+	// so "net unrestricted" alone would say the host's daemon sockets are reachable; with no net: section the
+	// entries are the default section's (ADR 0179), which the reader did not write.
 	switch {
 	case rt.HostSocketsRefused():
-		p.line("%-9s IP unrestricted, unix sockets the run's own only (no net: section); %d entries", "net", len(rules))
+		p.line("%-9s IP unrestricted, unix sockets the run's own only (net: {mode: open}); %d entries", "net", len(rules))
 	case rt.HostSocketsOpened():
-		p.line("%-9s net unrestricted (no net: section, host_sockets: true); %d entries", "net", len(rules))
+		p.line("%-9s net unrestricted (net: {mode: open}, host_sockets: true); %d entries", "net", len(rules))
+	case rt.Contract.NetDefaulted():
+		p.line("%-9s every destination refused but Tego's own and the entries below (no net: section); %d entries", "net", len(rules))
 	default:
 		p.line("%-9s %d entries", "net", len(rules))
 	}
@@ -411,15 +419,51 @@ func (p *printer) net(rt *RuleTable) {
 		rows = append(rows, []string{r.RuleName(), r.Proto, target, addrs, ttl, string(r.Verdict)})
 	}
 	p.table([]string{"RULE", "PROTO", "TARGET", "ADDRESSES", "TTL", "VERDICT"}, rows)
+	p.listen(rt.Listen)
+	switch {
+	case !rt.OwnServers:
+	case slices.ContainsFunc(rt.Reach, rt.OwnServersAt):
+		p.line("%-9s at tier landlock the agent's own TCP servers on this computer, any port, and its connects to them (net.own_servers)", "servers")
+	default:
+		p.line("%-9s none: net.own_servers has no effect at tier %s", "servers", rt.Tier)
+	}
+}
+
+// listen prints the declared net.listen entries in the destinations' columns: the address and port a run may bind and
+// listen on, or the unix name. A contract that declares no list prints nothing (the list adds no restriction then,
+// SEMANTICS §5); an explicit empty one, which refuses every new bind, prints its heading with no row.
+func (p *printer) listen(rules []ListenRule) {
+	if rules == nil {
+		return
+	}
+	p.line("%-9s %d entries", "listen", len(rules))
+	rows := make([][]string, 0, len(rules))
+	for _, r := range rules {
+		target, addrs := netip.AddrPortFrom(r.Address, r.Port).String(), "static"
+		switch {
+		case r.Proto == ProtoUnix && r.Abstract:
+			target, addrs = "@"+r.UnixPath, "-"
+		case r.Proto == ProtoUnix:
+			target, addrs = r.UnixPath, "-"
+		}
+		rows = append(rows, []string{r.RuleName(), r.Proto, target, addrs, "-", string(VerdictAllow)})
+	}
+	p.table([]string{"RULE", "PROTO", "TARGET", "ADDRESSES", "TTL", "VERDICT"}, rows)
 }
 
 func (p *printer) env(rt *RuleTable) {
 	pass := "inherit all"
-	if rt.Env != nil {
+	switch {
+	case rt.Env != nil:
 		pass = strings.Join(rt.Env, ",")
 		if pass == "" {
 			pass = "none"
 		}
+	case !rt.EnvWhole:
+		pass = "inherit all but credentials"
+	}
+	if len(rt.EnvKeep) > 0 {
+		pass += " keep=" + strings.Join(rt.EnvKeep, ",")
 	}
 	keys := make([]string, 0, len(rt.Set))
 	for k := range rt.Set {
@@ -432,6 +476,12 @@ func (p *printer) env(rt *RuleTable) {
 	}
 	p.line("env       pass=%s deny=%s set=%s", pass, dash(strings.Join(rt.Deny, ",")), dash(strings.Join(set, ",")))
 	p.line("path      %s", pathRow(rt))
+	// The one folder a run makes besides a missing write entry (SEMANTICS §2), said where the variable is printed. The
+	// line names the entry, which the fs rows print already, and never the variable's value: a page that shows this
+	// table hides every env.set value by rewriting the env line's set= field, and no other line may carry one.
+	if t, ok := rt.TempDirInWrite(); ok {
+		p.line("tmpdir    env.set.TMPDIR is inside write entry %s: created by run when missing (that folder only, mode 0700)", t.Entry.Path)
+	}
 }
 
 // pathRow is the table's PATH row. A PATH the contract sets is shown as the file has it. One inherited from the

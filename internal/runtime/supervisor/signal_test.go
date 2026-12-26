@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package supervisor
 
@@ -14,8 +14,8 @@ import (
 
 // TestSignalScopeBelowABI6: below Landlock ABI 6 the ruleset has no signal scope, and the agent, sharing its
 // launcher's uid at tier 1, could SIGKILL or SIGSTOP the launcher and signal every other process of the user.
-// The loop continues a signal whose every target is in the run's cgroup and refuses any other EPERM, with a
-// refused line, as the ABI-6 scope would.
+// The loop continues a signal whose every target is in the run's cgroup, or sends it itself (a kill of a process
+// group), and refuses any other EPERM, with a refused line, as the ABI-6 scope would.
 func TestSignalScopeBelowABI6(t *testing.T) {
 	const (
 		agent    = 100 // the caller, in the run
@@ -45,8 +45,7 @@ func TestSignalScopeBelowABI6(t *testing.T) {
 		{"kill the user's shell", "kill", []uint64{shell, 1}, false},
 		{"kill every process", "kill", []uint64{neg(-1), 9}, false},
 		{"kill a group all in the run", "kill", []uint64{neg(-agentPG), 15}, true},
-		{"kill the launcher's group", "kill", []uint64{neg(-mixedPG), 19}, false},
-		{"kill its own group, which holds the launcher", "kill", []uint64{0, 9}, false},
+		{"kill the shell's group", "kill", []uint64{neg(-shell), 19}, false},
 		{"kill a pid that is gone", "kill", []uint64{999, 9}, true},
 		{"tgkill its own thread", "tgkill", []uint64{agent, 7, 23}, true},
 		{"tgkill the launcher", "tgkill", []uint64{launcher, launcher, 9}, false},
@@ -70,9 +69,9 @@ func TestSignalScopeBelowABI6(t *testing.T) {
 			l, sink := newTestLoop(t, f, pol)
 			l.handle(notifFor(nrs[tc.op], agent, tc.args...))
 			got, _ := f.lastResp()
-			cont := got.Flags&unix.SECCOMP_USER_NOTIF_FLAG_CONTINUE != 0
-			if cont != tc.allow {
-				t.Fatalf("response %+v: continued=%v, want %v", got, cont, tc.allow)
+			allowed := got.Flags&unix.SECCOMP_USER_NOTIF_FLAG_CONTINUE != 0 || got.Error == 0 && len(f.signalled) > 0
+			if allowed != tc.allow {
+				t.Fatalf("response %+v, %d signals sent: allowed=%v, want %v", got, len(f.signalled), allowed, tc.allow)
 			}
 			evs := sink.all()
 			if tc.allow {
@@ -186,16 +185,15 @@ func TestALineNamesTheProcessAndTheThread(t *testing.T) {
 	}
 }
 
-// TestGroupSignalsShareOneProcScan: below ABI 6 a group signal is decided over every member, and there is
-// no kernel interface that lists a group, so the host's whole /proc is read (~15 ms at 500 processes, on
-// one of four workers). A job-control shell or test runner polling a group with kill(-pgid, 0) paid that on
-// every call; one scan now answers the group signals of the next groupScanTTL. A group the scan did not
-// find is read again, since an empty group is continued: one a run process just made must not ride on a
-// snapshot from before it existed.
-func TestGroupSignalsShareOneProcScan(t *testing.T) {
-	kill := int32(nrX86Kill)
+// TestGroupTargetsShareOneProcScan: below ABI 6 a call that names a process group (F_SETOWN, setpriority) is decided over
+// every member, and there is no kernel interface that lists a group, so the host's whole /proc is read (~15 ms at 500
+// processes, on one of four workers). One scan answers the groups of the next groupScanTTL. A group the scan did not find is
+// read again, since an empty group is continued: one a run process just made must not ride on a snapshot from before it
+// existed. A kill of a group reads the run's own list instead, and scans only for a group that list has nobody of.
+func TestGroupTargetsShareOneProcScan(t *testing.T) {
+	kill, fcntl := int32(nrX86Kill), int32(nrX86Fcntl)
 	if nativeAuditArch() == auditArchARM {
-		kill = nrARMKill
+		kill, fcntl = nrARMKill, nrARMFcntl
 	}
 	neg := func(v int) uint64 { return uint64(int64(v)) }
 	f := newFake()
@@ -206,22 +204,30 @@ func TestGroupSignalsShareOneProcScan(t *testing.T) {
 	l, _ := newTestLoop(t, f, pol)
 	for i := 0; i < 5; i++ {
 		l.handle(notifFor(kill, 100, neg(-101), 0))
+		if got, _ := f.lastResp(); got.Flags != 0 || got.Error != 0 {
+			t.Fatalf("kill(-101, 0) %d: %+v, want success for a group in the run", i, got)
+		}
+	}
+	if f.groupScans != 0 {
+		t.Errorf("five kills of a group in the run scanned /proc %d times, want none", f.groupScans)
+	}
+	for i := 0; i < 5; i++ {
+		l.handle(notifFor(fcntl, 100, 3, unix.F_SETOWN, neg(-101)))
 		if got, _ := f.lastResp(); got.Flags&unix.SECCOMP_USER_NOTIF_FLAG_CONTINUE == 0 {
-			t.Fatalf("kill(-101) %d refused: %+v, want the in-run group continued", i, got)
+			t.Fatalf("F_SETOWN(-101) %d refused: %+v, want the in-run group continued", i, got)
 		}
 	}
 	if f.groupScans != 1 {
-		t.Errorf("five group signals within the window scanned /proc %d times, want 1", f.groupScans)
+		t.Errorf("five calls within the window scanned /proc %d times, want 1", f.groupScans)
 	}
-	// A group the snapshot does not hold: a run process makes it (setpgid(0, 0), so it leads it) and signals
-	// it at once.
+	// A group the snapshot does not hold: a run process makes it (setpgid(0, 0), so it leads it) and names it at once.
 	f.mu.Lock()
 	f.cgroups[103], f.pgrps[103] = "/run.scope", 103
 	f.cgroups[102], f.pgrps[102] = "/other.scope", 103 // and one outside the run is in it
 	f.mu.Unlock()
-	l.handle(notifFor(kill, 100, neg(-103), 9))
+	l.handle(notifFor(fcntl, 100, 3, unix.F_SETOWN, neg(-103)))
 	if got, _ := f.lastResp(); got.Error != -int32(unix.EPERM) {
-		t.Errorf("kill(-103) = %+v, want EPERM: the new group holds a process outside the run", got)
+		t.Errorf("F_SETOWN(-103) = %+v, want EPERM: one of its members is outside the run", got)
 	}
 	if f.groupScans != 2 {
 		t.Errorf("scans = %d, want a fresh one for a group the snapshot did not hold", f.groupScans)
@@ -248,8 +254,8 @@ func TestASignalToNoGroupScansNothingNew(t *testing.T) {
 	for _, pgid := range []int{99999, 101} {
 		for i := 0; i < 20; i++ {
 			l.handle(notifFor(kill, 100, neg(-pgid), 0))
-			if got, _ := f.lastResp(); got.Flags&unix.SECCOMP_USER_NOTIF_FLAG_CONTINUE == 0 {
-				t.Fatalf("kill(-%d) %d = %+v, want continued for the kernel to answer ESRCH", pgid, i, got)
+			if got, _ := f.lastResp(); got.Flags != 0 || got.Error != -int32(unix.ESRCH) {
+				t.Fatalf("kill(-%d) %d = %+v, want ESRCH", pgid, i, got)
 			}
 		}
 	}
@@ -261,8 +267,8 @@ func TestASignalToNoGroupScansNothingNew(t *testing.T) {
 	f.pgrpErrs = map[int]error{77: unix.EACCES}
 	f.mu.Unlock()
 	l.handle(notifFor(kill, 100, neg(-77), 9))
-	if got, _ := f.lastResp(); got.Flags&unix.SECCOMP_USER_NOTIF_FLAG_CONTINUE != 0 {
-		t.Errorf("kill(-77) with its leader unreadable was continued: %+v", got)
+	if got, _ := f.lastResp(); got.Error != -int32(unix.EPERM) {
+		t.Errorf("kill(-77) with its leader unreadable = %+v, want EPERM", got)
 	}
 }
 
@@ -315,7 +321,7 @@ func TestAGroupScanThatCannotReadAProcessRefuses(t *testing.T) {
 	neg := func(v int) uint64 { return uint64(int64(v)) }
 	f := newFake()
 	f.cgroups = map[int]string{100: "/run.scope", 50: "/other.scope"}
-	f.pgrps = map[int]int{100: 50, 50: 50}
+	f.pgrps = map[int]int{100: 100, 50: 50}
 	f.pgrpErrs = map[int]error{50: fmt.Errorf("read /proc/50/stat: %w", unix.EMFILE), 60: unix.ESRCH}
 	pol := testPolicy(nil, nil, nil)
 	pol.Cgroup = "/run.scope"

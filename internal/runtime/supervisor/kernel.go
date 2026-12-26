@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -7,6 +7,7 @@ package supervisor
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -73,6 +74,12 @@ type kernel interface {
 	ProcCgroup(pid int) (string, error)
 	ProcPgrp(pid int) (int, error)
 	ProcessGroups() (map[int][]int, error)
+	// CgroupProcs lists the live processes of a cgroup, named as ProcCgroup names it, and of those beneath it. Stat and
+	// Creds are a task's /proc/<tid>/stat and the credentials in its status. They serve a kill of a process group
+	// (signal_group.go).
+	CgroupProcs(cgroup string) ([]int, error)
+	Stat(tid int) (proc.Stat, error)
+	Creds(tid int) (sys.TaskCreds, error)
 
 	// OpenPidFD takes a pidfd for the task that trapped: thread-scoped (PIDFD_THREAD) where the kernel has
 	// the flag, and otherwise the plain form, which only a thread-group leader's tid gets; any other tid
@@ -83,6 +90,9 @@ type kernel interface {
 	// SignalPidFD sends sig through a pidfd (pidfd_send_signal, no flags): to the thread a PIDFD_THREAD
 	// pidfd names, and to the process otherwise. A task that has exited is ESRCH.
 	SignalPidFD(pidfd int, sig unix.Signal) error
+	// WaitKillable reports whether a task whose notification was received waits with its non-fatal signals held back
+	// until the answer (SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV, 5.19).
+	WaitKillable() bool
 	// SameFiles reports whether tasks a and b share one file-descriptor table (kcmp(2) KCMP_FILES): whether
 	// a descriptor number read out of one names the same file in the other.
 	SameFiles(a, b int) (bool, error)
@@ -107,6 +117,16 @@ type kernel interface {
 	// Connected reports whether the socket already has a peer (getpeername): a connected stream socket's
 	// send carries no destination the kernel will honour, whatever the caller put in msg_name.
 	Connected(fd int) bool
+	// LocalPort reads the port an IP socket is bound to, 0 for one that is unbound or that an AF_UNSPEC connect reset.
+	LocalPort(fd int) (int, error)
+	// SendQueue reads how many bytes of a UDP socket's datagrams the kernel still holds (SIOCOUTQ), corked ones
+	// included: an empty corked datagram counts too, by its buffer's own size.
+	SendQueue(fd int) (int, error)
+	// ShutSend is shutdown(fd, SHUT_WR). On an unconnected UDP socket it answers ENOTCONN and shuts the side all the same.
+	ShutSend(fd int) error
+	// DropReceived makes a socket drop every datagram that comes for it, for good: a classic filter that keeps nothing,
+	// locked with SO_LOCK_FILTER. nil means the kernel shows that filter as the locked one, whoever put it there.
+	DropReceived(fd int) error
 	// ConnectRaw connects fd to the sockaddr bytes exactly as the target passed them.
 	ConnectRaw(fd int, sa []byte) error
 	// TaskOf reads what a relayed unix connect needs to be made as the task tid (unixrelay.go): its
@@ -156,6 +176,8 @@ type kernel interface {
 	ScanDir(dir string) (dirScan, error)
 	// FinalIsLink says whether a path's final component is a symlink, for a path in a big scanned directory.
 	FinalIsLink(p string) (bool, error)
+	// Missing reports whether no file has the name p; false too where that cannot be told.
+	Missing(p string) bool
 	// FinalIsDir says whether a path's final component, not followed, is a directory: what REFER's no-gain rule
 	// compares for a rename's moved object (decide.ReferRefuses). A missing name is not one.
 	FinalIsDir(p string) (bool, error)
@@ -485,6 +507,55 @@ func parseProcPgrp(b []byte) (int, error) {
 	return st.Pgrp, nil
 }
 
+// Stat reads /proc/<tid>/stat; a task that is gone is ESRCH.
+func (k sysKernel) Stat(tid int) (proc.Stat, error) {
+	b, err := readStat(tid)
+	if errors.Is(err, os.ErrNotExist) {
+		return proc.Stat{}, unix.ESRCH
+	}
+	if err != nil {
+		return proc.Stat{}, fmt.Errorf("read /proc/%d/stat: %w", tid, err)
+	}
+	return proc.ParseStat(b)
+}
+
+// Creds reads /proc/<tid>/status, which every process may read; a task that is gone is ESRCH.
+func (k sysKernel) Creds(tid int) (sys.TaskCreds, error) {
+	c, err := sys.ReadTaskCreds(tid)
+	if errors.Is(err, os.ErrNotExist) {
+		err = unix.ESRCH
+	}
+	return c, err
+}
+
+// CgroupProcs reads cgroup.procs of the cgroup and of every one beneath it. One beneath it that goes away meanwhile, or is
+// threaded and lists no processes of its own, has none.
+func (k sysKernel) CgroupProcs(cgroup string) ([]int, error) {
+	top := filepath.Join("/sys/fs/cgroup", cgroup) // the mount the launcher takes the run's own path from (splitCgroupPath)
+	var pids []int
+	err := filepath.WalkDir(top, func(at string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			return nil
+		}
+		var b []byte
+		if err == nil {
+			b, err = os.ReadFile(filepath.Join(at, "cgroup.procs"))
+		}
+		if err != nil && at == top {
+			return err
+		}
+		for _, f := range strings.Fields(string(b)) {
+			pid, err := strconv.Atoi(f)
+			if err != nil {
+				return fmt.Errorf("%s/cgroup.procs: %w", at, err)
+			}
+			pids = append(pids, pid)
+		}
+		return nil
+	})
+	return pids, err
+}
+
 // ProcessGroups maps every process group to its processes by reading every /proc/<pid>/stat: there is no
 // kernel interface that enumerates a group. The scan grows with the host, not the run, which is why
 // signalInside shares one across calls (groupCache).
@@ -550,6 +621,8 @@ func (k sysKernel) OpenPidFDProcess(pid int) (int, error) { return sys.PidfdOpen
 func (k sysKernel) SignalPidFD(pidfd int, sig unix.Signal) error {
 	return unix.PidfdSendSignal(pidfd, sig, nil, 0)
 }
+
+func (sysKernel) WaitKillable() bool { return sys.SeccompWaitKillable() }
 
 // kcmpFiles is KCMP_FILES (include/uapi/linux/kcmp.h), which golang.org/x/sys/unix does not define.
 const kcmpFiles = 2
@@ -662,6 +735,63 @@ func ipv4SourceRoute(opts []byte) bool {
 func (k sysKernel) Connected(fd int) bool {
 	_, err := unix.Getpeername(fd)
 	return err == nil
+}
+
+// LocalPort reads the local port of an IP socket (getsockname).
+func (k sysKernel) LocalPort(fd int) (int, error) {
+	sa, err := unix.Getsockname(fd)
+	if err != nil {
+		return 0, fmt.Errorf("getsockname(fd=%d): %w", fd, err)
+	}
+	switch sa := sa.(type) {
+	case *unix.SockaddrInet4:
+		return sa.Port, nil
+	case *unix.SockaddrInet6:
+		return sa.Port, nil
+	}
+	return 0, fmt.Errorf("getsockname(fd=%d): not an IP socket", fd)
+}
+
+// SendQueue reads SIOCOUTQ, which has TIOCOUTQ's number.
+func (k sysKernel) SendQueue(fd int) (int, error) {
+	n, err := unix.IoctlGetInt(fd, unix.TIOCOUTQ)
+	if err != nil {
+		return 0, fmt.Errorf("ioctl(fd=%d, SIOCOUTQ): %w", fd, err)
+	}
+	return n, nil
+}
+
+// ShutSend shuts the sending side.
+func (k sysKernel) ShutSend(fd int) error {
+	if err := unix.Shutdown(fd, unix.SHUT_WR); err != nil {
+		return fmt.Errorf("shutdown(fd=%d, SHUT_WR): %w", fd, err)
+	}
+	return nil
+}
+
+// DropReceived attaches the filter, locks it and reads it back. Only the reading decides: another thread can put its own
+// filter in place until the lock, and nobody can after it. A socket this did before (glibc resets one and probes again)
+// refuses the attach with EPERM and shows the same filter.
+func (k sysKernel) DropReceived(fd int) error {
+	drop := unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K} // keep 0 bytes: the datagram is dropped
+	prog := unix.SockFprog{Len: 1, Filter: &drop}
+	if err := unix.SetsockoptSockFprog(fd, unix.SOL_SOCKET, unix.SO_ATTACH_FILTER, &prog); err != nil && !errors.Is(err, unix.EPERM) {
+		return fmt.Errorf("setsockopt(fd=%d, SO_ATTACH_FILTER): %w", fd, err)
+	}
+	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_LOCK_FILTER, 1); err != nil {
+		return fmt.Errorf("setsockopt(fd=%d, SO_LOCK_FILTER): %w", fd, err)
+	}
+	var got [2]unix.SockFilter
+	n := uint32(len(got)) // SO_GET_FILTER counts instructions, not bytes, and answers EINVAL for a longer program
+	_, _, errno := unix.Syscall6(unix.SYS_GETSOCKOPT, uintptr(fd), unix.SOL_SOCKET, unix.SO_GET_FILTER,
+		uintptr(unsafe.Pointer(&got[0])), uintptr(unsafe.Pointer(&n)), 0)
+	if errno != 0 {
+		return fmt.Errorf("getsockopt(fd=%d, SO_GET_FILTER): %w", fd, errno)
+	}
+	if n != 1 || got[0] != drop {
+		return fmt.Errorf("fd %d: another filter is locked on the socket", fd)
+	}
+	return nil
 }
 
 // ConnectRaw connects with the bytes the target passed, never a re-serialized address: what the run asked

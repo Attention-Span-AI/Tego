@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -9,7 +9,7 @@ import (
 )
 
 func TestBuiltinUnixDecisionTable(t *testing.T) {
-	b := &BuiltinRefusals{Runtime: []string{"/run/user/1000"}, IPCDirs: []string{"/tmp/tmux-1000", "/run/screen/S-alice", "/tmp/emacs1000"}, TegoDirs: []string{"/home/alice/.tego", "/run/user/1000/tego"}, Ledger: "/ledger", Nodes: []string{"/run/dbus/system_bus_socket", "/bus-canonical", "/run/docker.sock"}, OwnRuntime: "/run/user/1000/tego/own"}
+	b := &BuiltinRefusals{Runtime: []string{"/run/user/1000"}, IPCDirs: []string{"/tmp/tmux-1000", "/run/screen/S-alice", "/tmp/emacs1000", "/tmp/nvim.alice"}, TegoDirs: []string{"/home/alice/.tego", "/run/user/1000/tego"}, Ledger: "/ledger", Nodes: []string{"/run/dbus/system_bus_socket", "/bus-canonical", "/run/docker.sock"}, OwnRuntime: "/run/user/1000/tego/own"}
 	cases := []struct {
 		path     string
 		explicit bool
@@ -21,6 +21,8 @@ func TestBuiltinUnixDecisionTable(t *testing.T) {
 		{"/run/user/1000/gnupg/S.gpg-agent.extra", true, BuiltinHostIPC},
 		{"/run/user/1000/gnupg/S.gpg-agent.browser", true, BuiltinHostIPC},
 		{"/run/user/1000/gnupg/S.dirmngr", true, BuiltinHostIPC},
+		{"/run/user/1000/gnupg/S.keyboxd", true, BuiltinHostIPC},
+		{"/run/user/1000/gnupg/S.scdaemon", true, BuiltinHostIPC},
 		{"/run/user/1000/gnupg/d.deadbeef/S.gpg-agent", true, BuiltinHostIPC},
 		{"/run/user/1000/gnupg/S.gpg-agent.ssh", false, ""},
 		{"/run/user/1000/gnupg/d.deadbeef/S.gpg-agent.ssh", true, ""},
@@ -43,6 +45,8 @@ func TestBuiltinUnixDecisionTable(t *testing.T) {
 		{"/tmp/tmux-10000/default", true, ""},
 		{"/run/screen/S-alice/server", true, BuiltinHostIPC},
 		{"/tmp/emacs1000/server", true, BuiltinHostIPC},
+		{"/tmp/nvim.alice/0/nvim.1.0", true, BuiltinHostIPC},
+		{"/tmp/nvim.bob/0/nvim.1.0", true, ""},
 		{"/run/docker.sock", false, BuiltinHostIPC},
 		{"/run/docker.sock", true, ""},
 		{"/run/user/1000/docker.sock", false, BuiltinHostIPC},

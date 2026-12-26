@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -48,7 +48,7 @@ func (k *lagCgroup) Kill(c cgroup.Cgroup) error {
 
 // TestIntegrationALimitStopsTheModelAtTheDoorWhileTheKillLands is the admission gate on a real run, the forwarder, the watcher
 // and a real kernel together: the model answers every call with the same tool_use, `repeats: 3`, and an agent that calls
-// 200 times without pausing. The kill is made to land 400 ms after the limit line (lagCgroup), so the agent has the whole
+// loopCalls times without pausing. The kill is made to land 400 ms after the limit line (lagCgroup), so the agent has the whole
 // window to spend in. What the ledger shows is that the run ended as ever (124, one limit line, run_end limit) and that
 // nothing was spent in the window: the upstream answered only the calls admitted before the gate closed, the rest were
 // turned away and recorded as refused under limits.repeats, and no request was admitted after the first refusal.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulesview
 
@@ -66,7 +66,8 @@ type InForceView struct {
 	Started time.Time `json:"started"`
 	Ended   bool      `json:"ended"`
 	Lines   int       `json:"lines"`
-	// LiveBlocks is how many live blocks the run's overlay holds. LiveErr is why the overlay could not be read, in plain
+	// LiveBlocks is how many of the run's live blocks are in force now: they refuse at least part of what they name
+	// (livestatus.State.Refuses). LiveErr is why the overlay could not be read, in plain
 	// words that follow "The run's live blocks could not be read:" (the file and what is wrong with it, never Go's
 	// error), "" when it was or there is none.
 	LiveBlocks int    `json:"live_blocks"`
@@ -334,7 +335,6 @@ func (v *InForceView) addLive(dir, run string, facts func() ledgerview.LiveFacts
 		v.LiveErr = LiveErrWords(err)
 		return
 	}
-	v.LiveBlocks = len(ov.Blocks)
 	if len(ov.Blocks) == 0 {
 		return
 	}
@@ -358,6 +358,9 @@ func (v *InForceView) addLive(dir, run string, facts func() ledgerview.LiveFacts
 		// A block with a time limit is judged now by what its run's launcher recorded (LiveFacts.StatusAt): an unblock
 		// for a while or a passed limit refuses nothing, and the live group must not say it does.
 		st := f.StatusAt(string(e.Kind), e.Value, s, time.Now(), e.From, e.Until)
+		if livestatus.State(st.State).Refuses() {
+			v.LiveBlocks++
+		}
 		v.View.AddLiveStatus(string(e.Kind), e.Value, e.By, livestatus.State(st.State), st.Sentence)
 	}
 }
@@ -473,6 +476,7 @@ type source struct {
 	// contract is it loaded.
 	checked, matches bool
 	contract         *agent.Contract
+	extends          bool // the file, loaded, extends a profile
 	// why is why the run's copy gives the positions, "" when the file matches.
 	why string
 	// unavailable is a failed source or profile read, even when the copy compiles.
@@ -531,7 +535,7 @@ func checkSource(path, hash string, profiles agent.ProfileSource) source {
 		s.why = "the run recorded no contract hash to compare the rules file with"
 		return s
 	}
-	s.checked = true
+	s.checked, s.extends = true, len(c.Extends) > 0
 	if s.matches = hex.EncodeToString(sum[:]) == hash; s.matches {
 		s.contract = c
 	} else {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -12,19 +12,23 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
-	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
 
 // hostSocket is one well-known host daemon socket: where it lives and why reaching it matters. %U in a
-// path is the invoking user's runtime directory, /run/user/<uid>.
+// path is the agent's runtime directory, /run/user/<uid>.
 type hostSocket struct{ path, what string }
+
+// nscdWhat is the name-service cache's socket in words: it gives nothing away, and a refusal of it costs a program only its
+// cache (the NixOS row measured a fetch that worked with six refused lookups of it).
+const nscdWhat = "the name-service cache (nscd), which answers name lookups: a program refused it falls back to its own resolver"
 
 // hostSockets are the host daemons whose socket gives an agent a way out of the run or at the user's
 // credentials. Each is a lateral-movement or persistence route documented against sandboxes: the session
 // bus reaches systemd's user manager, whose StartTransientUnit runs any command outside the run (as
 // `systemd-run --user` does); the Docker, Podman and containerd sockets start a container that mounts the
 // host (root-equivalent for the rootful daemons); gpg-agent and the SSH agents sign with keys the agent
-// cannot read; the X server takes synthetic keystrokes into every other window.
+// cannot read; the X server takes synthetic keystrokes into every other window. nscd is the one entry that gives nothing
+// away: it is listed so a refused lookup says what it was.
 var hostSockets = []hostSocket{
 	{"%U/bus", "the D-Bus session bus, through which systemd-run --user starts a command outside the run"},
 	{"%U/systemd/private", "the systemd user manager"},
@@ -39,6 +43,17 @@ var hostSockets = []hostSocket{
 	{"%U/gnupg/S.gpg-agent.ssh", "gpg-agent's SSH agent"},
 	{"%U/openssh_agent", "the SSH agent"},
 	{"%U/keyring/ssh", "the GNOME keyring's SSH agent"},
+	{"/var/run/nscd/socket", nscdWhat},
+	{"/run/nscd/socket", nscdWhat},
+	// SSSD's own sockets (the daemon a directory-backed machine's users and groups come from): glibc's sss module connects to
+	// the nss pipe itself, with no nscd in between, so a refused one is a program that cannot look up a directory account.
+	{"/var/lib/sss/pipes/nss", "SSSD's user and group lookup service: a program refused it cannot look up accounts that come from a directory"},
+	{"/var/lib/sss/pipes/pam", "SSSD's sign-in service (the one PAM asks to check a password)"},
+	{"/var/lib/sss/pipes/ssh", "SSSD's service that looks up a user's ssh keys and host keys"},
+	{"/var/lib/sss/pipes/sudo", "SSSD's service that looks up a user's sudo rules"},
+	{"/var/lib/sss/pipes/autofs", "SSSD's service that looks up automount maps"},
+	{NixDaemonSocket, NixDaemonWhat},
+	{GuixDaemonSocket, "the Guix daemon (the system service that downloads, builds and installs software as root for any user who asks): its builds and downloads run as root outside this run's rules"},
 }
 
 // x11Dir holds the X server's pathname sockets; each server also binds an abstract name of the same path.
@@ -85,7 +100,7 @@ func x11Sockets(root string) []string {
 	return out
 }
 
-// hostSocketsReachable is R19 as ADR 0070 amends it. A contract with no net: section is in the unix-only state
+// hostSocketsReachable is R19 as ADR 0070 amends it. A contract with net: {mode: open} is in the unix-only state
 // (RuleTable.HostSocketsRefused): every IP destination is admitted, and a unix connect or an addressed unix datagram
 // reaches only a socket a process of the run bound and tego's own endpoints; every other one, the daemon sockets
 // below among them, is refused rule host-sockets. At tier landlock that is race-free (the supervisor relays every
@@ -106,7 +121,13 @@ func (k *compiler) hostSocketsReachable() {
 	if k.c.Net != nil {
 		// The opt-out written beside a net: section is a no-op, and a contract author who wrote it may believe it
 		// opens something; say so, as an informational note. A record-only run refuses nothing either way.
-		if k.c.HostSockets && !k.o.observe {
+		if k.c.HostSockets && !k.o.observe && k.c.netDefault {
+			// A warning of its own, not a redundant-rule note: the run's start prints it, since the sockets the author
+			// meant to open are refused.
+			k.ds.warnf(k.pos("host_sockets"), CodeNetDefault, "host_sockets: true has no effect without net: {mode: open}: "+
+				"a contract with no net: section gets the default one, which names no host socket (ADR 0179)").
+				fix("name each socket the agent needs as a net.allow unix: entry, or write net: {mode: open} to keep every host socket and destination open")
+		} else if k.c.HostSockets && !k.o.observe {
 			k.ds.warnf(k.pos("host_sockets"), CodeRedundantRule, "host_sockets: true has no effect beside a net: section, "+
 				"which decides every unix destination by its own entries (ADR 0070); no contract key lifts the built-in "+
 				"refusals either (ADR 0113)").
@@ -119,7 +140,7 @@ func (k *compiler) hostSocketsReachable() {
 			k.ds.warnf(k.cpos, CodeUnenforced, "best effort (%s): %s; the cell is recorded in run_start best_effort "+
 				"and never counted as enforced (ADR 0070)", BestEffortHostSocketsRoot, bestEffortWhy[BestEffortHostSocketsRoot]).
 				fix("add a net: section naming every endpoint the agent needs, whose unix: entries the root tiers admit in the " +
-					"kernel where their unix programs load, or pin tier: landlock, which makes no root-tier claim")
+					"kernel where their unix programs load, or pin tier: landlock, which makes no root-tier claim").ofLevel()
 		}
 		return
 	}
@@ -128,23 +149,27 @@ func (k *compiler) hostSocketsReachable() {
 	if len(found) > 0 {
 		list = "these among them: " + strings.Join(found, "; ")
 	}
+	daemonAdvice := ""
+	for _, f := range found {
+		if strings.Contains(f, "daemon-socket/socket") {
+			daemonAdvice = "; for the Nix or Guix daemon, run the nix commands outside the run, or build the tools into the system first"
+			break
+		}
+	}
 	k.ds.warnf(k.pos("host_sockets"), CodeHostSockets, "host_sockets: true lets the agent connect to every host socket "+
 		"its uid can open except ADR 0113's immutable built-in refusals; these sockets exist here (protected sockets in this list remain refused): %s; and to every abstract socket (the X server's @/tmp/.X11-unix/X0, systemd's buses) on a "+
 		"kernel below Landlock ABI 6 (Linux 6.12), where no scope refuses them", list).
-		fix("remove host_sockets: true and add a net: section naming each endpoint the agent needs, with a unix: entry " +
-			"for the one socket it uses (unix:/run/user/<uid>/openssh_agent for git over ssh); the session buses, " +
-			"gpg-agent's main socket and Tego's surfaces remain refused")
+		fix("remove host_sockets: true and add a net: section naming each endpoint the agent needs, with a unix: entry "+
+			"for the one socket it uses (unix:/run/user/<uid>/openssh_agent for git over ssh); the session buses, "+
+			"gpg-agent's main socket and Tego's surfaces remain refused%s", daemonAdvice)
 }
 
-// hostSocketsFound is each well-known daemon socket that exists here, as "path: what it gives".
+// hostSocketsFound is each well-known daemon socket that exists here, as "path: what it gives": the per-user ones in
+// the agent's runtime folder (access.agent).
 func (k *compiler) hostSocketsFound() []string {
 	uid := k.o.socketUID
 	if uid < 0 {
-		if k.o.caller != nil {
-			uid = k.o.caller.UID
-		} else {
-			uid, _ = config.InvokingUID()
-		}
+		uid = k.acc.agent
 	}
 	runtimeDir := filepath.Join("/run/user", strconv.Itoa(uid))
 	var found []string

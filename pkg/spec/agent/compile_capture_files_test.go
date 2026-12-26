@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -148,6 +148,7 @@ func TestCompileSyntheticEscapedStorage(t *testing.T) {
 }
 
 func TestCompileCapturedMixedLayersRemainProtected(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"containerd-ctr-many-layers", "docker-containerd-store-many-layers"} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -185,6 +186,7 @@ func TestCompileCapturedMixedLayersRemainProtected(t *testing.T) {
 }
 
 func TestCompileCapturedLayerFileBindStillRefuses(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"docker-small", "docker-containerd-store-many-layers", "containerd-ctr-many-layers", "podman-rootless-native"} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)

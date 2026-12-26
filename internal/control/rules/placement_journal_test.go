@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -45,6 +45,7 @@ func (f *fixture) placementFlaky() *placeWriter {
 }
 
 func TestAlsoApplyNowPlacesNothingTheJournalDoesNotShow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name        string
@@ -59,7 +60,7 @@ func TestAlsoApplyNowPlacesNothingTheJournalDoesNotShow(t *testing.T) {
 		{"everything is written", func(*placeWriter) {}, 1, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t)
+			f := realFixture(t)
 			f.live[runA2] = true
 			c := f.ref(t, f.contract)
 			req := ChangeReq{Ref: c.Ref, Base: c.Base, Edits: []Edit{{"remove", "exec.allow", "ls"}}, AlsoNow: []string{runA2}}
@@ -102,6 +103,7 @@ func TestAlsoApplyNowPlacesNothingTheJournalDoesNotShow(t *testing.T) {
 }
 
 func TestApplyNowLaterPlacesNothingTheJournalDoesNotShow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, fail := range []int{1, 2} {
 		t.Run(fmt.Sprint("line ", fail), func(t *testing.T) {

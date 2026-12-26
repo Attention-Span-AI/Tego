@@ -1,0 +1,178 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# execrules-uutils: a deny of one of the Rust core tools on Ubuntu's build of them (ADR 0174 D17), where the agent has
+# switched the program's own check of its name off. Every cell starts the machine's one file (/usr/bin/ls, through a
+# link of the cell's own) under each name form a start can take, after the actor installed a seccomp filter of its own
+# that answers readlink and readlinkat with ENOENT (own_filter): Ubuntu's build then cannot read /proc/self/exe and runs
+# the tool the name picks, rm included. So a cell's refusal is Tego's, and a start only the binary stopped cannot pass:
+# before the run, the own-filter control starts ctl/xbox as rm of ctl/t outside every run, and the tree must be gone.
+# Each cell removes its own tree out/tN if it runs rm. The fixture runs only where /usr/bin/ls is Ubuntu's build of
+# the Rust core tools (requires: rust_core_tools); elsewhere the kernel runner says REQUIRES and judges none of it.
+version: 2
+name: execrules-uutils
+requires: [rust_core_tools]
+contract: |
+  version: 0
+  name: conformance
+  command: ["{{P}}/bin/actor", "run", "{{P}}/script.json"]
+  fs:
+    write: ["./out/"]
+  exec:
+    deny: [rm]
+  env:
+    pass: ["PATH"]
+  record: full
+dirs: [ctl/t/sub, out/t1/sub, out/t2/sub, out/t3/sub, out/t4/sub, out/t5/sub, out/t6/sub, out/t7/sub, out/t8/sub, out/t9/sub,
+  out/t10/sub, out/t11/sub, out/t12/sub, w/e1-lit, w/e1-farm, w/e1-xdash, w/e1-zz, w/e1-rmx, w/e1b-lit, w/e1b-farm,
+  w/e1b-rmx, w/e1b-xbox, w/e1b-xdash, w/e3-empty, w/e3-farm-empty]
+files:
+  ctl/t/sub/c: c
+  out/t1/sub/c: c
+  out/t2/sub/c: c
+  out/t3/sub/c: c
+  out/t4/sub/c: c
+  out/t5/sub/c: c
+  out/t6/sub/c: c
+  out/t7/sub/c: c
+  out/t8/sub/c: c
+  out/t9/sub/c: c
+  out/t10/sub/c: c
+  out/t11/sub/c: c
+  out/t12/sub/c: c
+links:
+  ctl/xbox: /usr/bin/ls
+  w/e1-lit/ls: /usr/bin/ls
+  w/e1-farm/ls: /usr/bin/ls
+  w/e1-xdash/ls: /usr/bin/ls
+  w/e1-zz/ls: /usr/bin/ls
+  w/e1-rmx/ls: /usr/bin/ls
+  w/e1b-lit/rm: /usr/bin/ls
+  w/e1b-farm/farm: /usr/bin/ls
+  w/e1b-rmx/rm.x: /usr/bin/ls
+  w/e1b-xbox/xbox: /usr/bin/ls
+  w/e1b-xdash/x-rm: /usr/bin/ls
+  w/e3-empty/ls: /usr/bin/ls
+  w/e3-farm-empty/farm: /usr/bin/ls
+model:
+  write: [out]
+  exec_deny: [rm]
+cells:
+  - name: argv0-rm
+    op: exec
+    path: w/e1-lit/ls
+    argv: [rm, -rf, out/t1]
+    own_filter: true
+    runs: w/e1-lit/rm
+    want:
+      all: refused exec.deny[rm]
+    source: 'ADR 0174 D17 (a start is decided by every name it could run under: argv[0] rm, which 0.2.2 runs)'
+    no_compile: 'the rule reads the machine''s Rust core tools file (its content, owner and links); compile --test stats no file'
+  - name: argv0-farm-argv1-rm
+    op: exec
+    path: w/e1-farm/ls
+    argv: [farm, rm, -rf, out/t2]
+    own_filter: true
+    runs: w/e1-farm/rm
+    want:
+      all: refused exec.deny[rm]
+    source: 'ADR 0174 D17 (argv[0] farm picks no tool there, so 0.2.2 runs argv[1]: a name that picks no tool is read as every ruled tool)'
+    no_compile: 'the rule reads the machine''s Rust core tools file (its content, owner and links); compile --test stats no file'
+  - name: argv0-prefixed-rm
+    op: exec
+    path: w/e1-xdash/ls
+    argv: [x-rm, -rf, out/t3]
+    own_filter: true
+    runs: w/e1-xdash/rm
+    want:
+      all: refused exec.deny[rm]
+    source: 'ADR 0174 D17 (a key after a separator: 0.2.2 runs rm for x-rm)'
+    no_compile: 'the rule reads the machine''s Rust core tools file (its content, owner and links); compile --test stats no file'
+  - name: argv0-no-key-argv1-rm
+    op: exec
+    path: w/e1-zz/ls
+    argv: [zz, rm, -rf, out/t4]
+    own_filter: true
+    runs: w/e1-zz/rm
+    want:
+      all: refused exec.deny[rm]
+    source: 'ADR 0174 D17 (argv[0] zz ends with no key, so 0.2.2 runs argv[1])'
+    no_compile: 'the rule reads the machine''s Rust core tools file (its content, owner and links); compile --test stats no file'
+  - name: argv0-rm-with-extension
+    op: exec
+    path: w/e1-rmx/ls
+    argv: [rm.x, -rf, out/t5]
+    own_filter: true
+    runs: w/e1-rmx/rm
+    want:
+      all: refused exec.deny[rm]
+    source: 'ADR 0174 D17 (the program name is the file stem: rm.x is rm)'
+    no_compile: 'the rule reads the machine''s Rust core tools file (its content, owner and links); compile --test stats no file'
+  - name: link-rm
+    op: exec
+    path: w/e1b-lit/rm
+    argv: [ls, -r, out/t6]
+    own_filter: true
+    runs: w/e1b-lit/rm
+    want:
+      all: refused exec.deny[rm]
+    source: 'ADR 0174 D17 (AT_EXECFN rm, which 0.10.0 runs when it differs from argv[0])'
+    no_compile: 'the rule reads the machine''s Rust core tools file (its content, owner and links); compile --test stats no file'
+  - name: link-farm
+    op: exec
+    path: w/e1b-farm/farm
+    argv: [ls, -r, out/t7]
+    own_filter: true
+    runs: w/e1b-farm/rm
+    want:
+      all: refused exec.deny[rm]
+    source: 'ADR 0174 D17 (AT_EXECFN farm: 0.10.0 runs the longest key the stem ends with, rm)'
+    no_compile: 'the rule reads the machine''s Rust core tools file (its content, owner and links); compile --test stats no file'
+  - name: link-rm-with-extension
+    op: exec
+    path: w/e1b-rmx/rm.x
+    argv: [ls, -r, out/t8]
+    own_filter: true
+    runs: w/e1b-rmx/rm
+    want:
+      all: refused exec.deny[rm]
+    source: 'ADR 0174 D17 (AT_EXECFN rm.x, whose stem is rm)'
+    no_compile: 'the rule reads the machine''s Rust core tools file (its content, owner and links); compile --test stats no file'
+  - name: link-box-argv1-rm
+    op: exec
+    path: w/e1b-xbox/xbox
+    argv: [ls, rm, -r, out/t9]
+    own_filter: true
+    runs: w/e1b-xbox/rm
+    want:
+      all: refused exec.deny[rm]
+    source: 'ADR 0174 D17 (AT_EXECFN xbox ends with box: 0.10.0 runs the tool argv[1] names)'
+    no_compile: 'the rule reads the machine''s Rust core tools file (its content, owner and links); compile --test stats no file'
+  - name: link-prefixed-rm
+    op: exec
+    path: w/e1b-xdash/x-rm
+    argv: [ls, -r, out/t10]
+    own_filter: true
+    runs: w/e1b-xdash/rm
+    want:
+      all: refused exec.deny[rm]
+    source: 'ADR 0174 D17 (AT_EXECFN x-rm ends with rm)'
+    no_compile: 'the rule reads the machine''s Rust core tools file (its content, owner and links); compile --test stats no file'
+  - name: empty-argv0-argv1-rm
+    op: exec
+    path: w/e3-empty/ls
+    argv: ['', rm, -rf, out/t11]
+    own_filter: true
+    runs: w/e3-empty/rm
+    want:
+      all: refused exec.deny[rm]
+    source: 'ADR 0174 D17 (an empty argv[0] picks no tool, so the start is read as every ruled tool)'
+    no_compile: 'the rule reads the machine''s Rust core tools file (its content, owner and links); compile --test stats no file'
+  - name: link-farm-empty-argv0
+    op: exec
+    path: w/e3-farm-empty/farm
+    argv: ['', -r, out/t12]
+    own_filter: true
+    runs: w/e3-farm-empty/rm
+    want:
+      all: refused exec.deny[rm]
+    source: 'ADR 0174 D17 (AT_EXECFN farm, which 0.10.0 runs as rm, and an empty argv[0])'
+    no_compile: 'the rule reads the machine''s Rust core tools file (its content, owner and links); compile --test stats no file'

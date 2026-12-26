@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -12,15 +12,18 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/attention-span-ai/tego/internal/ledger"
 	"github.com/attention-span-ai/tego/internal/runlock"
 	"github.com/attention-span-ai/tego/internal/runscope"
 	"github.com/attention-span-ai/tego/internal/scan"
 	"github.com/attention-span-ai/tego/internal/scan/result"
+	"github.com/attention-span-ai/tego/internal/selfbin"
 	"github.com/attention-span-ai/tego/internal/testutil/answertest"
 	"github.com/attention-span-ai/tego/internal/testutil/jsonschema"
 	"github.com/attention-span-ai/tego/internal/watch/sig"
+	"github.com/attention-span-ai/tego/pkg/spec/identity"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 	"golang.org/x/sys/unix"
 )
@@ -560,7 +563,7 @@ func TestAgentsPositiveOutputUnchanged(t *testing.T) {
 	f.add(500, 1, "claude", "claude", []string{"claude", "--resume"}, "/t.scope", "")
 	sandboxAgents(t, f.root, true)
 	t.Setenv("TEGO_HINTS", "off")
-	base := "tego agents: looking for claude, codex, opencode, gemini (add another with --signature); this only observes and never signals, moves, blocks or changes a process\n"
+	base := "tego agents: looking for claude, codex, opencode, gemini, pi (add another with --signature); this only observes and never signals, moves, blocks or changes a process\n"
 	code, out, errs := runAgentsCmd(t, "--json")
 	var clock struct {
 		Time string `json:"time"`
@@ -761,5 +764,92 @@ func TestNamedDashboardIsTheHolderOfTheDashboardLock(t *testing.T) {
 	}
 	if namedDashboard()(home, os.Getpid()) {
 		t.Fatal("a released lock names a process")
+	}
+}
+
+// A plain scan started as root or through sudo is refused by the collector; the command says what to do instead of
+// only "scan not performed" (NixOS row, round three: exit 125 with no word of why).
+func TestScanRefusedForPrivilegeSaysWhatToDo(t *testing.T) {
+	fixtureScanCommand(t)
+	original := scanCollect
+	t.Cleanup(func() { scanCollect = original })
+	scanCollect = func(_ context.Context, o scan.Options) scan.Outcome {
+		s := result.New(time.Unix(1_700_000_000, 0), o.Caller.UID, "dev")
+		s.AddFailure("meta", "privilege")
+		s.Exclusions = append(s.Exclusions, "scan-not-performed")
+		return scan.Outcome{Snapshot: s}
+	}
+	code, out, errs := run(t, "scan")
+	if code != identity.ExitUsage {
+		t.Fatalf("exit %d, want %d (a usage refusal)\n%s\n%s", code, identity.ExitUsage, out, errs)
+	}
+	for _, want := range []string{"does not run as root or through sudo", "to look at every user", "--advanced", "[privilege]"} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, errs)
+		}
+	}
+	// Round twelve, A1: the sentence was followed by a "Read: none; scan not performed" block that read like a crash.
+	if out != "" || strings.Contains(errs, "scan not performed") || strings.Count(strings.TrimSpace(errs), "\n") != 0 {
+		t.Errorf("the refusal is one sentence and nothing after it:\nstdout %q\nstderr %q", out, errs)
+	}
+}
+
+// With --json the failed result is still on stdout for a program that reads it; the person's sentence and the exit
+// status are the same.
+func TestScanRefusedForPrivilegeJSONKeepsTheResult(t *testing.T) {
+	fixtureScanCommand(t)
+	original := scanCollect
+	t.Cleanup(func() { scanCollect = original })
+	scanCollect = func(_ context.Context, o scan.Options) scan.Outcome {
+		s := result.New(time.Unix(1_700_000_000, 0), o.Caller.UID, "dev")
+		s.AddFailure("meta", "privilege")
+		s.Exclusions = append(s.Exclusions, "scan-not-performed")
+		return scan.Outcome{Snapshot: s}
+	}
+	code, out, errs := run(t, "scan", "--json")
+	if code != identity.ExitUsage || !strings.Contains(out, `"scan-not-performed"`) || strings.Count(strings.TrimSpace(errs), "\n") != 0 {
+		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out, errs)
+	}
+}
+
+// Round ten, C12: as root (sudo tego scan) the running binary sits in a user's folder, so no checked sudo line exists and the
+// sentence named only "--advanced". It now tells the person to repeat their own command with the word added, and says why no
+// command line is shown. No command is built from the unchecked name the process was started with.
+func TestScanRefusedForPrivilegeWithoutACheckedLineSaysWhy(t *testing.T) {
+	fixtureScanCommand(t)
+	original, oldNamed := scanCollect, namedSelf
+	t.Cleanup(func() { scanCollect, namedSelf = original, oldNamed })
+	namedSelf = func() (string, string) { return "", selfbin.Untrusted }
+	scanCollect = func(_ context.Context, o scan.Options) scan.Outcome {
+		s := result.New(time.Unix(1_700_000_000, 0), o.Caller.UID, "dev")
+		s.AddFailure("meta", "privilege")
+		s.Exclusions = append(s.Exclusions, "scan-not-performed")
+		return scan.Outcome{Snapshot: s}
+	}
+	_, _, errs := run(t, "scan")
+	for _, want := range []string{"type the command you just ran again, with --advanced after the word scan, to look at every user", "[privilege]"} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, errs)
+		}
+	}
+	if strings.Contains(errs, "no command") || strings.Contains(errs, "sudo ") {
+		t.Errorf("a sudo line was built without a checked path:\n%s", errs)
+	}
+}
+
+// With --check the same refusal keeps ADR 0145's check table: 125, one sentence, and no block after it.
+func TestScanCheckRefusedForPrivilegeKeeps125WithOneSentence(t *testing.T) {
+	fixtureScanCommand(t)
+	original := scanCollect
+	t.Cleanup(func() { scanCollect = original })
+	scanCollect = func(_ context.Context, o scan.Options) scan.Outcome {
+		s := result.New(time.Unix(1_700_000_000, 0), o.Caller.UID, "dev")
+		s.AddFailure("meta", "privilege")
+		s.Exclusions = append(s.Exclusions, "scan-not-performed")
+		return scan.Outcome{Snapshot: s}
+	}
+	code, out, errs := run(t, "scan", "--check")
+	if code != identity.ExitError || out != "" || strings.Count(strings.TrimSpace(errs), "\n") != 0 || !strings.Contains(errs, "[privilege]") {
+		t.Fatalf("exit %d\nstdout %q\nstderr %q", code, out, errs)
 	}
 }

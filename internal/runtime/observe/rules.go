@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package observe
 
@@ -385,14 +385,15 @@ func (ri *ruleIndex) inferFS(op string, write bool, m fsMatch) (record.Verdict, 
 // the inherited Landlock ruleset leaves ungranted for an absent built-in row (decide.AbsentRead, ADR 0067 D3), the
 // match that row's deny decides: the ruleset refused the read, so the chain's -EACCES is Tego's own, read_denied and
 // named by the row, never another LSM's, and a sample without a chain return is inferred refused, not aggregated as
-// an allowed read.
-func (ri *ruleIndex) absentRead(path string, m fsMatch) fsMatch {
+// an allowed read. listed says that it is the open of a directory (dir), which that ruleset lets through
+// (decide.AbsentListing).
+func (ri *ruleIndex) absentRead(path string, dir bool, m fsMatch) (_ fsMatch, listed bool) {
 	if ri == nil || ri.rt == nil || m.DenyRead {
-		return m
+		return m, false
 	}
 	name, ok := decide.AbsentRead(ri.rt, ri.rt.Tier, path)
 	if !ok {
-		return m
+		return m, false
 	}
 	a, _ := ri.rt.AbsentRowOf(path)
 	rule := &agent.FSRule{Path: a.Path, Resolved: a.Resolved, Kind: agent.FSDenyRead, BuiltIn: true}
@@ -400,7 +401,7 @@ func (ri *ruleIndex) absentRead(path string, m fsMatch) fsMatch {
 	if m.Entry == nil {
 		m.Entry, m.Path = rule, path
 	}
-	return m
+	return m, decide.AbsentListing(ri.rt, ri.rt.Tier, path, dir)
 }
 
 // landlockLinkRefusal is decide.LandlockLinkRefusal on the index: how the Landlock ruleset every enforcing tier keeps

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulefile
 
@@ -151,5 +151,58 @@ func TestCreateJournalFailure(t *testing.T) {
 	}
 	if got := mustRead(t, path); got != textB {
 		t.Fatalf("file = %q", got)
+	}
+}
+
+// TestCreateNeverResolvesTheFolderAgain: a new contract is written in the folder its caller checked, by the path it
+// checked (the dashboard resolves the project folder before its review). A component of that path swapped for a
+// symbolic link since, the project folder itself or a folder inside it, is refused by name, never resolved again and
+// followed, and nothing is written where it leads; by path, Create resolved the link and wrote the contract there.
+func TestCreateNeverResolvesTheFolderAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// plant swaps a component of the path for a link to decoy and returns the link and the contract's path.
+		plant func(t *testing.T, proj, decoy string) (link, path string)
+	}{
+		{"the project folder", func(t *testing.T, proj, decoy string) (string, string) {
+			if err := os.Rename(proj, proj+".moved"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(decoy, proj); err != nil {
+				t.Fatal(err)
+			}
+			return proj, filepath.Join(proj, "new.yaml")
+		}},
+		{"a folder inside it", func(t *testing.T, proj, decoy string) (string, string) {
+			link := filepath.Join(proj, "sub")
+			if err := os.Symlink(decoy, link); err != nil {
+				t.Fatal(err)
+			}
+			return link, filepath.Join(link, "new.yaml")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, existing := fixture(t)
+			proj := filepath.Dir(existing)
+			decoy := filepath.Join(filepath.Dir(proj), "decoy")
+			if err := os.Mkdir(decoy, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(decoy, "keep"), []byte("theirs\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			link, path := tc.plant(t, proj, decoy)
+			_, err := Create(context.Background(), g, path, []byte(textB), Change{})
+			if !errors.Is(err, ErrGuard) || !strings.Contains(err.Error(), link+" is a symbolic link where a folder was expected") {
+				t.Fatalf("Create through a link = %v; want ErrGuard naming %s", err, link)
+			}
+			ents, _ := os.ReadDir(decoy)
+			if len(ents) != 1 || ents[0].Name() != "keep" || mustRead(t, filepath.Join(decoy, "keep")) != "theirs\n" {
+				t.Errorf("the folder the link leads to changed: %v", ents)
+			}
+			if es, _ := ReadJournal(g.LedgerRoot); len(es) != 0 {
+				t.Errorf("a refused create was journaled: %+v", es)
+			}
+		})
 	}
 }

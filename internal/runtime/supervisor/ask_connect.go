@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -30,23 +30,65 @@ func (l *Loop) refuseAskConnect(n *notif, d dest, proto, rule, host, reason stri
 	l.emitFor(n, ev, netPayload{NetPayload: record.NetPayload{Proto: proto, Dst: d.String(), Host: host, Op: l.netOp(n, proto)}, GateFields: gatePayload(g, false)})
 }
 
-// liveInetBlocked is askHeldUnless's blocked for a held IP connect or datagram to ap, admitted under host: whether a
-// live block names it now (liveInetAsked), the Set loaded at each call, so it is safe on the hold's watcher.
+// liveInetBlocked is askHeldUnless's blocked for a held IP connect or datagram to ap, admitted under host: whether
+// refusedNow refuses it, which is safe on the hold's watcher.
 func (l *Loop) liveInetBlocked(ap netip.AddrPort, host string) func() bool {
-	return func() bool { _, hit := l.table.Load().liveInetAsked(ap, host); return hit }
+	return func() bool { _, hit := l.refusedNow(ap, host); return hit }
 }
 
-// liveInetRule is the first-write relay's refused for a connect to ap admitted under host: the rule of the live block
-// naming it now, "" when none (liveInetAsked), the Set loaded at each call.
+// liveInetRule is the first-write relay's refused for a connect to ap admitted under host: the rule refusedNow refuses it
+// under, "" when nothing does.
 func (l *Loop) liveInetRule(ap netip.AddrPort, host string) func() string {
-	return func() string { v, _ := l.table.Load().liveInetAsked(ap, host); return v.rule }
+	return func() string { v, _ := l.refusedNow(ap, host); return v.rule }
 }
 
-// refuseLiveInet refuses a held IP connect or datagram to d that a live block names now, as liveNet's refusal of it
-// would have been made had the block been in force when it was decided: EACCES and a refused net line under the
-// block's rule, never the ask's or the gate's. It reports whether it refused.
+// netAskScope is the net.ask entry that names an IP destination, and its host's resolved-address check: ok means a person
+// decides what nothing admits there (askConnect, askDatagram).
+func (l *Loop) netAskScope(c *compiled, ap netip.AddrPort, proto string) (m *NetMatch, admitted verdictOf, ok bool) {
+	if len(c.pol.Rules.NetAsk) == 0 || l.askResolver == nil {
+		return nil, verdictOf{}, false
+	}
+	if m = l.askResolver.Match(ap, proto); m == nil {
+		return nil, verdictOf{}, false
+	}
+	admitted = c.admitResolved(ap, proto, m)
+	return m, admitted, admitted.allowed
+}
+
+// namedFor reports whether the contract names an IP destination on proto: a net.allow entry admits it there, or a
+// net.ask entry has a person decide it.
+func (l *Loop) namedFor(c *compiled, ap netip.AddrPort, proto string) bool {
+	_, ok := l.namedAs(c, ap, proto)
+	return ok
+}
+
+// namedAs is namedFor with the declared host of the entry, "" for one that names an address.
+func (l *Loop) namedAs(c *compiled, ap netip.AddrPort, proto string) (host string, ok bool) {
+	if m := c.pol.Resolver.Match(ap, proto); m != nil && c.admitResolved(ap, proto, m).allowed {
+		return m.Host, true
+	}
+	if m, _, ok := l.netAskScope(c, ap, proto); ok {
+		return m.Host, true
+	}
+	return "", false
+}
+
+// refusedNow is what refuses an IP destination whatever a person answers, as it stands at the call: a live block that names
+// it or host, the declared host it was admitted under (liveInetAsked), or the models[] guard, whose lookups go on during
+// the run and may have come to hold the address while the person decided.
+func (l *Loop) refusedNow(ap netip.AddrPort, host string) (verdictOf, bool) {
+	c := l.table.Load()
+	if v, hit := c.liveInetAsked(ap, host); hit {
+		return v, true
+	}
+	return c.guard.matchAllowed(ap, true)
+}
+
+// refuseLiveInet refuses a held IP connect or datagram to d that something no person can answer for refuses now
+// (refusedNow), as if that had been in force when it was decided: EACCES and a refused net line under the block's or the
+// model's rule, never the ask's or the gate's. It reports whether it refused.
 func (l *Loop) refuseLiveInet(n *notif, d dest, proto, host string) bool {
-	v, hit := l.table.Load().liveInetAsked(d.ap, host)
+	v, hit := l.refusedNow(d.ap, host)
 	if hit {
 		l.refuseNet(n, d, proto, v)
 	}
@@ -61,15 +103,11 @@ func (l *Loop) askConnect(n *notif, c *compiled, t *target, d dest, raw []byte) 
 	}
 	// This lookup is solely for declared ask scopes. Gate-only escalation of
 	// an already admitted connect reaches performAskConnect independently.
-	if len(c.pol.Rules.NetAsk) == 0 || !d.isInet() || !d.ok || t.dec.rule != ruleUnmatched || l.askResolver == nil {
+	if !d.isInet() || !d.ok || t.dec.rule != ruleUnmatched {
 		return false
 	}
-	m := l.askResolver.Match(d.ap, t.proto)
-	if m == nil {
-		return false
-	}
-	admitted := c.admitResolved(d.ap, t.proto, m)
-	if !admitted.allowed {
+	m, admitted, ok := l.netAskScope(c, d.ap, t.proto)
+	if !ok {
 		return false
 	}
 	// A live block naming the scope's declared host refuses the connect before the gate scores it or anyone is asked

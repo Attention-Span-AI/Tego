@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -67,19 +67,32 @@ func TestRunHelperLeavesTheRulesetFDToItsHandle(t *testing.T) {
 	stillNames(t, fd, sid, "the finalizers of whatever runHelper left behind")
 }
 
-// hookSyscalls runs before once, when the ruleset is created: after every path is held and listed, and
-// before the first landlock_add_rule.
-type hookSyscalls struct {
+// unlinkingSyscalls removes a path of remove just before the rule on its inode goes in: after the builder has listed
+// and opened it.
+type unlinkingSyscalls struct {
 	landlockSyscalls
-	before func()
+	remove map[devIno]string
+	ruled  map[devIno]uint64 // the rights the kernel took for each of them
+	t      *testing.T
 }
 
-func (s *hookSyscalls) CreateRuleset(attr *unix.LandlockRulesetAttr, flags int) (int, error) {
-	if attr != nil && s.before != nil {
-		s.before()
-		s.before = nil
+func (s *unlinkingSyscalls) AddPathRule(fd int, attr *unix.LandlockPathBeneathAttr, flags int) error {
+	var st unix.Stat_t
+	if err := unix.Fstat(int(attr.Parent_fd), &st); err != nil {
+		return err
 	}
-	return s.landlockSyscalls.CreateRuleset(attr, flags)
+	id := devIno{dev: st.Dev, ino: st.Ino}
+	p, ours := s.remove[id]
+	if ours {
+		if err := os.Remove(p); err != nil {
+			s.t.Errorf("remove %s: %v", p, err)
+		}
+	}
+	err := s.landlockSyscalls.AddPathRule(fd, attr, flags)
+	if ours && err == nil {
+		s.ruled[id] |= attr.Allowed_access
+	}
+	return err
 }
 
 func kernelABI(t *testing.T) int {
@@ -105,20 +118,15 @@ func TestSiblingUnlinkedBeforeItsRuleIsHarmless(t *testing.T) {
 		FS:       []agent.FSRule{fsRule(agent.FSDenyRead, filepath.Join(root, "secret"))},
 	}
 	public, note := filepath.Join(root, "public"), filepath.Join(root, "note")
-	sc := &hookSyscalls{landlockSyscalls: realSyscalls{}, before: func() {
-		for _, p := range []string{public, note} {
-			if err := os.Remove(p); err != nil {
-				t.Errorf("remove %s: %v", p, err)
-			}
-		}
-	}}
+	sc := &unlinkingSyscalls{landlockSyscalls: realSyscalls{}, ruled: map[devIno]uint64{}, t: t,
+		remove: map[devIno]string{identityOf(t, public): public, identityOf(t, note): note}}
 	h, err := New(Options{ABI: kernelABI(t), syscalls: sc}).Prepare(context.Background(), rt, Run{})
 	if err != nil {
 		t.Fatalf("Prepare with siblings unlinked before their rules: %v", err)
 	}
-	for _, p := range []string{public, note} {
-		if e, ok := h.entry(p); !ok || e.Access == 0 {
-			t.Errorf("%s: entry %+v held=%v, want a sibling rule on the unlinked inode", p, e, ok)
+	for id, p := range sc.remove {
+		if sc.ruled[id] == 0 {
+			t.Errorf("%s: no rule on the unlinked inode %+v, want the sibling's", p, id)
 		}
 	}
 	if err := h.Close(); err != nil {

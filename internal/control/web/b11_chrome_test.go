@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
@@ -40,7 +40,7 @@ func b11Browser(t *testing.T) *cdp {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(prof) })
-	cmd := exec.Command(chrome, "--headless=new", "--remote-debugging-pipe", "--user-data-dir="+prof,
+	cmd := chromeCommand(t, chrome, "--headless=new", "--remote-debugging-pipe", "--user-data-dir="+prof,
 		"--no-first-run", "--no-default-browser-check", "--disable-gpu", "--disable-extensions", "--disable-sync",
 		"--disable-background-networking", "--disable-component-update", "about:blank")
 	cmd.ExtraFiles = []*os.File{cmdR, outW}
@@ -238,9 +238,12 @@ func TestMCPAndRoutesFollowTheLedgerInChrome(t *testing.T) {
 	}{
 		{"mcp", "/mcp?t=tok123&run=" + mcpRun, ".mcp-table", mcpLiveFixture, mcpRun, "mcp-demo", "mcp",
 			`"rule":"mcp[files]","verdict":"allow","authority":"rule","name":"files","transport":"stdio","tool":"read_file"`, "proxy"},
-		{"routes", "/routes?t=tok123&run=" + routesRun, ".rt-opts", routesLiveFixture, routesRun, "routed-agent", "ssl_request",
+		{"routes", "/routes?t=tok123&run=" + routesRun, ".rt-opts", routesTest.live, routesRun, "routed-agent", "ssl_request",
 			`"endpoint":"anthropic","method":"POST","path":"/v1/messages","host":"api.anthropic.com","size":120,"route":{"name":"corp-proxy","authority":"llm-proxy.corp.example:8443"}`, "forwarder"},
 	} {
+		if tc.root == nil {
+			continue // a page this edition leaves out
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			root := tc.root(t)
 			_, addr, _ := liveServer(t, root, 10*time.Second, 30*time.Second)

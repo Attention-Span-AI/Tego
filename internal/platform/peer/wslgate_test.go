@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package peer
 
@@ -167,10 +167,6 @@ func TestProbeReadsNothingElseOfThePeer(t *testing.T) {
 	var anchored []string
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch x := n.(type) {
-		case *ast.FuncDecl:
-			if x.Name.Name == "pathExists" {
-				return false // the gate's look at WSL's own marks, which are no file of the peer
-			}
 		case *ast.CallExpr:
 			text := func(e ast.Expr) string {
 				return string(src[fset.Position(e.Pos()).Offset:fset.Position(e.End()).Offset])

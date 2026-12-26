@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -36,6 +36,17 @@ func lockFolder(t *testing.T, dir string) bool {
 	return true
 }
 
+// refusedAsLocked checks that a compile whose walk or listing meets the test's own locked folder, named by its last
+// names folder, was refused for it: only the folder's owner can give it back, so what lies beneath it is no root-tier
+// prediction but the same refusal at every tier (pkg/spec/agent access.refused).
+func refusedAsLocked(t *testing.T, tier string, code int, out, errs, folder string) {
+	t.Helper()
+	if code != identity.ExitFinding || !strings.Contains(out+errs, folder+"\"") || !strings.Contains(out+errs, "a folder of this user's") ||
+		!strings.Contains(out+errs, "chmod u+rx") {
+		t.Errorf("%s: exit %d, want the compile refused for the folder %s\n%s\n%s", tier, code, folder, out, errs)
+	}
+}
+
 // rootPredictionProject is a project folder to compile in and a folder beside it, outside every scan of the project.
 func rootPredictionProject(t *testing.T) (project, outside string) {
 	t.Helper()
@@ -69,29 +80,37 @@ func writeRootPredictionFiles(t *testing.T, denyRead []string, rows string) {
 
 // A step of the deny_read and name-entry compile that a permission failure cuts short for this user is one root
 // finishes: root's table then denies a file this user's table does not name, so every file-backed root column is
-// unknown, exit 125, and never allowed (review finding 2). Each case is cut at one step.
+// unknown, exit 125, and never allowed (review finding 2). Each case is cut at one step. A deny_read pattern whose
+// folder of another account's its expansion cannot list is an error of this user's own landlock run, naming the
+// folder, and unknown at a root tier, which lists it; a walk or a listing that meets a folder of this user's own that
+// its owner may not search or list refuses the compile at every tier.
 func TestRootPredictionUnknownWhereTheCompileIsCutShort(t *testing.T) {
 	const row = "  - name: the hidden target\n    action: fs.read\n    path: data/value\n    expect: allow\n"
 	for _, tc := range []struct {
 		name  string
 		build func(t *testing.T, project, outside string) (denyRead []string, locked string)
+		// through says a probe walks through the locked folder, or a scan lists it, which refuses the compile while it is
+		// this user's own (refusedAsLocked); unlisted that a deny_read pattern's expansion cannot list it, which refuses
+		// this user's own run whoever owns it (the files the pattern names would stay readable), and leaves a root-tier
+		// prediction unknown for another account's.
+		through, unlisted bool
 	}{
-		{"a pattern in a folder this user may not list (the review's ./locked/secret*)", func(t *testing.T, project, _ string) ([]string, string) {
+		{name: "a pattern in a folder this user may not list (the review's ./locked/secret*)", unlisted: true, build: func(t *testing.T, project, _ string) ([]string, string) {
 			locked := filepath.Join(project, "locked")
 			mkdirLink(t, locked, "secret-link", filepath.Join(project, "data", "value"))
 			return []string{"./locked/secret*"}, locked
 		}},
-		{"a pattern's folder outside the project, listed by the expansion alone", func(t *testing.T, project, outside string) ([]string, string) {
+		{name: "a pattern's folder outside the project, listed by the expansion alone", unlisted: true, build: func(t *testing.T, project, outside string) ([]string, string) {
 			locked := filepath.Join(outside, "locked")
 			mkdirLink(t, locked, "secret-link", filepath.Join(project, "data", "value"))
 			return []string{filepath.Join(locked, "secret*")}, locked
 		}},
-		{"a .env link in a folder the built-in scan may not list", func(t *testing.T, project, _ string) ([]string, string) {
+		{name: "a .env link in a folder the built-in scan may not list", through: true, build: func(t *testing.T, project, _ string) ([]string, string) {
 			locked := filepath.Join(project, "locked")
 			mkdirLink(t, locked, ".env", filepath.Join(project, "data", "value"))
 			return nil, locked
 		}},
-		{"a matched link whose target lies behind a folder this user may not search", func(t *testing.T, project, outside string) ([]string, string) {
+		{name: "a matched link whose target lies behind a folder this user may not search", through: true, build: func(t *testing.T, project, outside string) ([]string, string) {
 			locked := filepath.Join(outside, "locked")
 			if err := os.Mkdir(locked, 0755); err != nil {
 				t.Fatal(err)
@@ -110,6 +129,28 @@ func TestRootPredictionUnknownWhereTheCompileIsCutShort(t *testing.T) {
 			denyRead, locked := tc.build(t, project, outside)
 			writeRootPredictionFiles(t, denyRead, row)
 			holds := lockFolder(t, locked)
+			if holds && tc.unlisted {
+				if !othersFolder(t) {
+					for _, tier := range []string{"cgroup", "bpflsm", "landlock"} {
+						code, out, errs := run(t, "compile", "agent.yaml", "--test", "tests.yaml", "--tier", tier)
+						refusedAsLocked(t, tier, code, out, errs, locked)
+					}
+					return
+				}
+				// Another account's folder: this user's own run cannot list it, which is the pattern's error, naming the
+				// folder; root lists it, so a root-tier prediction is unknown (below).
+				code, out, errs := run(t, "compile", "agent.yaml", "--test", "tests.yaml", "--tier", "landlock")
+				if code != identity.ExitFinding || !strings.Contains(out+errs, "could not list "+locked+" (permission denied)") {
+					t.Errorf("landlock: exit %d, want the pattern refused for the folder it could not list, named\n%s\n%s", code, out, errs)
+				}
+			}
+			if holds && tc.through && !othersFolder(t) {
+				for _, tier := range []string{"cgroup", "bpflsm", "landlock"} {
+					code, out, errs := run(t, "compile", "agent.yaml", "--test", "tests.yaml", "--tier", tier)
+					refusedAsLocked(t, tier, code, out, errs, locked)
+				}
+				return
+			}
 			for _, tier := range []string{"cgroup", "bpflsm"} {
 				code, out, errs := run(t, "compile", "agent.yaml", "--test", "tests.yaml", "--tier", tier)
 				if !holds {
@@ -130,6 +171,9 @@ func TestRootPredictionUnknownWhereTheCompileIsCutShort(t *testing.T) {
 					report.Rows[0].Columns[0].Verdict != unknownVerdict || report.Rows[0].Columns[0].Rule != "root-required" || report.Rows[0].Pass {
 					t.Errorf("%s json: exit %d, want 125 and the unknown verdict: %+v\n%s", tier, code, report, errs)
 				}
+			}
+			if holds && tc.unlisted {
+				return // its landlock column is the pattern's error (above)
 			}
 			// The landlock column is this user's own run: its answer stays the concrete one.
 			code, out, errs := run(t, "compile", "agent.yaml", "--test", "tests.yaml", "--tier", "landlock")
@@ -222,6 +266,13 @@ func TestCompileExecRootPredictionNeedsRoot(t *testing.T) {
 		writeRootPredictionFiles(t, []string{"./private/nested/secret*"}, "")
 		holds := lockFolder(t, filepath.Join(project, "private"))
 		tool := filepath.Join(project, "data", "value")
+		if holds && !othersFolder(t) {
+			for _, tier := range []string{"cgroup", "bpflsm", "landlock"} {
+				code, out, errs := run(t, "compile", "agent.yaml", "--exec", tool+" --version", "--tier", tier)
+				refusedAsLocked(t, tier, code, out, errs, filepath.Join(project, "private"))
+			}
+			return
+		}
 		for _, tier := range []string{"cgroup", "bpflsm"} {
 			code, out, errs := run(t, "compile", "agent.yaml", "--exec", tool+" --version", "--tier", tier)
 			if !holds {
@@ -317,6 +368,15 @@ func TestRootPredictionUnknownWhereTheDenyWriteSearchIsCutShort(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(sub, 0755) })
 	if _, err := os.ReadDir(sub); err == nil {
 		t.Skip("this process lists every folder (root): it is told root's answer")
+	}
+	// The test's own folder, which its owner may not list, refuses the compile at every tier (refusedAsLocked); read as
+	// another account's, it is the review's case.
+	if !othersFolder(t) {
+		for _, tier := range []string{"cgroup", "bpflsm", "landlock"} {
+			code, out, errs := run(t, "compile", "agent.yaml", "--test", "tests.yaml", "--tier", tier)
+			refusedAsLocked(t, tier, code, out, errs, sub)
+		}
+		return
 	}
 	for _, tier := range []string{"cgroup", "bpflsm"} {
 		code, out, errs := run(t, "compile", "agent.yaml", "--test", "tests.yaml", "--tier", tier)

@@ -390,7 +390,7 @@ requires an updated reader.
 |---|---|---|
 | 0 | Snapshot ran and was saved; partial sources are disclosed. | No matched process was observed outside a run, and A's enumeration, ownership, identity and membership checks had no gaps. This is scoped to this snapshot and its rules. With allow-unreadable-programs, reported unreadable own program files alone are accepted; Tego cannot tell whether these are agents, so 0 does not establish absence. |
 | 1 | Unused. | At least one matched process was observed outside a run. It takes priority over A gaps, but not a fatal error. |
-| 2 | Invalid flags or signature. | Same; allow-unreadable-programs requires check. |
+| 2 | Invalid flags or signature. A plain scan (no `--advanced`) started through sudo or by a caller whose privilege cannot name "own" processes: one sentence that says what to run instead, no footer block (amended 2026-12-09; it was 125 with a "scan not performed" block after the sentence; with `--check` it stays 125, the refusal row of this table). | Same; allow-unreadable-programs requires check. |
 | 3 | Unused. | Nothing outside found among readable processes; N own program files unreadable, with no other A gap. Tego cannot tell whether these are agents. |
 | 125 | No usable `/proc`, identity/privilege refusal, governed caller, output or save failure. | No usable `/proc`, refusal, output failure, unknown A coverage or unknown membership when no definite outside match exists. No save is attempted. |
 
@@ -1127,13 +1127,12 @@ only; observations never establish a stage tick at any freshness. The footer
 retains unreadable sources and limits. This is what scans have seen, never proof that nothing else
 runs. An unconfined process of the same user can rewrite both the saved result
 and remembered store. Ownership, a digest and schema validation do not detect a
-valid forgery. The existing own-state limit is accepted for this slice by the maintainer, not
-an Agents merge blocker. The found list comes from scans. Tego refuses ordinary writes to these files, even with a whole-home grant at tier landlock; this was shown in guest row whole-home-landlock. With the anchor and ledger outside the home, a whole-home grant with direct reads can leave these files readable at landlock; that read case is derived from code and is owed in a guest. The stages shown for a run do not depend on this list.
+valid forgery. The existing own-state limit is accepted for this slice. The found list comes from scans. Tego refuses ordinary writes to these files, even with a whole-home grant at tier landlock. With the anchor and ledger outside the home, a whole-home grant with direct reads can leave these files readable at landlock; that read case is derived from code and is owed in a guest. The stages shown for a run do not depend on this list.
 R10 still refuses grants covering the actual anchor or ledger and direct grants
 inside the compile home's `.tego`. Moving the anchor and ledger outside the home
 can allow a home grant, but the nested Unenforced row is a read deny.
 `builtin.tego_surface` still refuses ordinary content writes. Guest5 rows
-whole-home-landlock, whole-home-cgroup and whole-home-bpflsm in gproof1 recorded
+whole-home-landlock, whole-home-cgroup and whole-home-bpflsm recorded
 both opens refused by the seccomp supervisor; this is not direct BPF-hook proof.
 Direct reads beneath the home grant at landlock and same-uid mode changes remain
 separate limits. The direct-read case below is derived from code and owed in a
@@ -1197,7 +1196,7 @@ a newer scan. The page must render those fields, never derive them itself.
 #### Owed in a guest: external-anchor direct-read residual
 
 The old successful-write expectation is withdrawn. Guest5 whole-home-landlock
-in gproof1 refused both ordinary writes. Its FAIL(b) was a wrong expectation;
+refused both ordinary writes. Its FAIL(b) was a wrong expectation;
 whole-home-cgroup and whole-home-bpflsm also recorded seccomp refusals.
 The following residual is derived from code and is **owed in a guest**.
 
@@ -1754,6 +1753,30 @@ and writes the replacement through the store's own atomic save. A busy or unsafe
 unknown ID changes nothing. It never reads or changes a run record, a saved scan or a contract. Forgetting does not
 suppress the program: while the latest saved scan still lists it, the next page load remembers it again, and the
 confirmation says so. The new POST is a new input in ADR 0153's inventory.
+
+## Amendment 2026-12-23: Pi is in the catalog (revisions c5 and c6)
+
+Pi (the terminal agent whose command is `pi`, ADR 0181) joins the closed catalog the way the other agents are in it:
+
+- Two signatures, shared with `tego agents` and `tego watch` (`internal/watch/sig`): the name `pi`, and
+  `node .../@earendil-works/pi-coding-agent/dist/bundle/cli.js`. Pi runs in Node and names its own process `pi`, so a running
+  session is found by argv[0] and comm (seen in a guest with Pi 1.11.0: exe `node`, comm `pi`, argv `pi`); the second rule
+  is for the moment before that and for a unit's or a cron entry's command.
+- Installed candidates `~/.local/bin/pi` and `~/.pi/agent/bin/pi`, settings metadata of `~/.pi/agent`, the two MCP files
+  `~/.pi/agent/mcp.json` and `./.pi/mcp.json` (the `mcpServers` shape), the npm package `@earendil-works/pi-coding-agent`,
+  and the unit and cron rules.
+
+The ids are `pi-native`, `pi-node`, `dep-pi`, `mcp-pi`, `unit-pi` and `cron-pi`. The catalog is versioned, so they come with new
+revisions: c5 is c3 with these rows and c6 is c4, the advanced scan's, with them. The reader keeps c1 to c4 and refuses
+a row of Pi's in any of them. An older reader refuses c5 and c6 whole rather than dropping rows, as it did with c3.
+
+**The name is short.** Another program named `pi` is reported as Pi, by the rule that a name is evidence of a match and not
+proof of a program (decision 6). A match changes no process, and under `tego scan --check` it is an outside match (exit
+1). `--signature pi=` takes the rules out. No narrower rule was found that keeps Pi's own forms: Node behind the name, and
+the single program its Bun build makes.
+
+**Behaviour change.** `tego scan --check` may exit 1 where it exited 0: on a machine with a Pi session outside Tego, or
+with another program of that name running.
 
 ## Amendment 2026-11-27: the record the probe reads may be split into segments (public issue 71)
 

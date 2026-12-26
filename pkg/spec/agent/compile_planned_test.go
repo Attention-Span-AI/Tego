@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -9,6 +9,7 @@ import (
 )
 
 func TestPlannedDirectoryChecksAllProtections(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	planned := filepath.Join(f.project, "new-parent", "out")
 	c := f.load("version: 0\nname: a\ncommand: [python]\nfs:\n  write: [./new-parent/out/]\n")

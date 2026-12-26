@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -149,7 +149,7 @@ func TestRunEndSummary(t *testing.T) {
 		t.Errorf("the summary does not name the run's tier right after how it ended:\n%s", summary)
 	}
 	// "wrote 1 file": the writes to /dev/null and /dev/tty are no file written (PW-12).
-	for _, want := range []string{"refused 2 (", "not allowed by any rule 1", "asked 1 (0 approved, 1 denied)", "wrote 1 file · ",
+	for _, want := range []string{"refused 2 (", "no rule allows it 1", "asked 1 (0 approved, 1 denied)", "wrote 1 file · ",
 		"chain verified\n"} {
 		if !strings.Contains(summary, want) {
 			t.Errorf("summary lacks %q:\n%s", want, summary)
@@ -372,12 +372,12 @@ func TestRecordOffRunSaysSoAtItsEnd(t *testing.T) {
 	if off == nil || off.rc == nil {
 		t.Fatalf("no receipt for the run: %+v", off)
 	}
-	if got, want := off.text(), "tego run: "+id+" ended (exited with code 0) · tier landlock · refused 1 (not allowed by any rule 1) · asked 0 · "+
+	if got, want := off.text(), "tego run: "+id+" ended (exited with code 0) · tier landlock · refused 1 (no rule allows it 1) · asked 0 · "+
 		"record off: refusals only · chain verified\n  more: tego session show "+id+"\n"; got != want {
 		t.Errorf("the summary of a record: off run:\n got %q\nwant %q", got, want)
 	}
 	footer := watchFooter(res, off)
-	if want := "tego watch: recorded as run " + id + ": ended (exited with code 0) · refused 1 (not allowed by any rule 1) · " +
+	if want := "tego watch: recorded as run " + id + ": ended (exited with code 0) · refused 1 (no rule allows it 1) · " +
 		"record off: refusals only · chain verified\n"; !strings.HasPrefix(footer, want) || strings.Contains(footer, "seen:") {
 		t.Errorf("the footer of a record: off watch has no record off clause, or a seen: line it did not record:\n%s", footer)
 	}
@@ -406,48 +406,6 @@ func TestReceiptQuietWithoutModelResponses(t *testing.T) {
 	for _, want := range []string{"\nConnections\n", "127.0.0.1:9823  3  allowed", "\nSensitive files read\n", "/home/u/.ssh/id_rsa  1  allowed"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("receipt lacks %q:\n%s", want, out)
-		}
-	}
-}
-
-// BenchmarkEndSummary is the summary's cost over a 10,000-line run (the receipt's pass and the chain check): the
-// time tego run adds after the agent exits. Divide by 10 for the cost per 1,000 lines.
-func BenchmarkEndSummary(b *testing.B) {
-	root := b.TempDir()
-	anchor := filepath.Join(b.TempDir(), "chain.log")
-	var host [32]byte
-	id, err := identity.NewRunID(host, time.Now(), rand.Reader)
-	if err != nil {
-		b.Fatal(err)
-	}
-	w, err := ledger.Open(filepath.Join(root, string(id)), record.RunRef{ID: string(id), Agent: "bench"},
-		ledger.WithAnchor(ledger.NewFileChainAnchor(anchor)))
-	if err != nil {
-		b.Fatal(err)
-	}
-	if err := w.WriteRunStart(record.RunStartPayload{Command: []string{"agent"}, Cwd: "/w", Tier: "landlock"}); err != nil {
-		b.Fatal(err)
-	}
-	for i := range 9998 {
-		e := &record.Event{Kind: record.KindFS, Source: record.SourceSupervisor, PID: 1, TID: 1, Verdict: record.VerdictAllow,
-			Rule: "fs.read[/]", Attr: record.Unattributed(), Authority: record.AuthorityRule}
-		if err := e.SetPayload(record.FSPayload{Op: record.FSOpen, Path: fmt.Sprintf("/w/src/file%d.go", i%500)}); err != nil {
-			b.Fatal(err)
-		}
-		if err := w.Append(e); err != nil {
-			b.Fatal(err)
-		}
-	}
-	if err := w.Close(record.RunEndPayload{Reason: record.RunEndExit}); err != nil {
-		b.Fatal(err)
-	}
-	prev := ledgerRootOf
-	b.Cleanup(func() { ledgerRootOf = prev })
-	ledgerRootOf = func(*config.Machine) (string, error) { return root, nil }
-	res := tegoruntime.Result{RunID: string(id), Reason: record.RunEndExit}
-	for b.Loop() {
-		if s := summarizeRun(b.Context(), &config.Machine{}, anchor, res, agent.RecordSummary); s == nil || s.rc == nil || s.chain != "chain verified" {
-			b.Fatalf("summary %+v", s)
 		}
 	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package forwarder
 
@@ -29,7 +29,7 @@ func websocketFrames(dst io.Writer, src io.Reader, masked bool, maxFrame int64, 
 		size, headerLen := uint64(header[1]&127), 2
 		switch size {
 		case 126:
-			if _, err := io.ReadFull(src, header[2:4]); err != nil {
+			if err := readInFrame(src, header[2:4]); err != nil {
 				return err
 			}
 			size, headerLen = uint64(binary.BigEndian.Uint16(header[2:4])), 4
@@ -37,7 +37,7 @@ func websocketFrames(dst io.Writer, src io.Reader, masked bool, maxFrame int64, 
 				return errWebSocketFrame
 			}
 		case 127:
-			if _, err := io.ReadFull(src, header[2:10]); err != nil {
+			if err := readInFrame(src, header[2:10]); err != nil {
 				return err
 			}
 			size, headerLen = binary.BigEndian.Uint64(header[2:10]), 10
@@ -50,7 +50,7 @@ func websocketFrames(dst io.Writer, src io.Reader, masked bool, maxFrame int64, 
 		}
 		var mask [4]byte
 		if masked {
-			if _, err := io.ReadFull(src, header[headerLen:headerLen+4]); err != nil {
+			if err := readInFrame(src, header[headerLen:headerLen+4]); err != nil {
 				return err
 			}
 			copy(mask[:], header[headerLen:headerLen+4])
@@ -87,7 +87,7 @@ func websocketFrames(dst io.Writer, src io.Reader, masked bool, maxFrame int64, 
 		}
 		if opcode >= 8 {
 			payload := buffer[:int(size)]
-			if _, err := io.ReadFull(src, payload); err != nil {
+			if err := readInFrame(src, payload); err != nil {
 				return err
 			}
 			if opcode == 8 && size >= 2 {
@@ -116,7 +116,7 @@ func websocketFrames(dst io.Writer, src io.Reader, masked bool, maxFrame int64, 
 		}
 		for remaining := int64(size); remaining > 0; {
 			n := min(remaining, int64(len(buffer)))
-			if _, err := io.ReadFull(src, buffer[:n]); err != nil {
+			if err := readInFrame(src, buffer[:n]); err != nil {
 				return err
 			}
 			if err := writeTunnelFrame(dst, nil, buffer[:n], budget); err != nil {
@@ -125,6 +125,16 @@ func websocketFrames(dst io.Writer, src io.Reader, masked bool, maxFrame int64, 
 			remaining -= n
 		}
 	}
+}
+
+// readInFrame reads the rest of a frame whose first two bytes are in. An input that ends here has cut the frame, which
+// is io.ErrUnexpectedEOF: io.EOF means the peer closed between frames, and runDuplex answers that with a half-close.
+func readInFrame(src io.Reader, p []byte) error {
+	_, err := io.ReadFull(src, p)
+	if err == io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
 
 func writeTunnelFrame(dst io.Writer, header, body []byte, budget *tunnelBudget) error {

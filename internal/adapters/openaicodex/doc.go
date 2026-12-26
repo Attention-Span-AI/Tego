@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package openaicodex is a placeholder with no code in this build: it is where I4, the Codex CLI adapter (P2, docs/FEATURES.md) will
 // live, kept so the place docs/REPO-LAYOUT.md gives it and the import rules below are fixed before the code

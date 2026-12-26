@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -107,31 +107,37 @@ func TestTruncateAndChmodLeaveOneLine(t *testing.T) {
 	}
 }
 
-// TestChmodUnderThePlaneRefusesADenyWriteTarget is PlaneAttrs: with a decision plane
-// deciding the run, the kernel's path_chmod refuses a mode change beneath a deny_write target, so this loop refuses
-// such a chmod it is notified of itself, by R15c's predicate, and writes that refusal as the action's one line; a
-// chmod elsewhere is continued as allowed, as the plane lets it by. Without a plane nothing changes.
-func TestChmodUnderThePlaneRefusesADenyWriteTarget(t *testing.T) {
+// TestChmodBeneathADenyWriteTargetIsRefused: this loop refuses a mode change at or beneath a deny_write target it is
+// notified of, by R15c's predicate, and writes that refusal as the action's one line, at every tier. With a decision
+// plane deciding the run the kernel's path_chmod refuses the same change behind it; at tier landlock and on tier
+// cgroup's listener no kernel layer does, and this refusal is the only one. A chmod elsewhere is continued as
+// allowed, as the plane lets it by.
+func TestChmodBeneathADenyWriteTargetIsRefused(t *testing.T) {
 	const work = "/work/proj"
 	fs := []agent.FSRule{{Path: work, Kind: agent.FSWrite, Raw: "./proj/"}}
 	deny := []agent.FSRule{{Path: work + "/.git", Kind: agent.FSDenyWrite, BuiltIn: true, Unenforced: true, Resolved: work + "/.git"}}
 	const pathAddr = 0x10000
 	for _, tc := range []struct {
 		name, path string
+		tier       backend.Tier
 		plane      bool
 		refused    bool
 		rule       string
 	}{
-		{"under the plane, beneath a deny_write target", work + "/.git/config", true, true, "fs.deny_write[" + work + "/.git]"},
-		{"under the plane, in the write entry", work + "/a.txt", true, false, "fs.write[./proj/]"},
-		{"under the plane, outside every entry", "/etc/x", true, false, ruleUnmatched},
-		{"without a plane, beneath a deny_write target", work + "/.git/config", false, false, "fs.write[./proj/]"},
+		{"under the plane, beneath a deny_write target", work + "/.git/config", backend.TierCgroup, true, true, "fs.deny_write[" + work + "/.git]"},
+		{"under the plane, in the write entry", work + "/a.txt", backend.TierCgroup, true, false, "fs.write[./proj/]"},
+		{"under the plane, outside every entry", "/etc/x", backend.TierCgroup, true, false, ruleUnmatched},
+		{"on the listener, beneath a deny_write target", work + "/.git/config", backend.TierCgroup, false, true, "fs.deny_write[" + work + "/.git]"},
+		{"at tier landlock, the target itself", work + "/.git", backend.TierLandlock, false, true, "fs.deny_write[" + work + "/.git]"},
+		{"at tier landlock, beneath a deny_write target", work + "/.git/config", backend.TierLandlock, false, true, "fs.deny_write[" + work + "/.git]"},
+		{"at tier landlock, in the write entry", work + "/a.txt", backend.TierLandlock, false, false, "fs.write[./proj/]"},
+		{"at tier landlock, outside every entry", "/etc/x", backend.TierLandlock, false, false, ruleUnmatched},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFake()
 			f.put(pathAddr, cstr(tc.path))
 			pol := testPolicy(nil, fs, nil)
-			pol.Rules.Tier = backend.TierCgroup
+			pol.Rules.Tier = tc.tier
 			pol.Rules.Record = agent.RecordFull
 			pol.Rules.DenyWrite = deny
 			l, sink := newTestLoop(t, f, pol)
@@ -142,7 +148,7 @@ func TestChmodUnderThePlaneRefusesADenyWriteTarget(t *testing.T) {
 				t.Fatalf("response = %+v, refused: want %v", got, tc.refused)
 			}
 			if tc.refused && got.Error != -int32(unix.EACCES) {
-				t.Errorf("refusal errno %d, want EACCES, the plane's", got.Error)
+				t.Errorf("refusal errno %d, want EACCES, the plane's and R10's", got.Error)
 			}
 			ev := sink.one(t)
 			want := record.VerdictAllow

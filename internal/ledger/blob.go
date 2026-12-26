@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -54,12 +55,20 @@ func NewCountedBlobRepository(runDir string, added *atomic.Int64) BlobRepository
 // BlobsSize is the bytes in a run's blobs/: what `tego status` adds to events.jsonl to say how far a run is from
 // record.max_run_bytes. A partial blob a store is writing is not counted, and a directory that cannot be read is 0.
 func BlobsSize(runDir string) int64 {
+	total, _ := blobsSize(context.Background(), runDir)
+	return total
+}
+
+// blobsSize is BlobsSize for as long as ctx lasts; whole is false when it ended first.
+func blobsSize(ctx context.Context, runDir string) (total int64, whole bool) {
 	entries, err := os.ReadDir(filepath.Join(runDir, BlobsDir))
 	if err != nil {
-		return 0
+		return 0, true
 	}
-	var total int64
 	for _, e := range entries {
+		if ctx.Err() != nil {
+			return total, false
+		}
 		if strings.HasPrefix(e.Name(), tmpPrefix) {
 			continue
 		}
@@ -67,7 +76,7 @@ func BlobsSize(runDir string) int64 {
 			total += info.Size()
 		}
 	}
-	return total
+	return total, true
 }
 
 // blobStore is the only BlobRepository: one directory of files named by their sha256.

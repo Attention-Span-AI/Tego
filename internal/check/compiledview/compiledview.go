@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package compiledview
 
@@ -156,7 +156,7 @@ type Group struct {
 	// nothing needs saying.
 	Default string `json:"default,omitempty"`
 	// Open is true when Default leaves the agent wide open where a contract usually narrows it: any address on the
-	// network, any program, every variable of the shell (secrets included). Reads are open by design (only secrets
+	// network, any program, every variable of the shell (secrets included: a contract Tego generated). Reads are open by design (only secrets
 	// and the never-read entries are closed), so the read group's default is never open. A view keys its mark on
 	// Open, never on Default's words.
 	Open bool `json:"open,omitempty"`

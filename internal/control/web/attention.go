@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -166,15 +166,24 @@ func (d overviewData) Attention() attentionState {
 	return attentionOf(d.Pending, d.Chain.Broken, d.Leaked, d.Watched, d.AttentionSource, extra)
 }
 
-// uncheckedRecordItem is the attention line for a record the dashboard could not check. The record card says why; a
-// headline above it must not say that nothing needs the person. With no ended run to check there is no reason, and the
-// record is not in doubt.
+// RecordIsHeadline reports whether the page's heading is the record's state ("Record not checked"): the record card
+// under it then starts with its reason and does not say the state again as a title. With something else first (a
+// request that waits), the heading is that, and the card keeps its title.
+func (d overviewData) RecordIsHeadline() bool {
+	a := d.Attention()
+	return len(a.Items) > 0 && a.Items[0].Kind == "unchecked"
+}
+
+// uncheckedRecordItem is the attention item for a record the dashboard could not check. It gives the page its
+// headline, so that nothing above the record card says that nothing needs the person: a record that could not be
+// checked is no all-clear. The item has no line of its own; the card says why. With runs and no ended one there is
+// nothing to check yet: no reason, no item, and the card's title says "No ended run to check yet" under whatever
+// the heading is, the all-clear included.
 func uncheckedRecordItem(c ledgerview.LedgerChain) (attentionItem, bool) {
 	if c.Broken != nil || c.Verifying > 0 || c.Checked > 0 || c.Reason == "" {
 		return attentionItem{}, false
 	}
-	return attentionItem{Kind: "unchecked", Headline: "Record not checked", Body: "The record could not be checked. The reason is just below.",
-		URL: "/runs", Link: "View runs", Class: "ov-risk"}, true
+	return attentionItem{Kind: "unchecked", Headline: "Record not checked"}, true
 }
 
 // Attention keeps the Run summary in the same priority order as Overview.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package rows is the per-tool table of exec command rules (ADR 0048 (2)): one execmatch.Row per tool, as data, with
 // the version it was checked against and whether it was probed against an installed binary or written from the

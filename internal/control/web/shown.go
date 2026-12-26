@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -17,6 +17,7 @@ import (
 	"github.com/attention-span-ai/tego/internal/control/ledgerview"
 	"github.com/attention-span-ai/tego/internal/control/linewords"
 	"github.com/attention-span-ai/tego/internal/liveblock"
+	"github.com/attention-span-ai/tego/pkg/spec/reason"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
@@ -188,10 +189,13 @@ type rowPayload struct {
 	By       string  `json:"by"`
 	After    float64 `json:"after_s"`
 	Reason   string  `json:"answer_reason"`
-	What     string  `json:"what"`
-	Why      string  `json:"why"`
-	Op       string  `json:"op"`
-	Target   string  `json:"target"`
+	AskRule  string  `json:"ask_rule"`
+	// Alternate is the file a person gave in place of the target.
+	Alternate string `json:"alternate"`
+	What      string `json:"what"`
+	Why       string `json:"why"`
+	Op        string `json:"op"`
+	Target    string `json:"target"`
 	// Host and Endpoint name a model request's or answer's server (ssl_request, ssl_response).
 	Host     string `json:"host"`
 	Endpoint string `json:"endpoint"`
@@ -213,12 +217,12 @@ func shown(e ledgerview.Event) string {
 		var p rowPayload
 		if json.Unmarshal([]byte(e.Raw), &p) == nil && p.Approved != nil {
 			// shownOp says what the answer was; the row's text is what it answered, both of a held mutation's names.
-			return mask(e.AskTarget())
+			return mask(record.AskTargetWords(p.AskRule, e.AskTarget()))
 		}
 	case "ask":
 		// What it asks about. An ask line written without a target names only its id, which says nothing to a
 		// person, so shownOp carries the whole row.
-		return mask(e.AskTarget())
+		return mask(record.AskTargetWords(e.Rule, e.AskTarget()))
 	case "run_end":
 		return ""
 	case "exec":
@@ -313,7 +317,7 @@ func shownOp(e ledgerview.Event) string {
 		_ = json.Unmarshal([]byte(e.Raw), &p) // the hold (e.Op) is known whether or not the rest decodes
 		if e.AskTarget() == "" {
 			if e.Op != "" {
-				return "Asked a person to let a held " + e.Op + " go on"
+				return "Asked a person to let a held " + heldWords(e.Op) + " go on"
 			}
 			return "Asked a person"
 		}
@@ -321,7 +325,12 @@ func shownOp(e ledgerview.Event) string {
 	case "answer":
 		var p rowPayload
 		if json.Unmarshal([]byte(e.Raw), &p) == nil && p.Approved != nil {
-			out := capFirst(answerPhrase(*p.Approved, p.Reason, p.By, p.After))
+			phrase := answerPhrase(*p.Approved, p.Reason, p.By, p.After, p.Alternate)
+			out := capFirst(phrase)
+			if p.Target == "" {
+				// An answer line that names no target still says what was answered: beside it the chip gives the verdict alone.
+				out = "Request " + phrase
+			}
 			a := record.AnswerAuthorityOf(json.RawMessage(e.Raw), e.RecordMinor, e.LocalFloor)
 			if a.Actor != nil && *p.Approved {
 				out = "Approval recorded; operation completion is separate"
@@ -349,7 +358,7 @@ func shownOp(e ledgerview.Event) string {
 		}
 		return verb + map[string]string{"ssl_request": " to", "ssl_response": " from"}[e.Kind]
 	}
-	return e.Op
+	return opWords(e.Op, e.Rule)
 }
 
 // modelServer is the server a model request or answer line names: its host, else its models[] endpoint's name; ""
@@ -422,6 +431,9 @@ func gapWords(what, why string) string {
 	// lines of the record.
 	case record.GapUnprivilegedTier:
 		return upperFirst(record.UnprivilegedTierLineWords)
+	// No action was lost (gaps.ReasonUnavailable): the agent got no reason file, and the record holds every refusal as ever.
+	case record.GapReasonUnavailable:
+		return upperFirst(record.NoReasonFileLineWords)
 	// No action was lost (gaps.Restored): the line names the file whose owner's rights tego gave back.
 	case record.GapOwnStateModeRestored:
 		return "Tego gave its owner back the rights on one of its own files, which something had taken"
@@ -484,6 +496,9 @@ func reasonWords(e ledgerview.Event) string {
 	case "net-not-allowed":
 		return "not on the allowed hosts"
 	case "exec-not-allowed":
+		if server := reason.RelayedServer(record.ReasonExecNotAllowed, e.Rule); server != "" {
+			return "the tool server " + server + ", started around Tego"
+		}
 		return "not an allowed program"
 	case "read-denied":
 		return "a read the rules refuse"
@@ -626,27 +641,34 @@ func breakPieces(s string) []piece {
 }
 
 // answerPhrase is what an answer line says: "denied by somebody after 1 m 29 s".
-func answerPhrase(approved bool, reason, by string, after float64) string {
+func answerPhrase(approved bool, reason, by string, after float64, alternate string) string {
 	if strings.HasPrefix(by, "standing:") {
-		// Tego answered it from a person's earlier "for this run" answer, at once.
-		if approved {
-			return "allowed by an earlier answer for the rest of this run"
+		// Tego answered it from an earlier standing answer, at once: a person's "always", or a timeout's refusal.
+		switch {
+		case alternate != "":
+			return "answered with another file, " + alternate + ", by " + linewords.StandingBy
+		case approved:
+			return "allowed by " + linewords.StandingBy
 		}
-		return "denied by an earlier answer for the rest of this run"
+		return "denied by " + linewords.StandingByFor(reason)
 	}
 	if !approved && by == linewords.WithdrawnBy {
 		return strings.ToLower(linewords.Withdrawn[:1]) + linewords.Withdrawn[1:]
 	}
 	word := "denied"
 	switch {
+	case alternate != "" && strings.HasSuffix(by, " always"):
+		word = "answered with another file, " + alternate + ", always, " + linewords.AlwaysScope
+	case alternate != "":
+		word = "answered with another file, " + alternate
 	case approved && strings.HasSuffix(by, " always"):
-		word = "allowed for the rest of the run"
+		word = "allowed always, " + linewords.AlwaysScope
 	case approved:
 		word = "allowed once"
 	case reason == "ask-timeout":
 		word = "timed out, so refused"
 	case strings.HasSuffix(by, " always"):
-		word = "denied for the rest of the run"
+		word = "denied always, " + linewords.AlwaysScope
 	}
 	out := word
 	if w := who(by); w != "" && reason != "ask-timeout" {

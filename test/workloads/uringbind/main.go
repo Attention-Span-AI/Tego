@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command uringbind is a workload for the decision plane's listener hooks on io_uring:
 // IORING_OP_BIND and IORING_OP_LISTEN (6.11+) reach security_socket_bind and security_socket_listen with no bind or

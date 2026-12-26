@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
@@ -29,7 +29,7 @@ func TestBlockTwinInChrome(t *testing.T) {
 	_, addr, _ := liveServer(t, root, 10*time.Second, 30*time.Second)
 	page := "http://" + addr + "/runs/" + harmRun
 	cmd := "tego block " + harmRun
-	placeholders := cmd + " <exec|net|path> <value>"
+	placeholders := cmd + " <exec|net|path|read|write> <value>"
 	const twin = `document.querySelector("code[data-twin]").textContent`
 
 	run := c.open(t, "run page", page+"?t=tok123")

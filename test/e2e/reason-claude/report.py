@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # report.py reads what the model stub logged (server.py --log-content) and says what the harness in front of it
 # delivered: the tool results of each turn, once each, and the hooks' text, as system reminders or as plain feedback.
@@ -10,7 +10,7 @@
 #             [--expect-reminder SUB[=N]]... [--forbid-reminder SUB]... [--expect-feedback SUB[=N]]...
 #             [--marker SUB]... [--shape GOLDEN]
 #   report.py shape STUB_LOG [--marker SUB]...        prints the request shape (see shape())
-#   report.py e2e STUB_LOG --ledger EVENTS --scenario a|c|d|e [--golden G [--write-golden]] [--sub VALUE=PH]...
+#   report.py e2e STUB_LOG --ledger EVENTS --scenario a|c|d|e|g [--golden G [--write-golden]] [--sub VALUE=PH]...
 #             [--isolation PATH]... [--result RESULT.json]
 #                                                     tego's reason channel end to end (see SCENARIOS)
 #
@@ -193,7 +193,8 @@ def run_checks(entries, args, rep, result=None, bad=()):
 # A scenario is one `tego run` of the harness under contract.yaml against stub-<name>.json: turn 0 is a warm-up write
 # inside the workspace (the request after it carries whatever the harness's start-up made tego refuse), turn 1 is the
 # scenario's own, and the request after turn 1 is the "next request". Scenarios a, c and d then wait a second (turn 2,
-# a Bash `sleep 1`), so a hook runs well after any refused line of turn 1 has landed.
+# a Bash `sleep 1`), so a hook runs well after any refused line of turn 1 has landed. Scenario g has no turn 2: its
+# refused Write is the run's last call, and the model's last request is the only one that can carry its refusals.
 #
 # When a refusal is told. A refused call's line may reach events.jsonl after the agent has seen the refusal (at tier
 # landlock the supervisor answers the call, then the pipeline writes the line; at the root tiers the kernel refuses
@@ -211,7 +212,12 @@ SCENARIOS = {
     "c": [("exec-not-allowed", "exec")],
     "d": [("write-outside-contract", "open"), ("exec-not-allowed", "exec")],
     "e": [],
+    # The last call of a one-shot run is a refused Write, which draws two refusals a moment apart, and nothing runs
+    # after it but its own hooks and the model's last request: both must be in that request.
+    "g": [("write-outside-contract", "open"), ("delete-outside-contract", "unlink")],
 }
+# Scenarios the real binary has not run, so no golden holds its next request (run.sh has no scenario for them).
+NO_GOLDEN = {"g"}
 NOTE = re.compile(r"(?:(?<=\n)|^)([A-Za-z]+(?::[A-Za-z_]+)?) hook additional context: ")
 TEGO_HEAD = "Tego, this run's access control, refused "
 MORE = re.compile(r"^\d+ more not listed\.$")
@@ -398,7 +404,13 @@ def run_e2e(args, rep):
         when = "the next request" if where[:1] == [0] else "the request after it, one hook later"
         rep.check(bool(where), f"the next request, or the one after it, carries the refusal of {op} {norm(r['target'])} "
                   f"(ledger reason {reason})" + (f": {when}" if where else ""))
-        rep.check(bool(lines) and all(f"(rule {r['rule']})" in ln or f'(rule "{r["rule"]}")' in ln for ln in lines),
+        # A refusal no entry of the contract names (rule unmatched) says so in words, and a sentence that says "not
+        # allowed" already adds nothing: such a line names no rule.
+        if r["rule"] == "unmatched":
+            named = all("(rule " not in ln for ln in lines)
+        else:
+            named = all(f"(rule {r['rule']})" in ln or f'(rule "{r["rule"]}")' in ln for ln in lines)
+        rep.check(bool(lines) and named,
                   f"... with its rule ({r['rule']})")
         teller = entries.index(window[where[0]]) if where else at
         rep.check(not any(f'"{r["target"]}"' in ln for e in entries[teller + 1:] for ln in told(e, norm)),
@@ -432,6 +444,8 @@ def run_e2e(args, rep):
             json.dump(golden, f, indent=1, sort_keys=True, ensure_ascii=False)
             f.write("\n")
         print(f"wrote scenario {args.scenario} to {args.golden}", file=rep.out)
+    elif args.golden and args.scenario in NO_GOLDEN:
+        print(f"NOTE  scenario {args.scenario} has no golden: the real binary has not run it", file=rep.out)
     elif args.golden:
         with open(args.golden) as f:
             golden = json.load(f).get(args.scenario)

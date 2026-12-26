@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -257,16 +257,11 @@ func TestLoadReadsOnlyAFileOrAPipe(t *testing.T) {
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() { _, _, err := Load(fifo, nil); done <- err }()
-	select {
-	case err := <-done:
-		if err == nil {
+	within(t, "Load of a FIFO with no writer", func() {
+		if _, _, err := Load(fifo, nil); err == nil {
 			t.Error("an empty FIFO loaded as a contract")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Load of a FIFO with no writer blocked")
-	}
+	})
 }
 
 // A contract file with a second name (a hard link) is refused (ADR 0059): R10 keeps every write entry off the names

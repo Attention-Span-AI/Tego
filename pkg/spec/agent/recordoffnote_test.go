@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -15,6 +15,7 @@ import (
 // launching user's: --record off has its own warning, and a --record that raises the record leaves the contract's off
 // unused, so neither is noted; nor is a contract that records.
 func TestRecordOffIsNotedWhereTheContractSetsIt(t *testing.T) {
+	t.Parallel()
 	const base = "version: 0\nname: quiet\ncommand: [\"/bin/sh\"]\ntier: landlock\n"
 	notes := func(ds []Diagnostic) []Diagnostic {
 		var got []Diagnostic

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -111,7 +111,10 @@ func TestSceneContractsCompile(t *testing.T) {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			compile := exec.Command(k.bin, "compile", path)
+			// --offline: the scenes' contracts name real hosts (api.anthropic.com), and a test of what a scene writes must not wait on
+			// a name server: a lookup that timed out failed a whole gate ([host-unresolvable]). Everything but that lookup is
+			// still compiled and checked; the lookup itself is the compiler's own tests'.
+			compile := exec.Command(k.bin, "compile", "--offline", path)
 			compile.Dir, compile.Env = dir, env
 			out, err := compile.CombinedOutput()
 			if err != nil {
@@ -124,5 +127,47 @@ func TestSceneContractsCompile(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestOfflineCompileDoesNotNeedANameServer is why TestSceneContractsCompile compiles with --offline: a host that cannot be
+// resolved is an error without it (the gate that failed on a lookup timeout of api.anthropic.com) and a warning with it,
+// whatever state the network is in. "no-such-host.invalid" never resolves (RFC 6761), so this holds on a machine with a
+// working network and on one with none.
+func TestOfflineCompileDoesNotNeedANameServer(t *testing.T) {
+	k := newKit(t)
+	dir := filepath.Join(k.stage, "offline")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "agent.yaml")
+	contract := "version: 0\nname: offline-lookup\ncommand: [\"/bin/true\"]\nnet:\n  allow: [\"no-such-host.invalid:443\"]\n"
+	if err := os.WriteFile(path, []byte(contract), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, error) {
+		c := exec.Command(k.bin, append([]string{"compile"}, append(args, path)...)...)
+		c.Dir, c.Env = dir, k.env
+		out, err := c.CombinedOutput()
+		return string(out), err
+	}
+	hasError := func(out string) bool {
+		for _, ln := range strings.Split(out, "\n") {
+			if strings.HasPrefix(ln, "error:") {
+				return true
+			}
+		}
+		return false
+	}
+	out, err := run()
+	if err == nil || !strings.Contains(out, "[host-unresolvable]") || !hasError(out) {
+		t.Fatalf("without --offline an unresolvable host must be an error (the gate's failure): %v\n%s", err, out)
+	}
+	out, err = run("--offline")
+	if err != nil {
+		t.Fatalf("with --offline an unresolvable host must not fail the compile: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "[host-unresolvable]") || hasError(out) {
+		t.Errorf("with --offline the lookup is a warning, and nothing else is an error:\n%s", out)
 	}
 }

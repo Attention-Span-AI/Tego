@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command read-opener is ADR 0077's per-open measurement, run as the agent of a tego run by
 // test/bench/read-notify/run.sh: it opens one regular file read-only n times from one OS thread pinned to one CPU,

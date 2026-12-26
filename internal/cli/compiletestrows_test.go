@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -130,8 +130,8 @@ func TestCompileTestBPFLSMColumnNamesTheNameEntries(t *testing.T) {
 
 // TestCompileTestConformanceActionsGolden is plans/adr0017 C9 (ADR 0019: compile --test answers every action a run
 // can take): fs.link, fs.attr, net.socket, net.send and exec.anonymous rows answered in each tier's column, in the
-// text form. The link out of the nested deny_read is allowed by Landlock's union at tier 1 and refused at tier 2
-// (the supervisor's R15d) and in the plane column (REFER); the row "an anonymous image is allowed" fails everywhere,
+// text form. The link out of the nested deny_read is refused at tiers 1 (the run holds its reads, ADR 0069) and 2 by
+// the supervisor (R15d) and in the plane column (REFER); the row "an anonymous image is allowed" fails everywhere,
 // since the contract restricts images.
 func TestCompileTestConformanceActionsGolden(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {

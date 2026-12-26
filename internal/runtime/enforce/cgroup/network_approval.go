@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -137,6 +137,19 @@ func (h *Handle) GrantConnect(done <-chan struct{}, fd int, dst netip.AddrPort, 
 	return h.grantCredit(done, cookie, domain, dst, proto, false)
 }
 
+// GrantProbe authorizes one connect of a name lookup's address probe on the agent's socket whose SO_COOKIE is cookie,
+// a UDP one the supervisor has shut for sending (ADR 0041, note of 2026-12-25). It is the one grant of port 0, glibc's
+// probe. dst is the address as its sockaddr spells it: the kernel hands an AF_INET address to connect4 whatever the
+// socket's domain is, and glibc connects an AF_INET6 socket to one, while an AF_INET6 address runs connect6 in its
+// mapped form too. An addressed datagram of the same socket could take the credit instead, and sends nothing: the
+// socket is shut. The caller revokes it when the relay returns.
+func (h *Handle) GrantProbe(done <-chan struct{}, cookie uint64, dst netip.AddrPort) (Revoke, error) {
+	if !dst.IsValid() || dst.Addr().Unmap().IsUnspecified() {
+		return nil, fmt.Errorf("one-shot approvals require a concrete destination")
+	}
+	return h.grantExact(done, cookie, dst, agent.ProtoUDP)
+}
+
 // GrantDatagram authorizes one refused addressed UDP datagram to dst, which a person approved, on
 // the agent's UDP socket whose SO_COOKIE is cookie and whose SO_DOMAIN is domain: the run's sendmsg4/6 admits the
 // first datagram of that socket to dst within connectApprovalLifetime, once. The caller reads both from its duplicate
@@ -165,6 +178,11 @@ func (h *Handle) grantCredit(done <-chan struct{}, cookie uint64, domain int, ds
 	case domain == unix.AF_INET6 && !datagram && dst.Addr().Is4():
 		dst = netip.AddrPortFrom(netip.AddrFrom16(dst.Addr().As16()), dst.Port())
 	}
+	return h.grantExact(done, cookie, dst, proto)
+}
+
+// grantExact writes one credit keyed by dst in the address family it is given in.
+func (h *Handle) grantExact(done <-chan struct{}, cookie uint64, dst netip.AddrPort, proto string) (Revoke, error) {
 	h.netMu.Lock()
 	slot, gen, err := h.grantable()
 	h.netMu.Unlock()
@@ -290,7 +308,7 @@ func connectApprovalKey(slot, gen uint32, cookie uint64, dst netip.AddrPort, pro
 	if proto == agent.ProtoUDP {
 		p = bpf.ProtoUDP
 	}
-	if slot >= bpf.MaxSlots || gen == 0 || cookie == 0 || !dst.IsValid() || proto != agent.ProtoTCP && proto != agent.ProtoUDP || dst.Port() == 0 || dst.Addr().IsUnspecified() {
+	if slot >= bpf.MaxSlots || gen == 0 || cookie == 0 || !dst.IsValid() || proto != agent.ProtoTCP && proto != agent.ProtoUDP || dst.Port() == 0 && proto != agent.ProtoUDP || dst.Addr().IsUnspecified() {
 		return out, fmt.Errorf("invalid exact socket approval identity")
 	}
 	// Retain the actual socket address family. The supervisor relays precisely

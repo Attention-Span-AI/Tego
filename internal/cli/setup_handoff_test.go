@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -6,20 +6,19 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"testing"
 
 	"golang.org/x/sys/unix"
 )
 
 func guideHandoffRoutes() []guidePTYRoute {
-	steps := []guidePTYStep{
-		{"Which agent do you want to supervise?", "\x1b[B\r"},
+	steps := slices.Concat([]guidePTYStep{pickClaude}, changeRow(2), []guidePTYStep{
 		{"How do you want to log in to Claude Code?", "\r"},
 		{"[handoff-ready]", "/SECOND_SECRET\r"},
 		{"Paste the token Claude Code printed", "test-token\r"},
-		{"Save the login for later sessions?", "\x1b[B\r"},
-		{"Which project should Claude Code work in?", ""},
-	}
+		{startKeys, ""},
+	})
 	return []guidePTYRoute{{"handoff-secret", steps}, {"handoff-interrupt", steps}}
 }
 
@@ -51,7 +50,7 @@ func TestGuideHandoffBoundary(t *testing.T) {
 			t.Parallel()
 			target := len(route.steps) - 1
 			if route.name == "handoff-interrupt" {
-				target = 2
+				target -= 2 // the agent's own sign-in
 			}
 			runGuidePTY(t, route, target, "key", false)
 		})

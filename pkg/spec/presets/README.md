@@ -13,6 +13,7 @@ A contract extends a preset by its name under the reserved namespace `tego/` (AD
 | `tego/no-prod` | the agent reaches no network host except the ones your contract names | 1 | `net: {allow: []}` |
 | `tego/repo-only-writes` | the agent writes only in the folders your contract names | 1 | `fs.write: [/dev/null]` |
 | `tego/ci` | named CI variables stay out, ordinary .github writes are refused, and refused read opens are recorded by default | 1 | `reason.reads: on`, 12 `env.deny` names, `fs.deny_write: [./.github/]`; see CI limits below |
+| `tego/nix-dev-shell` | a Nix dev shell's compiler and build settings reach the run; its temporary folder, scripts and derivation attributes do not | 1 | `env.pass`: 29 names, used BESIDE `tego/no-secrets`; see Nix dev shells below |
 
 `Source.Resolve` serves `tego/<name>` as the newest revision and `tego/<name>@<n>` as revision `n`; any other name,
 an unknown preset or a revision that does not exist, wraps `fs.ErrNotExist`, and `Source.Names` lists every name it
@@ -36,8 +37,8 @@ runs that test with `TEGO_RELEASE_VERSION` set, which then fails for every catal
 prints the line to add; `scripts/release.sh tag` runs it before the gate and `release.yml` before it builds
 (docs/VERSIONING.md §5). A run records an unpinned preset by its name and the sha256 of the bytes it merged, which
 `released` maps to the revision. v0.1.0, the first release, froze revision 1 of the original three presets: a change to one is now
-revision 2. `ci@1` is new in v0.2.0, which froze it by the same rule, without changing any of those three frozen
-files.
+revision 2. `ci@1` and `nix-dev-shell@1` are new in v0.2.0, which froze them by the same rule, without changing any of those
+three frozen files.
 
 ## What a preset may set
 
@@ -103,10 +104,29 @@ Outside every write and ask scope the profile denial is silently omitted as redu
 than relying on nested refusals. Environment denial does not close credential files, other processes' `/proc` views, descriptors or
 sockets. This preset alone is not a signing boundary; ADR 0143 requires those checks separately.
 
+## Nix dev shells
+
+`tego/nix-dev-shell` (ADR 0068 amendment 2026-12-09, ADR 0174 D14) is used beside `tego/no-secrets`: `extends: [tego/no-secrets, tego/nix-dev-shell]`.
+It sets only `env.pass`, 29 names the compiler, linker and `pkg-config` wrappers and build tools of a dev shell read, each with its
+reason in `v1/nix-dev-shell.yaml`: `NIX_CFLAGS_COMPILE`, `NIX_LDFLAGS`, the three wrapper role names (`NIX_CC_WRAPPER_TARGET_HOST_<triple>`,
+`NIX_BINTOOLS_WRAPPER_TARGET_HOST_<triple>`, `NIX_PKG_CONFIG_WRAPPER_TARGET_HOST_<triple>`) for `x86_64_unknown_linux_gnu` and for
+`aarch64_unknown_linux_gnu` (`env.pass` takes no pattern, so the two systems Tego builds for are listed by name; a name for an absent
+architecture passes nothing), `PKG_CONFIG_PATH`, `PKG_CONFIG`, `NIX_HARDENING_ENABLE`, `NIX_ENFORCE_NO_NATIVE`, the tool names
+`CC CXX LD AR AS NM RANLIB STRIP OBJCOPY OBJDUMP READELF SIZE STRINGS`, `CONFIG_SHELL`, `NIX_BUILD_CORES`, `SOURCE_DATE_EPOCH` and
+`IN_NIX_SHELL`. The two lists (25 and 29 names) concatenate with no name twice. Alone it makes the environment an allow-list
+without `PATH`, and compile says `env.pass must include PATH`.
+
+It deliberately does not pass `TMPDIR`, `TMP`, `TEMP` and `TEMPDIR` (they point into `/tmp/nix-shell.*`, which a run cannot write, and
+`gcc` stops), the scripts `shellHook` and `buildPhase`, or the derivation's own attributes (the file's header lists them with their
+reasons). A temporary folder is not a preset's to set: the contract adds `fs.write: [./.tego/tmp/]` and `env.set: {TMPDIR:
+"${TEGO_PROJECT_DIR}/.tego/tmp"}`, an ABSOLUTE path, since Nix refuses a relative one. Not in revision 1, so the list is not read as
+complete: cross shells (`*_TARGET_BUILD_*`, `*_FOR_BUILD`, other triples), `PYTHONPATH`, `NODE_PATH`, `RUSTFLAGS`, `NIX_RUSTFLAGS`; a later revision
+adds a name only with a review (`envPassReviewed`).
+
 ## Host groups
 
-`hosts.yaml` names the hosts of seven package ecosystems: `github`, `npm`, `pypi`, `crates`, `go-proxy`, `rubygems`
-and `maven-central`, each a list of `host:port`. `HostGroups()` returns them in the file's order, or an error for a
+`hosts.yaml` names the hosts of eight package ecosystems: `github`, `npm`, `yarn`, `pypi`, `crates`, `go-proxy`,
+`rubygems` and `maven-central`, each a list of `host:port`. `HostGroups()` returns them in the file's order, or an error for a
 malformed file, which `TestHostGroups` keeps out of a build. `tego init` is to
 expand a group into concrete `net.allow` entries with a comment naming it; a group is never contract
 syntax. The file has one fixed shape, read with the standard library (`TestHostsFileIsYAML` holds it to what a YAML

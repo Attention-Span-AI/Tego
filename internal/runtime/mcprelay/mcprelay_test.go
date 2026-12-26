@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package mcprelay
 
@@ -38,9 +38,29 @@ import (
 type sink struct {
 	mu  sync.Mutex
 	evs []*record.Event
+	// held, when set, keeps a line from being written until it is closed.
+	held chan struct{}
+}
+
+// hold keeps every later line from being written until release is called, which the test's end also does: what the
+// relay does ahead of a line's emission then shows.
+func (s *sink) hold(t *testing.T) (release func()) {
+	ch := make(chan struct{})
+	s.mu.Lock()
+	s.held = ch
+	s.mu.Unlock()
+	release = sync.OnceFunc(func() { close(ch) })
+	t.Cleanup(release)
+	return release
 }
 
 func (s *sink) Emit(ev *record.Event) {
+	s.mu.Lock()
+	held := s.held
+	s.mu.Unlock()
+	if held != nil {
+		<-held
+	}
 	s.mu.Lock()
 	s.evs = append(s.evs, ev)
 	s.mu.Unlock()
@@ -60,8 +80,18 @@ func (s *sink) of(kind record.Kind) []*record.Event {
 
 var filesCmd = []string{"python3", "/opt/fake-mcp/server.py"}
 
+// testServerEnv is the run's start environment the tests' services hold for their servers.
+var testServerEnv = []string{"PATH=/usr/bin:/bin", "TEGO_RUN_ID=r-test"}
+
+// testServerDir is the run's start folder the tests' services hold for their servers.
+const testServerDir = "/work/project"
+
+// testProgram is the file the tests' services pin for filesCmd: any executable file there is.
+const testProgram = "/bin/sh"
+
 func filesServer() Server {
-	return Server{Name: "files", Command: filesCmd, Rules: mcptool.Rules{Deny: []string{"delete_file"}, Ask: []string{"write_file"}}}
+	return Server{Name: "files", Command: filesCmd, Program: testProgram,
+		Rules: mcptool.Rules{Deny: []string{"delete_file"}, Ask: []string{"write_file"}}}
 }
 
 // start makes a started service of an Adjustable run (live switches may loosen) whose admitter admits everything as pid
@@ -90,6 +120,7 @@ func startMode(t *testing.T, admitErr error, adjustable bool, servers ...Server)
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.UseServerStart(testServerEnv, testServerDir)
 	sk := &sink{}
 	if err := s.Start(context.Background(), source.RunRef{ID: "r-test", Agent: "a", Dir: dir, CgroupID: 1}, sk); err != nil {
 		t.Fatal(err)
@@ -100,10 +131,12 @@ func startMode(t *testing.T, admitErr error, adjustable bool, servers ...Server)
 
 // shim is a test's in-process stand-in for `tego mcp relay`.
 type shim struct {
-	t  *testing.T
-	c  net.Conn
-	fw *FrameWriter
-	fr *FrameReader
+	t     *testing.T
+	s     *Service
+	c     net.Conn
+	fw    *FrameWriter
+	fr    *FrameReader
+	start sync.Once
 }
 
 func dial(t *testing.T, s *Service, server string, argv []string) (*shim, Frame) {
@@ -113,11 +146,42 @@ func dial(t *testing.T, s *Service, server string, argv []string) (*shim, Frame)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	sh := &shim{t: t, c: c, fw: NewFrameWriter(c), fr: NewFrameReader(c, 0)}
+	sh := &shim{t: t, s: s, c: c, fw: NewFrameWriter(c), fr: NewFrameReader(c, 0)}
 	if err := sh.fw.Write(Frame{V: ProtocolVersion, Server: server, Argv: argv, PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
 	return sh, sh.read()
+}
+
+// started plays the rest of a real shim's start, once: the supervisor's gate taking the server's exec, which is the
+// mark Relayed leaves on the shim's connection, then the started frame and its ok. The helpers that send a line call
+// it first, since the service reads no line before it; a test of the start itself sends its own frames.
+func (sh *shim) started() {
+	sh.t.Helper()
+	sh.start.Do(func() {
+		sh.s.mu.Lock()
+		for c := range sh.s.conns {
+			if c.c.RemoteAddr().String() == sh.c.LocalAddr().String() {
+				c.gated = os.Getpid()
+			}
+		}
+		sh.s.mu.Unlock()
+		if err := sh.fw.Write(Frame{Started: os.Getpid()}); err != nil {
+			sh.t.Fatal(err)
+		}
+		if f := sh.read(); !f.OK {
+			sh.t.Fatalf("the service did not take the start: %+v", f)
+		}
+	})
+}
+
+// send writes a frame of the session, after its start.
+func (sh *shim) send(f Frame) {
+	sh.t.Helper()
+	sh.started()
+	if err := sh.fw.Write(f); err != nil {
+		sh.t.Fatal(err)
+	}
 }
 
 func (sh *shim) read() Frame {
@@ -133,9 +197,7 @@ func (sh *shim) read() Frame {
 
 func (sh *shim) client(line string) {
 	sh.t.Helper()
-	if err := sh.fw.Write(Frame{C: []byte(line)}); err != nil {
-		sh.t.Fatal(err)
-	}
+	sh.send(Frame{C: []byte(line)})
 }
 
 func toolCall(id int, tool string) string {
@@ -321,24 +383,18 @@ func TestToolsListFilteredAndSeen(t *testing.T) {
 		t.Fatal("tools/list not passed")
 	}
 	result := `{"jsonrpc":"2.0","id":"L1","result":{"tools":[{"name":"read_file"},{"name":"write_file"},{"name":"delete_file"}]}}`
-	if err := sh.fw.Write(Frame{S: []byte(result)}); err != nil {
-		t.Fatal(err)
-	}
+	sh.send(Frame{S: []byte(result)})
 	f := sh.read()
 	if strings.Contains(string(f.ToClient), "delete_file") || !strings.Contains(string(f.ToClient), "write_file") {
 		t.Fatalf("filtered list %s", f.ToClient)
 	}
 	// An answer that carries a tools array is filtered whatever its id says: the shape is what shows a tool, not the id of a
 	// request the client may no longer wait on.
-	if err := sh.fw.Write(Frame{S: []byte(result)}); err != nil {
-		t.Fatal(err)
-	}
+	sh.send(Frame{S: []byte(result)})
 	hidesDenied(t, sh.read().ToClient)
 	// A message that is no answer with tools passes as it came.
 	plain := `{"jsonrpc":"2.0","id":"X","result":{"content":[]}}`
-	if err := sh.fw.Write(Frame{S: []byte(plain)}); err != nil {
-		t.Fatal(err)
-	}
+	sh.send(Frame{S: []byte(plain)})
 	if f := sh.read(); string(f.ToClient) != plain {
 		t.Fatalf("a result answering no tools/list was changed: %s", f.ToClient)
 	}

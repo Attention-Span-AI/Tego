@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package record
 
@@ -41,7 +41,12 @@ func OversizeNote(server string, size, limit int64) string {
 	return s + ", limit " + strconv.FormatInt(limit, 10) + " bytes"
 }
 
-var oversizeRE = regexp.MustCompile(`^(.*): (more than )?([0-9]+) bytes?(?:, limit ([0-9]+) bytes)$`)
+// OversizeUnanswered ends the note of a stdio server's dropped line when the relay answered no waiting call for it: it
+// could not read the line's id, or the line answered none. A note without it on such a line says the call, if it was
+// waiting, was answered with an error.
+const OversizeUnanswered = "; no waiting call answered"
+
+var oversizeRE = regexp.MustCompile(`^(.*): (more than )?([0-9]+) bytes?(?:, limit ([0-9]+) bytes)(?:` + regexp.QuoteMeta(OversizeUnanswered) + `)?$`)
 
 // ParseOversizeNote reads an OversizeNote back: the server, the size (0 when the note says "more than"), the limit
 // and whether the note was one. A reader that gets false shows the binary as it is.

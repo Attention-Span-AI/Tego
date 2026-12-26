@@ -2153,7 +2153,7 @@ and a number in a syscall's argument are admitted. Keeping the slice or a number
 or appending it out, returning it inside an error, naming it in a goroutine, and taking `LendAll` as a value are lease
 sites (fixtures `lendall *` in `TestLentNumber`).
 
-The fill pass itself encodes the numbers as the templates' keys (`bpf.PlaneFillBlockKeys`, admitted as an encoder),
+The fill pass itself encodes the numbers as the templates' keys (`bpf.PlaneFillKeys`, admitted as an encoder),
 and writes, reads and deletes those templates inside the one callback (`putWantsRoom`, `readWants` and
 `deleteWants` of internal/runtime/enforce/cgroup, admitted in `lentSinks` for their keys argument): no key outlives the
 lease that makes its number name the row's file. These three admissions are narrow, named functions, not cilium's

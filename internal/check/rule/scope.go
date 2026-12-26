@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rule
 
@@ -92,39 +92,50 @@ func commandWord(s string) bool {
 // "" when argv names no subcommand (a bare program, an option first, readings that disagree). Grammar says whether a
 // row read it.
 func Command(prog string, argv []string) (entry string, grammar bool) {
+	entry, grammar, _ = readCommand(prog, argv)
+	return entry, grammar
+}
+
+// readCommand is Command, and whole: every reading of argv is a command the row locates (nothing below it left to
+// select), with no option the row does not list before it. A command entry matches as a prefix of the subcommand
+// path, so only a whole command's entry admits that command alone (an entry for the group `kubectl set` admits every
+// command under it); and the matcher admits no reading with an unknown option before its command.
+func readCommand(prog string, argv []string) (entry string, grammar, whole bool) {
 	base := path.Base(prog)
 	if len(argv) < 2 || !commandWord(base) {
-		return "", false
+		return "", false, false
 	}
 	if row := rows.Builtin().Lookup(base); row != nil {
 		rs := execmatch.NewNormalizer(row, nil).Normalize(argv[1:])
 		var sub []string
+		whole = len(rs) > 0
 		for i, r := range rs {
 			if r.Unlocatable || r.Corrected || len(r.Path) == 0 {
-				return "", true
+				return "", true, false
 			}
+			whole = whole && r.Located && !r.UnknownBefore
 			if i == 0 {
 				sub = r.Path
 				continue
 			}
 			if strings.Join(r.Path, " ") != strings.Join(sub, " ") {
-				return "", true
+				return "", true, false
 			}
 		}
 		for _, w := range sub {
 			if !commandWord(w) {
-				return "", true
+				return "", true, false
 			}
 		}
 		if len(sub) == 0 {
-			return "", true
+			return "", true, false
 		}
-		return base + " " + strings.Join(sub, " "), true
+		return base + " " + strings.Join(sub, " "), true, whole
 	}
 	if !commandWord(argv[1]) {
-		return "", false
+		return "", false, false
 	}
-	return base + " " + argv[1], false
+	return base + " " + argv[1], false, false
 }
 
 // hostOf is the host of a host:port destination, "" for a unix socket or a destination with no port.

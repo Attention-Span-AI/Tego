@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -1288,6 +1288,10 @@ func (k *bpfKernel) unpinAll() error {
 	// The planes are removed before any map of the build is unpinned, and a plane that cannot be keeps the build
 	// whole: a map unpinned under it is one the next launcher re-creates and the pinned plane never reads (R20).
 	if err := removePlaneDirs(k.pins.Base, filepath.Base(k.pins.Root), &k.released); err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	// The capture probes next, for the same reason: one that stays pinned writes to the build's maps.
+	if err := k.pins.unpinProbes(&k.released); err != nil {
 		return errors.Join(append(errs, err)...)
 	}
 	for _, l := range k.shared {

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Guest JSON checks and shell assertions, without a product process.
 
 Run: TMPDIR=<scratch> python3 -B test/e2e/test_pausecompile_json.py

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
@@ -43,9 +43,9 @@ func TestRequestSentenceKeepsIntentInChrome(t *testing.T) {
 					// beside the quick answers; a LONG one (request_forms.go) cuts the name in the middle and offers
 					// Review request alone. The accessible name is the whole sentence either way.
 					v := requestOf(ledgerview.Ask{Agent: name, Op: tc.op, Hold: "net", Target: tc.target}, nil)
-					probe := fmt.Sprintf(`(()=>{const b=document.getElementById('ask-banner'),p=b.querySelector('.ab-summary'),n=p.querySelector('.ab-name'),a=p.querySelector('.ab-intent');if(!n||!a)return false;const r=a.getBoundingClientRect(),q=p.getBoundingClientRect(),quick=[...b.querySelectorAll('button[name=decision]')].some(e=>e.checkVisibility()),review=!!b.querySelector('.ab-review a')&&b.querySelector('.ab-review a').checkVisibility();return getComputedStyle(n).textOverflow!=='ellipsis' && n.textContent===%s && r.right<=q.right+1 && r.left>=q.left-1 && a.textContent.includes('wants to ') && a.querySelector('.ab-short-target').textContent.includes(%q) && (p.getAttribute('aria-label').includes(%q)||p.getAttribute('aria-label').includes(%q)) && p.getAttribute('aria-label').includes('MiraMiraMira') && quick===%v && review===%v;})()`, jsString(v.Phone.Agent), tc.prefix, tc.target, visibleText(tc.target), !v.Phone.Long, v.Phone.Long)
+					probe := fmt.Sprintf(`(()=>{const b=document.getElementById('ask-banner'),p=b.querySelector('.ab-summary'),n=p.querySelector('.ab-name'),a=p.querySelector('.ab-intent');if(!n||!a)return false;const r=a.getBoundingClientRect(),q=p.getBoundingClientRect(),quick=[...b.querySelectorAll('button[name=decision]')].some(e=>e.checkVisibility()),review=!!b.querySelector('.ab-review a')&&b.querySelector('.ab-review a').checkVisibility();return getComputedStyle(n).textOverflow!=='ellipsis' && n.textContent===%s && r.right<=q.right+1 && r.left>=q.left-1 && a.textContent.includes('wants to ') && a.querySelector('.ab-short-target').textContent.includes(%q) && (p.getAttribute('aria-label').includes(%q)||p.getAttribute('aria-label').includes(%q)) && p.getAttribute('aria-label').includes('MiraMiraMira') && quick===%v && review===%v;})()`, jsString(v.Band.Agent), tc.prefix, tc.target, visibleText(tc.target), !v.Band.Long, v.Band.Long)
 					if tb.eval(t, probe) != "true" {
-						t.Errorf("long name hides the action or target, or the %v form's answers are wrong", v.Phone.Long)
+						t.Errorf("long name hides the action or target, or the %v form's answers are wrong", v.Band.Long)
 					}
 					tb.clean(t, "request sentence")
 				})

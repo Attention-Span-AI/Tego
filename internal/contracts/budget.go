@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package contracts
 
@@ -49,6 +49,15 @@ const RaceScale = raceScale
 // locationTimeout is CheckTimeout, a variable so a test whose worker is traced system call by system call (the
 // lifecycle test's ptrace tracer, which a busy machine starves) can give the location the time such a worker needs.
 var locationTimeout = CheckTimeout
+
+// StretchChecks makes every contract check's location budget d until the returned function is called: a hook for the
+// tests of the packages above this one, which judge what a check answers and not how fast the machine is. It is not
+// called outside tests, and the default budget is CheckTimeout. Call it while no check is running.
+func StretchChecks(d time.Duration) (restore func()) {
+	prev := locationTimeout
+	locationTimeout = d
+	return func() { locationTimeout = prev }
+}
 
 type budgetKey struct{}
 
@@ -284,9 +293,9 @@ func refuseExpired(ctx context.Context) error {
 		return nil
 	}
 	if b := budgetOf(ctx); errors.Is(err, context.DeadlineExceeded) && (b == nil || !b.wasAsked()) {
-		return &startupError{err: err}
+		return notAsked{&startupError{err: err}}
 	}
-	return CheckUnavailable(err)
+	return notAsked{CheckUnavailable(err)}
 }
 
 // LocationAsked reports whether a helper of the scope ctx belongs to (WithBudget) has said it is about to touch a

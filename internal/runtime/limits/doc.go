@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package limits enforces per-run budgets from the record: tokens, estimated cost, wall time, stall_after, repeat detection; triggers stop through cgroup.
 //

@@ -1,12 +1,13 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
 import (
-	"encoding/binary"
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/attention-span-ai/tego/pkg/policy/nameentry"
 )
 
 // This file is ADR 0043's name entries as compile output (RuleTable.NameDeny, NameExempt): what a name entry is,
@@ -19,25 +20,18 @@ import (
 // included), distinct prefix lengths and prefilter leads; and entries, which the kernel's rule_idx tag names in six
 // bits (ADR 0043 D8).
 const (
-	NameRowsMax     = 64
-	NameArmsMax     = 8
-	NameScopesMax   = 8
-	NamePrefixesMax = 4
-	NameLeadsMax    = 8
-	NameEntriesMax  = 64
+	NameRowsMax     = nameentry.RowsMax
+	NameArmsMax     = nameentry.ArmsMax
+	NameScopesMax   = nameentry.ScopesMax
+	NamePrefixesMax = nameentry.PrefixesMax
+	NameLeadsMax    = nameentry.LeadsMax
+	NameEntriesMax  = nameentry.EntriesMax
 )
 
 // NameCompactAt is ADR 0043 D6's threshold: a table whose plane keys more paths than this may have its covered
 // per-file rows dropped. Compile gathers the facts compaction needs (the casefold flag of a covered file's
 // directory) only past it; decide.PlaneCompactAt starts at this value.
 const NameCompactAt = 1024
-
-// The literal floors (ADR 0043 Terms): a declared glob's final component is a name entry only when its literal is
-// at least this long, so `k*` or `a` keep the compile-time expansion.
-const (
-	nameExactFloor  = 2
-	namePrefixFloor = 3
-)
 
 // EnvSkipDirs are the dependency directories (ADR 0043 Terms): the directories the built-in .env scan never
 // enters, compared case-exactly as the scan compares them. A name entry covers nothing beneath one unless the
@@ -65,13 +59,35 @@ const (
 // with the prefix literal, and only its bytes after the literal compare exactly (NameDenyRule.Matches).
 var builtInEnvExcept = []string{".env.example", ".env.sample", ".env.template", ".env.dist"}
 
+// builtInEnvTemplateEnds mark `.env.<name><end>` as a template too: by convention it is committed with the project
+// and holds the names of an application's settings, not their values (ADR 0043, amendment of 2026-12-25).
+var builtInEnvTemplateEnds = []string{".example", ".sample", ".template", ".dist"}
+
+// envTemplatesMax bounds the template names of one run that take a row in the plane's name map, so that the files of
+// a project cannot fill it. The rest stay refused by name.
+const envTemplatesMax = 16
+
+// isEnvTemplate reports whether name is `.env.<name><end>` for one of the four ends. The part after `.env.` holds no
+// capital: the kernel excepts a name only as it is spelled in lower case there.
+func isEnvTemplate(name string) bool {
+	rest, ok := strings.CutPrefix(name, builtInEnvPrefix)
+	if !ok || strings.ContainsFunc(rest, func(r rune) bool { return r >= 'A' && r <= 'Z' }) {
+		return false
+	}
+	return slices.ContainsFunc(builtInEnvTemplateEnds, func(end string) bool {
+		of, ok := strings.CutSuffix(rest, end)
+		return ok && of != ""
+	})
+}
+
 // BuiltInEnvEntries is the built-in .env list's two name entries over scopes, in allocation order: `.env` exact,
-// then `.env.` as a prefix but its example files. The compiler makes them; doctor's known answers fill them as a
-// run's slot holds them.
-func BuiltInEnvEntries(scopes []NameScope) []NameDenyRule {
+// then `.env.` as a prefix but its example files. templates are further names the second entry excepts: the plane
+// excepts exact names only, so the compiler names each `.env.<name>.example` and its like that the scan found. The
+// compiler makes them; doctor's known answers fill them as a run's slot holds them.
+func BuiltInEnvEntries(scopes []NameScope, templates ...string) []NameDenyRule {
 	return []NameDenyRule{
 		{Literal: builtInEnvExact, Scopes: scopes, BuiltIn: true},
-		{Literal: builtInEnvPrefix, Prefix: true, Except: slices.Clone(builtInEnvExcept), Scopes: slices.Clone(scopes), BuiltIn: true},
+		{Literal: builtInEnvPrefix, Prefix: true, Except: slices.Concat(builtInEnvExcept, templates), Scopes: slices.Clone(scopes), BuiltIn: true},
 	}
 }
 
@@ -117,26 +133,10 @@ type NameExemptRule struct {
 }
 
 // FoldName is name with the ASCII letters A-Z lowered and every other byte kept (ADR 0043 D2): no Unicode folding.
-func FoldName(name string) string {
-	for i := 0; i < len(name); i++ {
-		if c := name[i]; c >= 'A' && c <= 'Z' {
-			b := []byte(name)
-			for j := i; j < len(b); j++ {
-				b[j] = FoldByte(b[j])
-			}
-			return string(b)
-		}
-	}
-	return name
-}
+func FoldName(name string) string { return nameentry.Fold(name) }
 
 // FoldByte is one byte of FoldName.
-func FoldByte(c byte) byte {
-	if c >= 'A' && c <= 'Z' {
-		return c + ('a' - 'A')
-	}
-	return c
-}
+func FoldByte(c byte) byte { return nameentry.FoldByte(c) }
 
 // Matches reports whether a final name, as the dentry spells it, matches the entry (ADR 0043 D2 as built): the
 // literal part compared ASCII-folded, the whole name for an exact literal and its start for a prefix; a prefix
@@ -169,17 +169,7 @@ func (r *NameDenyRule) MatchesFolded(folded string) bool {
 }
 
 // FoldEqual reports whether name, ASCII-folded, equals folded, without allocating.
-func FoldEqual(name, folded string) bool {
-	if len(name) != len(folded) {
-		return false
-	}
-	for i := 0; i < len(name); i++ {
-		if FoldByte(name[i]) != folded[i] {
-			return false
-		}
-	}
-	return true
-}
+func FoldEqual(name, folded string) bool { return nameentry.FoldEqual(name, folded) }
 
 // Form is the entry's literal as a pattern: the literal, with a `*` after a prefix.
 func (r *NameDenyRule) Form() string {
@@ -204,49 +194,11 @@ func (r *NameDenyRule) RuleName(scope int) string {
 	return "fs.deny_read[" + strings.TrimSuffix(sp, "/") + "/**/" + r.Form() + "]"
 }
 
-// NameKey is the key a name row is written under in the plane's name map (ADR 0043 D9): FNV-1a over the length and
-// the folded literal as eight-byte words in the host's byte order, zero-padded (the exec rows' internal/bpf
-// PlaneNameKey over folded bytes), with bit 63 cleared, bit 62 set for a prefix key and clear for an exact one, and
-// 0 (the config row's key) replaced by 1. A prefix row's key is the key of its literal's bytes, which the kernel
-// computes over a name's first len(literal) bytes. ok is false for a literal the kernel cannot carry (empty, or
-// longer than 255 bytes). bpf/decide_names.h's name check is its kernel twin, over the dentry's words as the kernel
-// loads them; TestNameKeyVectors pins both byte orders (NameKeyIn), since the plane is built bpfel and bpfeb. It
-// allocates nothing (the decision core's name check asks it per question).
+// NameKey is the key a name row is written under in the plane's name map (ADR 0043 D9), nameentry.Key: the literal is
+// folded, a prefix row's key is the key of its literal's bytes, and ok is false for a literal the kernel cannot carry.
+// TestNameKeyVectors pins both byte orders (nameentry.KeyIn), since the plane is built bpfel and bpfeb.
 func NameKey(literal string, prefix bool) (key uint64, ok bool) {
-	return NameKeyIn(literal, prefix, hostBigEndian)
-}
-
-// hostBigEndian is this host's byte order.
-var hostBigEndian = binary.NativeEndian.Uint16([]byte{0, 1}) == 1
-
-// NameKeyIn is NameKey with the words read big-endian or little-endian: the host's order is NameKey's, and the
-// other is the key a host of that byte order writes and its kernel looks up.
-func NameKeyIn(literal string, prefix, bigEndian bool) (key uint64, ok bool) {
-	if literal == "" || len(literal) > 255 {
-		return 0, false
-	}
-	h := uint64(0xcbf29ce484222325) ^ uint64(len(literal))
-	for i := 0; i < len(literal); i += 8 {
-		var w uint64
-		for j := 0; j < 8 && i+j < len(literal); j++ {
-			shift := 8 * j
-			if bigEndian {
-				shift = 8 * (7 - j)
-			}
-			w |= uint64(FoldByte(literal[i+j])) << shift
-		}
-		h = (h ^ w) * 0x100000001b3
-	}
-	h &^= 1 << 63
-	if prefix {
-		h |= 1 << 62
-	} else {
-		h &^= 1 << 62
-	}
-	if h == 0 {
-		h = 1
-	}
-	return h, true
+	return nameentry.Key(literal, prefix)
 }
 
 // NameClimb is ADR 0043 D4's scope test of the file at path, a clean absolute canonical path, for one entry's scopes
@@ -381,39 +333,14 @@ func (a *nameAlloc) fits() string {
 		return "the plane's 8 scope directories a run"
 	case len(a.prefixLens) > NamePrefixesMax:
 		return "the plane's 4 prefix lengths a run"
-	case len(minimalLeads(a.leads)) > NameLeadsMax:
+	case len(nameentry.MinimalLeads(a.leads)) > NameLeadsMax:
 		return "the plane's 8 name leads a run"
 	}
 	return ""
 }
 
 // NameLead is a literal's prefilter word (ADR 0043 D2): its first eight bytes, folded.
-func NameLead(literal string) string {
-	if len(literal) > 8 {
-		return literal[:8]
-	}
-	return literal
-}
-
-// minimalLeads is leads without one another lead is a prefix of: a name that passes the shorter passes the longer's
-// test too, so the slot header keeps the shorter alone (`.env` covers `.env.`'s lead).
-func minimalLeads(leads map[string]bool) []string {
-	var out []string
-	for l := range leads {
-		covered := false
-		for o := range leads {
-			if o != l && strings.HasPrefix(l, o) {
-				covered = true
-				break
-			}
-		}
-		if !covered {
-			out = append(out, l)
-		}
-	}
-	slices.Sort(out)
-	return out
-}
+func NameLead(literal string) string { return nameentry.Lead(literal) }
 
 // MinimalNameLeads is the prefilter leads of entries (the slot header's leads, ADR 0043 D2), sorted.
 func MinimalNameLeads(entries []NameDenyRule) []string {
@@ -421,7 +348,7 @@ func MinimalNameLeads(entries []NameDenyRule) []string {
 	for i := range entries {
 		leads[NameLead(entries[i].Literal)] = true
 	}
-	return minimalLeads(leads)
+	return nameentry.MinimalLeads(leads)
 }
 
 // exemptionApplies reports whether an exemption cancels entry's arms: the entry matches a spelling of its folded
@@ -496,22 +423,10 @@ func FitNameEntries(candidates []NameDenyRule, exempts []NameExemptRule) (kept [
 	return kept, keptExempt, left
 }
 
-// NameEntryOf classifies a deny_read glob's final component (ADR 0043 Terms): a literal free of `*?[\` of at least
-// two bytes is an exact entry, and such a literal of at least three bytes followed by one `*` a prefix entry; any
-// other component (a suffix, a class, a bare `*`, a literal under the floor) is none, and keeps the compile-time
-// expansion alone. literal is folded.
+// NameEntryOf classifies a deny_read glob's final component (ADR 0043 Terms), nameentry.Class: an exact entry, a prefix
+// entry or none, and none keeps the compile-time expansion alone. literal is folded.
 func NameEntryOf(component string) (literal string, prefix, ok bool) {
-	lit, star := strings.CutSuffix(component, "*")
-	if strings.ContainsAny(lit, `*?[\`) {
-		return "", false, false
-	}
-	switch {
-	case star && len(lit) >= namePrefixFloor:
-		return FoldName(lit), true, true
-	case !star && len(lit) >= nameExactFloor:
-		return FoldName(lit), false, true
-	}
-	return "", false, false
+	return nameentry.Class(component)
 }
 
 // globBase is the glob's literal base (ADR 0043 Terms): the longest leading run of components of the absolute

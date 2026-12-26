@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:debug containermaxprocs=0
 
@@ -19,9 +19,11 @@ import (
 	"github.com/attention-span-ai/tego/internal/runtime/mcprelay"
 	"github.com/attention-span-ai/tego/internal/runtime/supervisor"
 	"github.com/attention-span-ai/tego/internal/selftest"
+	"github.com/attention-span-ai/tego/pkg/spec/config"
 )
 
 func main() {
+	cli.ExitsAfterMain()
 	// A launcher that gained privilege without being root (a file-capability or setuid copy, a privileged
 	// inherited capability set) is refused before anything else runs, the child stage and the helpers included,
 	// and one holding only incidental capabilities has them cleared (ADR 0042 (3)(a)). A stage or helper a root
@@ -29,6 +31,9 @@ func main() {
 	if code, ok := cli.GuardPrivilege(os.Args, os.Stderr); !ok {
 		os.Exit(code)
 	}
+	// doas names the invoking account in DOAS_USER, not in SUDO_UID and SUDO_GID: translate it once, here, so every reader of
+	// the invoking account sees the account it sees under sudo.
+	config.AdoptDoasUser()
 	// The catalog's filesystem worker runs before CLI config, logging or setup.
 	if len(os.Args) > 1 && os.Args[1] == contracts.HelperCommand {
 		os.Exit(contracts.HelperMain(os.Args[2:]))

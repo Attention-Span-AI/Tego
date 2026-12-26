@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/attention-span-ai/tego/pkg/spec/identity"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 	"github.com/attention-span-ai/tego/pkg/spec/record/chaincheck"
 )
@@ -70,6 +71,11 @@ var (
 	// alone (handover.go): the directory's owner could have aimed it anywhere, so root refuses it.
 	ErrLinkRefused = errors.New("ledger: refusing to follow a symlink in a directory another user can change")
 )
+
+// linkRefused is ErrLinkRefused for the folder at path, in the words that name it as a link and say what to do.
+func linkRefused(path string) error {
+	return fmt.Errorf("%w: %s", ErrLinkRefused, identity.LinkRefusedWords(path))
+}
 
 // corruptLine is the failure to read line n, at byte offset off, as ErrCorruptLedger wrapping why it failed, except for a
 // line a newer Tego wrote (record.ErrNewerRecord): that record is whole, and is passed as it is, so that nothing reads it

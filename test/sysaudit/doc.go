@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package sysaudit holds the syscall-audited tests: each runs a pure function of pkg/spec in a copy of the
 // test binary traced with ptrace (internal/testutil.SysTrace, no privilege) and asserts on every syscall it

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -164,7 +164,11 @@ func (l *Loop) awaitPrev(n *notif) {
 		return
 	}
 	start := time.Now()
-	defer func() { n.waited += time.Since(start) }()
+	l.at(n, stageOrder)
+	defer func() {
+		n.waited += time.Since(start)
+		l.at(n, stageDeciding)
+	}()
 	for range orderSpins {
 		runtime.Gosched()
 		if atomic.LoadUint32(&prev.finished) == 1 {

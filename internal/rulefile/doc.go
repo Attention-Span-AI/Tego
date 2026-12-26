@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package rulefile is the I/O half of changing a contract (internal/check/rule is the pure half). It finds one event of
 // a run and the contract file the run compiled (FindIn, FindAtIn), reads a contract through its guards (Read), replaces
@@ -8,8 +8,10 @@
 //
 // What a reader must know:
 //
-//   - Guards: the contract's directory is opened through registry.OpenDirectory with no links followed and pinned, and
-//     every later open, rename and sync is relative to that descriptor. The file is opened O_NOFOLLOW and must be a
+//   - Guards: the contract's directory is opened through internal/platform/beneath (beneath.Root) with no symbolic
+//     link anywhere on its path and pinned, and every later open, rename and sync is relative to that descriptor.
+//     Read and Replace resolve the path once first, so a home reached through a link still works; Create never does:
+//     its path is the folder the caller checked, and a link found on it now is refused by name. The file is opened O_NOFOLLOW and must be a
 //     regular file of this user, one link, not writable by others, at most agent.MaxContractSize bytes.
 //   - A write takes the contract's flock, rereads the file and compares its sha256 with the base the change was made
 //     from (ErrStale otherwise), keeps the old and new text as blobs, writes <file>.bak and publishes through
@@ -37,7 +39,7 @@
 // line left. A contract file that does not answer (a stale mount) counts as there (ErrNotLooked). A root pass prunes the
 // invoking user's journal with that user's ids; a journal of another user is ErrOtherOwner.
 //
-// Imports: internal/check/rule, internal/ledger, internal/platform/sys, internal/registry, pkg/spec/agent, pkg/spec/config,
-// pkg/spec/identity, pkg/spec/record, golang.org/x/sys/unix and the standard library.
+// Imports: internal/check/rule, internal/ledger, internal/platform/beneath, internal/platform/sys, internal/registry, pkg/spec/agent, pkg/spec/config,
+// pkg/spec/identity, pkg/spec/record, pkg/spec/subpath, golang.org/x/sys/unix and the standard library.
 // Must not import: internal/control, internal/runtime, internal/policy, internal/cli.
 package rulefile

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -17,6 +17,7 @@ import (
 // window has lost every sensitive path. The Event and Receipt are independent
 // readers of the same full record and keep the same own-login exception.
 func TestHistoricalProtectedReadParity(t *testing.T) {
+	t.Parallel()
 	for i, tc := range []struct {
 		name, path, verdict, want string
 	}{

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Tests tree-files.sh in a throwaway repository: a tracked file removed from the working tree (but not the index)
 # is left out of the list and the tar copy of it succeeds; tracked, modified and untracked files, and one with a

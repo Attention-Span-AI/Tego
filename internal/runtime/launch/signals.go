@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package launch
 
@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -121,6 +123,7 @@ var jobControl = []os.Signal{syscall.SIGTSTP, syscall.SIGTTIN, syscall.SIGTTOU}
 var (
 	holdOnce sync.Once
 	held     []int
+	holding  atomic.Bool // held has SIGTSTP
 )
 
 // HoldJobControl keeps this process running through a terminal's job-control stops, for a launcher whose
@@ -147,9 +150,13 @@ func HoldJobControl() []int {
 			}
 		}
 		signal.Ignore(jobControl...)
+		holding.Store(slices.Contains(held, int(syscall.SIGTSTP)))
 	})
 	return append([]int(nil), held...)
 }
+
+// HoldsJobControl reports whether HoldJobControl keeps this process running through a Ctrl-Z that stops its agent.
+func HoldsJobControl() bool { return holding.Load() }
 
 // Notify subscribes to subscribed() and returns the channel and the unsubscribe function.
 func Notify() (<-chan os.Signal, func()) {

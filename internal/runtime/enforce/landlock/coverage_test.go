@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -104,13 +104,13 @@ func TestCreateRulesetScopeByABI(t *testing.T) {
 func TestPrepareRecordFull(t *testing.T) {
 	// A table with no contract is net-restricted (agent.RuleTable.NetUnrestricted), so both carry the socket
 	// arm (ADR 0018), R11d's pending-frame arms (it decides datagrams) and R11b's source-route arm; and every
-	// enforcing filter carries R11e's watch arm.
+	// enforcing filter carries R11e's watch arm and the TRACEME arm, and one that is not a root tier's the bpf arm.
 	restricted := SocketArmFor(&agent.RuleTable{})
-	wantFull, err := assembleFilter(NativeArch(), filterOpts{full: true, abi: minTruncateABI, socket: restricted, procScope: true, unixBinds: true, listenControl: true, frames: true, sourceRoute: true, watches: true})
+	wantFull, err := assembleFilter(NativeArch(), filterOpts{full: true, abi: minTruncateABI, socket: restricted, procScope: true, bpfDeny: true, traceme: true, unixBinds: true, listenControl: true, frames: true, sourceRoute: true, watches: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSummary, err := assembleFilter(NativeArch(), filterOpts{full: false, abi: minTruncateABI, socket: restricted, procScope: true, unixBinds: true, listenControl: true, frames: true, sourceRoute: true, watches: true})
+	wantSummary, err := assembleFilter(NativeArch(), filterOpts{full: false, abi: minTruncateABI, socket: restricted, procScope: true, bpfDeny: true, traceme: true, unixBinds: true, listenControl: true, frames: true, sourceRoute: true, watches: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestSiblingVanishedMidWalk(t *testing.T) {
 
 	bd := &builder{ctx: context.Background(), profile: profileFor(7), fds: newFDSet()}
 	before := len(bd.fds.open)
-	if err := bd.sibling(dirFD, dir, "never-existed"); err != nil {
+	if _, err := bd.sibling(&listedDir{fd: dirFD, path: dir}, "never-existed"); err != nil {
 		t.Errorf("E28: sibling() on a name absent from the snapshot's own directory returned %v, want nil (harmless skip)", err)
 	}
 	if len(bd.fds.open) != before {

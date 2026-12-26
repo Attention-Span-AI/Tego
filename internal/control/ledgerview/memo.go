@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/attention-span-ai/tego/internal/fifo"
 )
 
 // runMemo holds the views derived from one published version of a run: computed on first use, shared by every
@@ -75,37 +77,30 @@ const maxKeptPerVersion = 8
 // keptSet is a few values derived from one version of a run, by the filter they were derived under: first in, first
 // out, one dropped at a time. Safe for concurrent use; a value is shared by every caller that gets it.
 type keptSet struct {
-	mu    sync.Mutex
-	m     map[string]any
-	order []string
+	mu sync.Mutex
+	m  *fifo.Map[string, any]
 }
 
 func (k *keptSet) get(key string) any {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return k.m[key]
+	v, _ := k.m.Get(key)
+	return v
 }
 
 func (k *keptSet) put(key string, v any) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.m == nil {
-		k.m = map[string]any{}
+		k.m = fifo.New[string, any](maxKeptPerVersion)
 	}
-	if _, ok := k.m[key]; !ok {
-		if len(k.order) >= maxKeptPerVersion {
-			delete(k.m, k.order[0])
-			k.order = k.order[1:]
-		}
-		k.order = append(k.order, key)
-	}
-	k.m[key] = v
+	k.m.Put(key, v)
 }
 
 func (k *keptSet) len() int {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return len(k.m)
+	return k.m.Len()
 }
 
 func (r *Run) memoOf() *runMemo {
@@ -275,7 +270,7 @@ func (r *Run) frontRefusals() []Row {
 	m := r.memoOf()
 	m.frontOnce.Do(func() {
 		probes := probeTargets(r)
-		f := foldRun(r.AllEvents(), r.newestFirst(), func(_ int32, e *Event) bool { return e.Kind == "refused" && !probes[e.Target] })
+		f := foldRun(r.AllEvents(), r.newestFirst(), func(_ int32, e *Event) bool { return e.Kind == "refused" && e.SearchTry < 2 && !probes[e.Target] })
 		m.front = f.rows()
 	})
 	return m.front
@@ -387,8 +382,9 @@ func (m *runMemo) buildHay(evs []Event) {
 	})
 }
 
-// RuleHits is how many lines of r name each rule key (Event.Rule), a refused action's mirror (pair.go) left out, so a
-// refusal counts once, as Logs and Run.Refusals count it: the Rules page's hits per rule. It is built once per
+// RuleHits is how many lines of r name each rule key (Event.Rule), a refused action's mirror (pair.go) and a later
+// folder of a program search (Event.SearchTry) left out, so a refusal counts once, as the receipt's by_rule and
+// Run.Refusals count it: the Rules page's hits per rule. It is built once per
 // published version; the map is shared and must not be modified.
 func RuleHits(r *Run) map[string]int {
 	m := r.memoOf()
@@ -396,7 +392,7 @@ func RuleHits(r *Run) map[string]int {
 		m.rules = map[string]int{}
 		evs := r.AllEvents()
 		for i := range evs {
-			if e := &evs[i]; e.Rule != "" && !e.Mirror {
+			if e := &evs[i]; e.Rule != "" && !e.Mirror && e.SearchTry < 2 {
 				m.rules[e.Rule]++
 			}
 		}

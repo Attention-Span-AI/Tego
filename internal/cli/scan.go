@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -218,6 +218,28 @@ func (f *scanFlags) run(ctx context.Context, fs *flag.FlagSet, stdout, stderr io
 	collectionStarted = true
 	outcome := scanCollect(ctx, o)
 	s = outcome.Snapshot
+	if !f.advanced && refusedForPrivilege(s) {
+		advanced := "run it as root with --advanced to look at every user"
+		if cmd, why := sudoSelf("scan --advanced"); cmd != "" {
+			advanced = "type " + cmd + " to look at every user"
+		} else if why != "" {
+			// No checked line exists (a root caller does not trust a binary in a user's own folder). Every sudo line of Tego's is
+			// built from the checked path only, so none is printed: the person is told to repeat the command they typed.
+			advanced = "type the command you just ran again, with --advanced after the word scan, to look at every user"
+		}
+		fmt.Fprintln(stderr, "tego scan: a plain scan looks at your own processes and does not run as root or through sudo; "+
+			"run tego scan as your own user, or "+advanced+" [privilege]")
+		// This is the whole answer: a refusal of how the command was started, so the exit status of a usage refusal and no
+		// second "scan not performed" block after the sentence. A --json caller still gets the failed result on stdout.
+		// --check keeps 125, the refusal row of ADR 0145's check table that a CI step reads.
+		if f.asJSON {
+			_ = result.Render(stdout, io.Discard, s, true, false, nil)
+		}
+		if f.check {
+			return identity.ExitError
+		}
+		return identity.ExitUsage
+	}
 	if f.advanced && !recipientReady && s.Status != "failed" {
 		s.AddFailure("result", "privilege")
 	}
@@ -233,12 +255,32 @@ func (f *scanFlags) run(ctx context.Context, fs *flag.FlagSet, stdout, stderr io
 	if !f.check && s.Status != "failed" {
 		saveScan(outcome.Home, &s, stderr)
 	}
-	if err := result.Render(stdout, stderr, s, f.asJSON, f.verbose, live); err != nil {
+	footer := stderr
+	if !f.asJSON && sameStream(stdout, stderr) {
+		footer = nil // the text already ends with the footer: a terminal would show it twice
+	}
+	if err := result.Render(stdout, footer, s, f.asJSON, f.verbose, live); err != nil {
 		_ = result.Footer(stderr, s, false)
 		return identity.ExitError
 	}
 	nameLaunchers(ctx, stderr, outcome.Home, s)
 	return s.ExitCode()
+}
+
+// refusedForPrivilege says the scan did not run because its caller is privileged (root, or through sudo), which a plain
+// scan refuses: it cannot tell whose processes are "own" then (ADR 0145: under sudo without --advanced, refuse). The
+// refusal is one sentence that says what to do, with exit status 2 (the result's own "scan not performed" text stays for
+// --json).
+func refusedForPrivilege(s result.Snapshot) bool {
+	if !slices.Contains(s.Exclusions, "scan-not-performed") {
+		return false
+	}
+	for _, src := range s.Sources {
+		if src.Reason == "privilege" {
+			return true
+		}
+	}
+	return false
 }
 
 // maxRecordProbes is how many runs' records a scan checks. Collection reserves source space for this many, one
@@ -309,6 +351,23 @@ func (f *scanFlags) probeRunRecords(ctx context.Context, s *result.Snapshot, hom
 		s.Sources = append(s.Sources, result.Source{ID: fmt.Sprintf("source-%d", len(s.Sources)+1), Kind: "meta", Locator: locator, State: state, Reason: reason, Read: read, NotRead: notRead})
 	}
 	return live
+}
+
+// sameStream says the two writers are one stream: two files that are the same file or terminal (>file 2>&1, a terminal).
+func sameStream(a, b io.Writer) bool {
+	for _, w := range []*io.Writer{&a, &b} {
+		if o, ok := (*w).(*outputWriter); ok {
+			*w = o.dst
+		}
+	}
+	fa, okA := a.(*os.File)
+	fb, okB := b.(*os.File)
+	if !okA || !okB {
+		return false
+	}
+	ia, errA := fa.Stat()
+	ib, errB := fb.Stat()
+	return errA == nil && errB == nil && os.SameFile(ia, ib)
 }
 
 // saveScan stores the result for its recipient, and says on stderr why it could not.

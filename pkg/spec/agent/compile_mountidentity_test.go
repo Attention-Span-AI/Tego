@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -13,6 +13,7 @@ import (
 
 // Hidden mount rows must supply neither side of an R10 identity comparison.
 func TestCompileHoldsProfilesWithHiddenMountRows(t *testing.T) {
+	t.Parallel()
 	for _, side := range []string{"protected", "granted"} {
 		t.Run(side, func(t *testing.T) {
 			f := newFixture(t)

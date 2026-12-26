@@ -1,8 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
 import (
+	"maps"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,6 +38,10 @@ type Facets struct {
 	// Program is the program the line's process was running (program.go); a line whose program the record does
 	// not say is in none.
 	Program Facet
+	// ProgramFolders is, for each name among Program.Values, the folders its programs ran from in the matched runs
+	// (the pathnames the record gave, cut at their last element), sorted, at most maxProgramFolders. A name with two
+	// folders is two programs that one Program value counts together; prog:<folder> tells them apart.
+	ProgramFolders map[string][]string
 	// WatchedRules is the rule keys among Rule.Values whose every counted line is of a watched run (tier observe):
 	// no rule decided those lines, tego watch only recorded them, so Logs words them as watched, not as the rule.
 	WatchedRules map[string]bool
@@ -50,10 +56,11 @@ type runTally struct {
 	kinds, verdts []FacetValue
 	rules, hosts  map[string]int
 	progs         map[string]int
+	tried         map[string]int // refused starts, by the program tried, where it is not the one running
 }
 
 func newRunTally() *runTally {
-	return &runTally{rules: map[string]int{}, hosts: map[string]int{}, progs: map[string]int{}}
+	return &runTally{rules: map[string]int{}, hosts: map[string]int{}, progs: map[string]int{}, tried: map[string]int{}}
 }
 
 func bump(vs []FacetValue, v string) []FacetValue {
@@ -78,6 +85,9 @@ func (t *runTally) count(e *Event, prog string) {
 	}
 	if prog != "" {
 		t.progs[prog]++
+	}
+	if name, _ := triedProgram(e); name != "" && name != prog {
+		t.tried[name]++
 	}
 }
 
@@ -118,7 +128,7 @@ func facetKey(f *Filter) (string, bool) {
 		sep()
 	}
 	for _, l := range [][]string{f.Verdicts, f.Kinds, f.Agents, f.Rules, f.Hosts, f.Words, f.Not.Kinds, f.Not.Verdicts,
-		f.Not.Rules, f.Not.Hosts, f.Not.Agents, f.Not.Words, f.Programs, f.Not.Programs, f.Targets, f.Not.Targets} {
+		f.Not.Rules, f.Not.Paths, f.Not.Hosts, f.Not.Agents, f.Not.Words, f.Programs, f.Not.Programs, f.Targets, f.Not.Targets} {
 		list(l)
 	}
 	for _, n := range f.Steps {
@@ -140,7 +150,8 @@ type facetCounter struct {
 	key                         string
 	keepable                    bool
 	kinds, verdts, rules, hosts map[string]int
-	progs                       map[string]int
+	progs, tried                map[string]int
+	folders                     map[string]map[string]bool // each program name's folders (Facets.ProgramFolders)
 	runs                        []FacetValue
 	// ruleRuns is, per rule key, which runs its lines came from: ruleWatched, ruleEnforced or both.
 	ruleRuns map[string]uint8
@@ -155,7 +166,7 @@ const (
 func newFacetCounter(f *Filter) *facetCounter {
 	k, ok := facetKey(f)
 	return &facetCounter{key: k, keepable: ok, kinds: map[string]int{}, verdts: map[string]int{}, rules: map[string]int{},
-		hosts: map[string]int{}, progs: map[string]int{}, ruleRuns: map[string]uint8{}}
+		hosts: map[string]int{}, progs: map[string]int{}, tried: map[string]int{}, folders: map[string]map[string]bool{}, ruleRuns: map[string]uint8{}}
 }
 
 // cacheable reports whether r's tallies can be kept: a run the store published (a test's literal Run, or one rebuilt
@@ -233,7 +244,25 @@ func (fc *facetCounter) add(r *Run, t *runTally) {
 	for k, n := range t.progs {
 		fc.progs[k] += n
 	}
+	for k, n := range t.tried {
+		fc.tried[k] += n
+	}
+	if len(t.progs) > 0 {
+		names, paths, _ := r.progsFull()
+		for i, name := range names {
+			if t.progs[name] == 0 {
+				continue
+			}
+			if fc.folders[name] == nil {
+				fc.folders[name] = map[string]bool{}
+			}
+			fc.folders[name][path.Dir(paths[i])] = true
+		}
+	}
 }
+
+// maxProgramFolders bounds the folders a Program value lists: more than a few of one name is a listing, not a label.
+const maxProgramFolders = 8
 
 func top(vs []FacetValue) Facet {
 	slices.SortFunc(vs, func(a, b FacetValue) int {
@@ -254,8 +283,23 @@ func topOf(m map[string]int) Facet {
 }
 
 func (fc *facetCounter) facets() *Facets {
+	// prog:<name> matches the refused starts of name too, so a listed program's count holds them. A program that only
+	// ever was refused is not listed: the facet is the programs that ran.
+	for name, n := range fc.tried {
+		if _, ran := fc.progs[name]; ran {
+			fc.progs[name] += n
+		}
+	}
 	out := &Facets{Kind: topOf(fc.kinds), Verdict: topOf(fc.verdts), Rule: topOf(fc.rules), Host: topOf(fc.hosts),
 		Run: top(fc.runs), Program: topOf(fc.progs)}
+	for _, v := range out.Program.Values {
+		if dirs := slices.Sorted(maps.Keys(fc.folders[v.Value])); len(dirs) > 0 {
+			if out.ProgramFolders == nil {
+				out.ProgramFolders = map[string][]string{}
+			}
+			out.ProgramFolders[v.Value] = dirs[:min(len(dirs), maxProgramFolders)]
+		}
+	}
 	for _, v := range out.Rule.Values {
 		if fc.ruleRuns[v.Value] == ruleWatched|ruleEnforced {
 			if out.MixedRules == nil {

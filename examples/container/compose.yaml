@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # An agent under `tego run` in a container, and the dashboard (tego-control serve) on the host's loopback
 # (docs/user/container.md). From this directory:

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package forwarder
 
@@ -32,7 +32,7 @@ const Name = "forwarder"
 type Manager struct {
 	listeners []*Listener
 	// routes is the run's model routes (ADR 0127), nil when no models[] entry declares one.
-	routes *router
+	routes liveRoutes
 	// loadRoots is what Start runs in the background to load the system trust roots; nil is loadSystemRoots. A test
 	// sets it to make the load slow.
 	loadRoots func()
@@ -115,9 +115,9 @@ func NewManager(models []agent.ModelEndpoint, opts Options) (*Manager, error) {
 		}
 	}
 	// One router for the run: a person's route change names an endpoint, whichever listener its requests arrive on.
-	routes := newRouter(models, opts.Logger)
-	if routes != nil {
-		routes.adjustable = opts.Adjustable
+	routes, err := liveRoutesOf(models, opts)
+	if err != nil {
+		return nil, err
 	}
 	m.routes = routes
 	pinned := pinnedListen(opts.Listen)
@@ -260,6 +260,10 @@ func (m *Manager) Start(ctx context.Context, run source.RunRef, sink source.Sink
 	}
 	m.started = true
 	m.mu.Unlock()
+	if mount, err := cgroup2Mount(); err == nil {
+		id, dir := run.AgentRoot()
+		hintCgroupDir(mount, id, dir) // the listeners' first admissions find the agent's directory without a walk
+	}
 
 	// The first handshake to the model reads the system trust roots from disk; start that now, off this path, so the
 	// agent's first request finds them loaded (or waits on the load in progress) and nothing here waits for it.
@@ -271,8 +275,7 @@ func (m *Manager) Start(ctx context.Context, run source.RunRef, sink source.Sink
 	}
 	if m.routes != nil && len(m.listeners) > 0 {
 		// Before any listener serves: the first request reads the routes the run starts with.
-		m.routes.bind(run.Dir, run.ID, m.listeners...)
-		m.routes.start()
+		m.routes.begin(run.Dir, run.ID, m.listeners...)
 	}
 	for _, l := range m.listeners {
 		wg.Add(1)
@@ -315,7 +318,7 @@ func (m *Manager) Start(ctx context.Context, run source.RunRef, sink source.Sink
 			}
 			if err != nil {
 				if m.routes != nil {
-					m.routes.stopAndWait()
+					m.routes.end()
 				}
 				_ = m.closeAll()
 				return fmt.Errorf("%w: HTTP policy listener startup: %w", ErrListener, err)
@@ -364,7 +367,7 @@ func (m *Manager) Stop() error {
 	m.mu.Unlock()
 	if m.routes != nil {
 		// Before the listeners close: a route change the poll reads queues its line ahead of their final flush.
-		m.routes.stopAndWait()
+		m.routes.end()
 	}
 	err := m.closeAll()
 	m.mu.Lock()
@@ -480,6 +483,15 @@ func (m *Manager) Endpoints() []netip.AddrPort {
 	return out
 }
 
+// ModelListeners are the listeners with the models[] entry each serves (source.ModelSource).
+func (m *Manager) ModelListeners() []source.ModelListener {
+	out := make([]source.ModelListener, 0, len(m.listeners))
+	for _, l := range m.listeners {
+		out = append(out, source.ModelListener{Model: l.Model(), URL: l.BaseURL()})
+	}
+	return out
+}
+
 // ProviderVars are the environment variables that point one provider's harnesses at a forwarder.
 //
 // Codex is the gap: RUN-IDENTITY.md routes it through a generated config.toml under CODEX_HOME rather
@@ -507,6 +519,7 @@ func providerPrefix(provider string) string {
 var (
 	_ source.Source         = (*Manager)(nil)
 	_ source.LoopbackSource = (*Manager)(nil)
+	_ source.ModelSource    = (*Manager)(nil)
 )
 
 // pinnedListen reports whether a forwarder.listen address names a fixed port, one only a single listener

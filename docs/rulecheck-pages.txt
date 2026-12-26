@@ -1,0 +1,6 @@
+# How tools/rulecheck reads the test names the pages of this folder cite (tools/rulecheck/rulecheck.go, pageListName).
+# These pages cite tests of the tiers this edition does not have (docs/TIERS.md),
+# so their names are not read here; test/conformance checks COVERAGE.md's for tier landlock.
+plan COVERAGE.md
+plan FEATURES.md
+plan GAPS.md

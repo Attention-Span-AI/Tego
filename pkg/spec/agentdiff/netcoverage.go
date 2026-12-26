@@ -1,10 +1,12 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agentdiff
 
 import (
 	"net/netip"
+	"reflect"
 	"slices"
+	"time"
 
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 )
@@ -15,69 +17,96 @@ func canonicalIPs(in []netip.Addr) []netip.Addr {
 	return slices.Compact(out)
 }
 
-func compareNetwork(a, b []agent.NetRule, name func(agent.NetRule) string) Result {
-	var added, removed []string
-	for _, r := range b {
-		if !netCovered(r, a) {
-			added = append(added, name(r))
+// netList is a list of destination rows: as the table has them, for their names, and as netAuthority gives them, for
+// the comparison.
+type netList struct {
+	declared, rows []agent.NetRule
+}
+
+func newNetList(in []agent.NetRule) netList {
+	l := netList{declared: in, rows: make([]agent.NetRule, len(in))}
+	for i, r := range in {
+		l.rows[i] = netAuthority(r)
+	}
+	return l
+}
+
+// missingFrom is row i, which other does not cover, as a person is told of it: only its TCP or its UDP half where the
+// row allows both and other allows one. An entry whose place a server's url takes is such a row: the url's own rule is
+// TCP alone.
+func (l netList) missingFrom(other netIndex, i int) agent.NetRule {
+	r, declared := l.rows[i], l.declared[i]
+	if r.Proto != agent.ProtoInet {
+		return declared
+	}
+	r.Proto = agent.ProtoTCP
+	tcp := other.covers(r)
+	r.Proto = agent.ProtoUDP
+	udp := other.covers(r)
+	if tcp != udp {
+		declared.Raw, declared.Proto = "", agent.ProtoTCP
+		if tcp {
+			declared.Proto = agent.ProtoUDP
 		}
 	}
-	for _, r := range a {
-		if !netCovered(r, b) {
-			removed = append(removed, name(r))
+	return declared
+}
+
+// compareNetwork orders two lists. name says row i of a list, which the other list does not cover.
+func compareNetwork(a, b netList, name func(l netList, i int, other netIndex) string) Result {
+	var added, removed []string
+	before, after := newNetIndex(a.rows), newNetIndex(b.rows)
+	for i, r := range b.rows {
+		if !before.covers(r) {
+			added = append(added, name(b, i, before))
+		}
+	}
+	for i, r := range a.rows {
+		if !after.covers(r) {
+			removed = append(removed, name(a, i, after))
 		}
 	}
 	return order(added, removed)
 }
 
-func netCovered(target agent.NetRule, old []agent.NetRule) bool {
-	if slices.ContainsFunc(old, func(r agent.NetRule) bool { return netCovers(r, target) }) {
-		return true
+// netRuntimeChanged reports whether a row of a and a row of b are one destination with other runtime facts.
+// Resolved-address guarantees and runtime expiry affect authority. They are not ordered as destination declarations:
+// their supported scope is compared separately, and these facts require review.
+func netRuntimeChanged(a, b []agent.NetRule) bool {
+	scopeOf := func(r agent.NetRule) agent.NetRule {
+		r.ExpiresAt, r.IPs, r.Denied, r.PublicAnswer = time.Time{}, nil, nil, false
+		return r
 	}
-	if target.CIDR == nil {
-		return false
+	// destination is one scope: the first row of a that has it, and whether a has others with it that differ.
+	type destination struct {
+		scope, first agent.NetRule
+		differ       bool
 	}
-	var prefixes []netip.Prefix
-	for _, r := range old {
-		if r.CIDR == nil {
+	destinations := map[netKey][]*destination{}
+	find := func(scope agent.NetRule) *destination {
+		found := destinations[netKeyOf(scope)]
+		for _, d := range found {
+			step()
+			if reflect.DeepEqual(d.scope, scope) {
+				return d
+			}
+		}
+		if len(found) == 0 {
+			step()
+		}
+		return nil
+	}
+	for _, r := range a {
+		scope := scopeOf(r)
+		if d := find(scope); d != nil {
+			d.differ = d.differ || !reflect.DeepEqual(d.first, r)
 			continue
 		}
-		// Replacing only the target prefix asks whether all other authority
-		// facts permit this fragment to participate in the union.
-		fragment := target
-		fragment.CIDR = r.CIDR
-		if netCovers(r, fragment) {
-			prefixes = append(prefixes, r.CIDR.Masked())
-		}
+		k := netKeyOf(scope)
+		destinations[k] = append(destinations[k], &destination{scope: scope, first: r})
 	}
-	return prefixCovered(target.CIDR.Masked(), prefixes)
-}
-
-// Compare complete address sets, rather than sampling endpoints or requiring
-// one old entry to cover the new prefix. The recursion follows only prefixes
-// containing an old fragment and is bounded by the address width and row count.
-func prefixCovered(target netip.Prefix, old []netip.Prefix) bool {
-	hasFragment := false
-	for _, p := range old {
-		if p.Bits() <= target.Bits() && p.Contains(target.Addr()) {
-			return true
-		}
-		hasFragment = hasFragment || target.Contains(p.Addr())
-	}
-	if !hasFragment || target.Bits() >= target.Addr().BitLen() {
-		return false
-	}
-	bits := target.Bits()
-	addr := target.Addr()
-	var high netip.Addr
-	if addr.Is4() {
-		v := addr.As4()
-		v[bits/8] |= 1 << (7 - bits%8)
-		high = netip.AddrFrom4(v)
-	} else {
-		v := addr.As16()
-		v[bits/8] |= 1 << (7 - bits%8)
-		high = netip.AddrFrom16(v)
-	}
-	return prefixCovered(netip.PrefixFrom(addr, bits+1), old) && prefixCovered(netip.PrefixFrom(high, bits+1), old)
+	return slices.ContainsFunc(b, func(r agent.NetRule) bool {
+		d := find(scopeOf(r))
+		return d != nil && (d.differ || !reflect.DeepEqual(d.first, r))
+	})
 }

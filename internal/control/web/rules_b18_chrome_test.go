@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
@@ -53,7 +53,7 @@ func TestB18PagesInChrome(t *testing.T) {
 	long := "Files it may change: the next run may do more than before (" + strings.Repeat("/home/someone/projects/a-very-long-folder-name/", 3) + "x; /srv/data/y; /srv/data/z; and more, listed under This will newly allow)"
 	plan := &rules.ChangePlan{Ref: "00112233aabbccdd", Contract: f.source, Agent: "demo", Base: "b2", Direction: "mixed", NeedsAck: true, Ack: "ack1",
 		Summary: "exec.allow += cat status", Diff: "--- agent.yaml\n+  allow: [sh, cat status]\n",
-		Sentences: []rules.Sentence{{Before: "Cannot run cat status", After: "May run cat status", Direction: "mixed"}},
+		Sentences: []rules.Sentence{{Before: "Cannot run cat status", After: "May run cat status", Direction: "mixed", Note: unreadNote}},
 		Families: []rules.FamilyChange{
 			{Family: "filesystem", Direction: "widens", Words: long},
 			{Family: "program arguments", Direction: "mixed", Words: "The arguments a program may run with: changed, and Tego cannot tell whether the next run may do more"},
@@ -66,7 +66,7 @@ func TestB18PagesInChrome(t *testing.T) {
 	}
 	states := []state{
 		{"preview-families", "/rules/change/preview?" + url.Values{"c": {"00112233aabbccdd"}, "op": {"add"}, "key": {"exec.allow"}, "v": {"cat status"}}.Encode(), nil,
-			[]string{"What the compiled contract changes", "Tego cannot tell whether the next run may do more", "Places it may connect to: the next run may do less than before"},
+			[]string{"What the compiled contract changes", "Tego cannot tell whether the next run may do more", "Places it may connect to: the next run may do less than before", unreadNote},
 			func() { s.cfg.Rules = &fakeChange{plan: plan} }},
 		{"raw-check-families", "/rules/change?c=" + ref + "&raw=1&view=full", func(t *testing.T, tb *tab) {
 			tb.eval(t, `(function(){var e=document.getElementById('yaml-text');e.value=e.value.replace('allow: [sh]','allow: [sh, git, cat]');return ''})()`)

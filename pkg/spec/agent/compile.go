@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/attention-span-ai/tego/pkg/policy/execmatch"
 	"github.com/attention-span-ai/tego/pkg/policy/gate"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/config"
@@ -53,6 +54,7 @@ type compileOptions struct {
 	caller             *config.CallerContext
 	ctx                context.Context
 	plannedDirectories []string
+	madeAtStart        func(cwd, path string) bool
 	offline            bool
 	deferMissing       bool
 	deferPaths         bool
@@ -84,12 +86,16 @@ type compileOptions struct {
 	socketRoot string
 	socketUID  int
 	socketSet  bool
+	// nsswitch is the file nameServiceEntries reads the name-service sources from: "" is /etc/nsswitch.conf, a test names its own.
+	nsswitch string
 	// tiers are the enforcement tiers this binary builds (WithTiers); tiersSet says they were given.
 	tiers    []backend.Tier
 	tiersSet bool
 	// predictNames compiles root-tier name entries for an offline prediction, independent of launch reach.
 	predictNames              bool
 	namePredictionUnavailable func(NameCut)
+	// rootTiersOnly says the table answers root-tier predictions alone (RootTiersOnly).
+	rootTiersOnly bool
 	// runCommand is the command `tego run` was given after the contract (WithRunCommand), "" for none.
 	runCommand string
 	// runArgv retains the complete command supplied by a launcher for baseline command checks.
@@ -104,19 +110,31 @@ type compileOptions struct {
 	envNames []string
 	// envVariableNames excludes inherited entries without '=': those are not variables.
 	envVariableNames []string
+	// envCredentialValues are the names whose value has a credential's shape (credshape.Value), never the values.
+	envCredentialValues []string
+	// wholeEnvironment says the contract is one Tego generated, whose run passes every variable (WithWholeEnvironment).
+	wholeEnvironment bool
 	ownerUID         int
 	ownerSet         bool
+	// adopted says the table is an adoption's (WithAdoption).
+	adopted bool
 	// wsl is WSL's facts as a test gives them (withWSLFacts in export_test.go); nil reads this machine's, once
 	// (compiler.wsl).
-	wsl *wslFacts
+	wsl       *wslFacts
+	otherWork func() []WorkPlace // WithOtherWork
 	// fileID is the device and inode a path reaches as a test gives them (withFileIdentity in export_test.go), so a
 	// bind's two names can be modelled as one file; nil asks stat(2) (compiler.fileIdentity).
 	fileID func(string) (dev, ino uint64, err error)
 
-	// searchEntryTime and searchWholeTime replace the deny_write search's two time limits (maxSearchTime and
-	// maxSearchTimeWhole) where nonzero: a test of the operation budgets alone sets them far out, so which budget ends
-	// first does not depend on how fast the machine is. Nothing but a test sets them.
-	searchEntryTime, searchWholeTime time.Duration
+	// scanGuard replaces scanGuardTime, the scans' wall clock, where nonzero: a test of a count budget sets it far
+	// out, and a test of the guard sets it already over, so neither depends on how fast the machine is. scanClock,
+	// where set, is asked for the clock of each scan by its name (scanGlob and the rest; nil is the wall clock): a
+	// test gives one scan a clock that runs out after so many readings, which is the middle of its walk on any
+	// machine. Nothing but a test sets either.
+	scanGuard time.Duration
+	scanClock func(scan string) func() time.Time
+	// placeWork, where a test sets it, counts what the place indexes look at.
+	placeWork *placeWork
 }
 
 // WithOwnerUID names the governed agent's uid, including another-owner adoption.
@@ -125,10 +143,24 @@ func WithOwnerUID(uid int) CompileOption {
 	return func(o *compileOptions) { o.ownerUID, o.ownerSet = uid, true }
 }
 
+// WithAdoption marks the table an adoption's (tego adopt): its agent is a process already running, which tego cannot
+// give no_new_privs (ADR 0055), so a setuid program it starts gains that program's ids, root's included, whatever uid
+// it runs as (agentMayBeRoot). WithOwnerUID cannot say it: a replay names the recorded owner's uid too.
+func WithAdoption() CompileOption { return func(o *compileOptions) { o.adopted = true } }
+
 // WithCallerContext supplies process facts selected by the caller of an offline helper.
 // The compiler does not consult its own environment or passwd identity for these facts.
 func WithCallerContext(c config.CallerContext) CompileOption {
 	return func(o *compileOptions) { o.caller = &c }
+}
+
+// WorkPlace is a folder that agents under the rules called Rules may change, links followed.
+type WorkPlace struct{ Rules, Dir string }
+
+// WithOtherWork gives the folders that agents under other rules may change. A link in one of them is one an agent may
+// have made, though these rules let theirs change nothing there (ADR 0207). places is asked once, when there is a link.
+func WithOtherWork(places func() []WorkPlace) CompileOption {
+	return func(o *compileOptions) { o.otherWork = places }
 }
 
 // WithRecord gives the run's record mode in place of the contract's: `tego run --record`, the launching user's
@@ -189,8 +221,8 @@ func Offline() CompileOption { return func(o *compileOptions) { o.offline = true
 func DeferMissingPrograms() CompileOption { return func(o *compileOptions) { o.deferMissing = true } }
 
 // DeferMissingPaths makes a path the rules name that does not exist (path-missing) a warning instead of an error, for
-// rules checked away from their project: tego rules import passes it, and tego setup checks the paths again in the
-// project it links. Nothing else passes it.
+// rules checked away from their project: tego rules import passes it, and what looks at saved rules before anybody knows
+// where they run (nextrun.Context.Unplaced). tego setup checks the paths again in the project it links.
 func DeferMissingPaths() CompileOption { return func(o *compileOptions) { o.deferPaths = true } }
 
 // pathMissing reports a missing path: an error, or a warning under DeferMissingPaths.
@@ -224,6 +256,14 @@ func WithPATH(p string) CompileOption {
 // compiles must never use it.
 func WithPlannedDirectories(paths []string) CompileOption {
 	return func(o *compileOptions) { o.plannedDirectories = slices.Clone(paths) }
+}
+
+// WithMadeAtStart is for a check of rules no run is about to start: made says of a path, in the working directory cwd,
+// whether a run makes it before it compiles, so an fs.deny_write entry there that is not there yet keeps its row
+// (FSRule.Missing) and is not held as a name nobody makes. A run's own compile never passes it: what it could not make
+// is then held by its name, or reported (denyWriteNotHeld).
+func WithMadeAtStart(made func(cwd, path string) bool) CompileOption {
+	return func(o *compileOptions) { o.madeAtStart = made }
 }
 
 // WithCwd sets the directory relative fs and exec entries resolve against
@@ -306,6 +346,11 @@ func WithNamePrediction(onUnavailable func(NameCut)) CompileOption {
 	}
 }
 
+// RootTiersOnly says the table answers root-tier predictions alone (compile --test --tier cgroup,bpflsm run by a normal
+// user), beside WithNamePrediction: a deny_read pattern's folder of another account's that this user may not list,
+// and root lists, is the prediction's unknown, not an error of this user's own landlock run.
+func RootTiersOnly() CompileOption { return func(o *compileOptions) { o.rootTiersOnly = true } }
+
 // compiler holds one Compile call's state; nothing outlives the call.
 type compiler struct {
 	// mt is the mount table, read once per compile and shared by every check that reads it (mountTable).
@@ -320,6 +365,12 @@ type compiler struct {
 	// nestedWrite is the write entry that covers each deny_read target at or beneath one, by the target's path
 	// (unenforced), which heldReads turns into RuleTable.Reads.Nested.
 	nestedWrite map[string]writePath
+	// agentsLink is the first link on a path's way that lies in a folder an agent may write, and which agent, "" for none:
+	// it may make the link lead elsewhere (ADR 0207). Set by fs (fsBuilder.findAgentsLinks).
+	agentsLink func(path string) (link, whose string)
+	// envTemplates are the template names the .env scan found, which both built-in name entries' users except: the
+	// plane's rows and held reads (BuiltInEnvEntries).
+	envTemplates []string
 	// buildCapped says tier: auto resolved below the machine's ceiling because this binary builds no
 	// higher tier (WithTiers): tier landlock is then this build's limit, not what the contract or the
 	// machine config asked for.
@@ -334,9 +385,32 @@ type compiler struct {
 	linked *linkSearch
 	// execHelpers are the helper images exec() granted for a row with a helper closure (ADR 0048 (2)).
 	execHelpers []string
+	// uutils are the files execIdentities recognised as the Rust core tools, by identity, which ExecCommands.Uutils
+	// carries to the matcher.
+	uutils map[execmatch.ID]execmatch.UutilsFile
 	// contractWalked is the contract file's path as Load opened it, made absolute and never cleaned (asWalked): R10
 	// walks it for every name on the way to the contract (RuleTable.ContractPath is the file it names).
 	contractWalked string
+	// written is the contract as the author wrote it, kept by compileLive when it swaps c for a copy with the fence merged
+	// in: the exec.deny and exec.ask lists a wrapper walk compares a derived file with are these, never the copy's, from
+	// which a fence entry took a deny out (ADR 0125 decision 2). nil when no fence was merged.
+	written *Contract
+	// fenceHeld are the exec fence entries held as the store file they lead to (liveExecStore), which exec() walks for
+	// the files their wrappers start.
+	fenceHeld []fenceHeld
+	// acc is who the compile walks for (newAccess), which tells a permission refusal of the agent's from the tree's.
+	acc *access
+	// probeErrs are the first probes of a path the kernel did not answer (probeFailed), at most maxProbeRefusals, each of
+	// another path, which refuse the compile before its table is returned (probeRefusal).
+	probeErrs []*probeError
+	// heldTargets are the deny_write targets, built in and declared, that hold names (FSRule.Names), which heldNamesFit
+	// fits into the plane's map once the listeners and the built-in refusals' names are known.
+	heldTargets []denyTarget
+	// declaredDW is the contract's own fs.deny_write entries (compileDenyWrite), for the ones giveWay leaves out.
+	declaredDW *declaredDenyWrites
+	// harnessUnheld is the harness places not made yet at the root of each write entry that is neither a repository nor
+	// the working folder, by the entry's resolved path, which startAgainWritable names.
+	harnessUnheld map[string][]heldPlace
 }
 
 // Compile turns a loaded contract and the machine ceilings into a RuleTable:
@@ -410,6 +484,7 @@ func compileContract(c *Contract, m *config.Machine, replay *BaselineReplay, opt
 		k.o.home = replay.snapshot.Owner.Home
 		k.o.ownerUID, k.o.ownerSet = replay.snapshot.Owner.UID, true
 	}
+	k.acc = newAccess(&k.o)
 	if err := k.defaults(); err != nil {
 		return nil, nil, err
 	}
@@ -425,12 +500,16 @@ func compileContract(c *Contract, m *config.Machine, replay *BaselineReplay, opt
 	// k.abs cleaned it, and <dir>/lnk/../agent.yaml, which Load read beside lnk's target, became <dir>/agent.yaml, a
 	// file that does not exist: an entry over the one read compiled, and the run rewrote its own contract (RS5-2).
 	k.contractWalked = k.asWalked(c.file)
-	place, ok := WalkedPath(k.contractWalked)
+	place, ok, err := k.acc.walkedPath(k.contractWalked)
+	if err != nil {
+		return nil, nil, fmt.Errorf("agent: Compile: the kernel did not answer where the contract path %s leads (%w); compile again", k.contractWalked, err)
+	}
 	if !ok {
 		return nil, nil, fmt.Errorf("agent: Compile: the contract path %s cannot be placed as the kernel walks it (a link "+
 			"before a \"..\" that does not resolve); give the contract's path without \"..\"", k.contractWalked)
 	}
-	k.rt = &RuleTable{Hash: hash, EffectiveHash: hash, Contract: c, EffectiveContract: c, Profiles: c.Profiles(), ContractPath: place, Home: k.o.home}
+	k.rt = &RuleTable{Hash: hash, EffectiveHash: hash, Contract: c, EffectiveContract: c, Profiles: c.Profiles(), ContractPath: place, Home: k.o.home, Cwd: k.o.cwd,
+		agentUID: k.acc.agent, adopted: k.o.adopted}
 	var baselineErr error
 	if replay != nil {
 		baselineErr = k.materializeReplay(replay)
@@ -451,11 +530,14 @@ func compileContract(c *Contract, m *config.Machine, replay *BaselineReplay, opt
 	k.http()
 	k.proxyPolicy()
 	k.budgetsUnseenUnderRecordOff()
+	k.forwarderOnly()
 	k.budgetsUnmetered()
 	k.budgetsUncounted()
 	k.modelBypassLowered()
 	k.env()
 	k.secretEnv()
+	k.devShellUnderSudo()
+	k.cargoTargetMissing()
 	k.ownState()
 	// ADR 0125: an Adjustable contract's fence becomes ordinary allow entries before any fs, net or exec table is
 	// built, so every kernel layer compiles the contract plus the fence. With no live: key it changes nothing.
@@ -482,6 +564,8 @@ func compileContract(c *Contract, m *config.Machine, replay *BaselineReplay, opt
 	k.execAnonymousOptOut()
 	k.denyReadUnderExecDirs()
 	k.execInsideDenyRead()
+	k.execLinks()
+	k.denyLinks()
 	k.askReadEnforced()
 	k.otherNamesEnforced() // after heldReads and the exec grants, which settle what refuses each other name
 	k.execUnderWrite()
@@ -490,23 +574,36 @@ func compileContract(c *Contract, m *config.Machine, replay *BaselineReplay, opt
 	k.execMulticall()
 	k.execMapNative()
 	k.execCommands()
+	k.devShellWritable() // ADR 0174 D12 condition 9: every contract, with or without a package: entry
+	k.nixConfigWritable()
+	k.startAgainWritable()
 	k.execAssurance()
 	k.net()
+	k.unixLinks()
+	k.warnModelUnreached()
 	k.dnsPolicy()
 	k.listenerControl()
+	k.ownServers()
 	k.networkControlTier()
 	if err := k.o.ctx.Err(); err != nil {
 		return nil, k.ds.list, err
 	}
 	k.builtinContainerAliases()
 	k.builtinPeerNames()
+	k.heldNamesFit() // after every name the plane keys beside the deny_write set's: the listeners and the built-in refusals'
 	k.containerSocketWarning()
+	k.daemonSocketEscape()
+	k.nameServiceEntries()
+	k.storePathWarnings()
+	k.storeDenyReadWarnings()
 	wslRefused := k.wslLauncherRefused() // on WSL, before builtinRefusedAllows, which leaves its entries alone
 	k.builtinRefusedAllows(wslRefused)   // after builtinContainerAliases: ADR 0113's built-ins always win over net.allow
 	k.hostSocketsReachable()
 	k.harness()
 	k.credentialsAndRelayTier() // ADR 0126: after tierAndCapture, which resolved the run's capture
 	k.modelRoutesTier()         // ADR 0127, as credentials
+	k.relayAttachConflict()
+	k.relayServerWritable()
 	k.markLive(live)
 	k.baselineEnvConflicts()
 	if replay == nil {
@@ -514,6 +611,7 @@ func compileContract(c *Contract, m *config.Machine, replay *BaselineReplay, opt
 	}
 	k.baselineConflicts()
 	k.baselineRules()
+	k.denyWriteThrough() // after every pass that adds a deny_write row, the baseline's (keepBaselineDenyWrite) included
 	// ADR 0033: no_new_privs is set at every tier, and `setuid: true` is a root tier's opt-out of it. Tier 1
 	// runs unprivileged, where the flag is what lets it install Landlock and seccomp at all.
 	// A contract or machine config that holds the run at landlock contradicts setuid: true; an auto contract
@@ -523,20 +621,21 @@ func compileContract(c *Contract, m *config.Machine, replay *BaselineReplay, opt
 		switch {
 		case k.rt.Tier == backend.TierLandlock && !k.buildCapped:
 			k.ds.errorf(k.pos("setuid"), CodeSchema, "setuid: true needs a root tier: at tier landlock no_new_privs is mandatory").
-				fix("pin tier: cgroup, or drop setuid:")
+				fixByLevels("pin tier: cgroup, or drop setuid:", "drop setuid:")
 		case k.rt.Tier != backend.TierLandlock:
 			k.ds.warnf(k.pos("setuid"), CodeUnenforced, "setuid: true lets a setuid binary inside the run gain root, and a root agent keeps every root power Landlock and the filter do not mediate (setns, perf_event_open, ioperm); under a net: section it never holds CAP_NET_ADMIN, so `sudo ip route add` and the like fail").
 				fix("drop setuid: unless the agent must run sudo or another setuid program")
 		}
 		if k.mayLand(backend.TierLandlock) && (k.rt.Tier != backend.TierLandlock || k.buildCapped) {
 			k.ds.warnf(k.pos("setuid"), CodeUnenforced, "setuid: true has no effect in the landlock tier, where no_new_privs is always set").
-				fix("pin a root tier, or drop setuid:").only(backend.TierLandlock)
+				fixByLevels("pin a root tier, or drop setuid:", "drop setuid:").ofLevel().only(backend.TierLandlock)
 		}
 	}
 	if c.IOUring && k.mayLand(backend.TierLandlock) {
 		k.ds.warnf(k.pos("io_uring"), CodeIOUring, "io_uring: true has no effect in the landlock tier; io_uring stays refused (ENOSYS)").
-			fix("pin a root tier or drop io_uring:").only(backend.TierLandlock)
+			fixByLevels("pin a root tier or drop io_uring:", "drop io_uring:").only(backend.TierLandlock)
 	}
+	k.probeRefusal() // last, so every stage's probes are in
 	SortDiagnostics(k.ds.list, k.top)
 	if err := firstError(k.ds.list); err != nil {
 		return nil, k.ds.list, err
@@ -700,14 +799,209 @@ func (k *compiler) asWalked(p string) string {
 // follows up to 40 links of up to 4095 bytes each, so a chain the agent
 // planted makes one call cost tens of milliseconds; the number of calls is
 // the contract's, and the .env scan, whose results the agent can multiply,
-// stops resolving them at its time limit (builtIn, I6).
+// resolves at most envScanMaxLinks links and refuses a tree with more (builtIn,
+// I6), with its guard as the backstop (scanGuardTime).
 //
 // In an offline root-tier prediction a walk a permission failure stops is one root's walk finishes, perhaps
 // elsewhere: walkCut reports it (compiler.namePredictionUnavailable), whichever stage asked (a write entry, an exec
-// entry, a built-in, Tego's own state).
+// entry, a built-in, Tego's own state). A walk the kernel did not answer refuses the compile (place).
 func (k *compiler) resolve(p string) string {
 	k.walkCut(p)
-	return resolvePath(p)
+	return k.place(p)
+}
+
+// place is where the kernel's walk of p leads (placePath), or p itself when no walk places it, for a stage that
+// compares the place and reports no cut to a prediction. A probe the kernel did not answer is kept (probeFailed), and
+// the answer is placePath's fallback, which the refusal keeps out of any table.
+func (k *compiler) place(p string) string {
+	r, _, err := k.acc.placePath(p)
+	k.probeFailed(err)
+	return r
+}
+
+// walked is WalkedPath for a compile: a read of its placement the machine failed refuses the compile (probeFailed).
+func (k *compiler) walked(p string) (string, bool) {
+	w, ok, err := k.acc.walkedPath(p)
+	k.probeFailed(err)
+	return w, ok
+}
+
+// walkTarget is walkTarget for a compile: a read of the walk the machine failed refuses the compile (probeFailed).
+func (k *compiler) walkTarget(p string) targetWalk {
+	w := k.acc.walkTarget(p)
+	k.probeFailed(w.failed)
+	return w
+}
+
+// look is the file type at path (statMode) for a compile stage that decides whether a rule exists by it, stat's when
+// follow is set, else lstat's: a failure that is not the path's own answer refuses the compile (probeFailed), and the
+// stage goes on as if nothing were there.
+func (k *compiler) look(path string, follow bool) (uint32, error) {
+	mode, err := statMode(path, follow)
+	op := "lstat"
+	if follow {
+		op = "stat"
+	}
+	k.probeFailed(k.acc.failure(op, path, err))
+	return mode, err
+}
+
+// maxProbeRefusals is how many failed probes, each of another path, the refusal names (probeRefusal): a tree an earlier
+// run filled with such places is then cleared a few at a time, not one compile per place.
+const maxProbeRefusals = 4
+
+// probeFailed keeps err when it is a probe the kernel did not answer (probeError), of a path none kept before it names
+// and, for a place of the agent's own, of a place none kept before it names (four built-ins beneath one locked folder
+// are one refusal), while fewer than maxProbeRefusals are kept. The stage that met it goes on with the answer it fell
+// back to; probeRefusal refuses the compile before any table is returned.
+func (k *compiler) probeFailed(err error) {
+	var pe *probeError
+	if !errors.As(err, &pe) || len(k.probeErrs) == maxProbeRefusals {
+		return
+	}
+	if slices.ContainsFunc(k.probeErrs, func(e *probeError) bool {
+		return e.path == pe.path || (pe.locked != "" && e.locked == pe.locked)
+	}) {
+		return
+	}
+	k.probeErrs = append(k.probeErrs, pe)
+}
+
+// probeRefusal refuses the compile when probes of a path went unanswered (probeFailed), one error for each kept. The
+// stage that met one fell back to an answer the failure made, the link itself where the walk leads elsewhere or nothing
+// where something is, so its table would hold a rule where this machine's state put it, not where the tree's walk
+// leads: the same tree must give the same table, or the same refusal. A failure of the machine (ENOMEM, a full
+// descriptor table, a disk's or a server's error) is refused with the advice to compile again; a place /proc/self/fd
+// cannot name, a place of the agent's own whose mode takes its owner's read or search away (access.refused) and a value
+// through a link of the walking process (opMagic), which the tree makes at every compile, with what ends each.
+func (k *compiler) probeRefusal() {
+	for _, e := range k.probeErrs {
+		k.refuseProbe(e)
+	}
+}
+
+// refuseProbe is probeRefusal's error for the one failed probe e.
+func (k *compiler) refuseProbe(e *probeError) {
+	if e.unnamed() {
+		k.ds.errorf(k.cpos, CodeUnenforced, "the walk of %s reaches a place spelled with %d bytes or more, which /proc/self/fd "+
+			"does not name, so the contract is not compiled: a rule is held at the place the kernel names, and this one has none", strconv.Quote(e.path), pathMax).
+			fix("remove the link that leads there, or move what it leads to nearer to /; the refusal comes back at every compile until then")
+		return
+	}
+	if e.op == opMagic {
+		k.ds.errorf(k.cpos, CodeUnenforced, "%s holds %s, whose walk passes a link that leads where the process walking it "+
+			"stands (/proc/self, /proc/<pid>, /dev/fd), so the contract is not compiled: git walks it from where git stands, "+
+			"which compile cannot place", strconv.Quote(e.path), strconv.Quote(e.value)).
+			fix("replace the value in %s with the path it should name, or remove it; the refusal comes back at every compile until then", e.path)
+		return
+	}
+	if e.locked != "" {
+		k.refuseLocked(e)
+		return
+	}
+	if e.unconfirmed {
+		k.ds.errorf(k.cpos, CodeUnenforced, "the walk of %s answered %q (%s), and a second look at it did not, so the contract is "+
+			"not compiled: the tree changed between compile's two looks, and an answer made of the first would leave out what "+
+			"lies there", strconv.Quote(e.path), e.err.Error(), e.op).
+			fix("compile again; an answer that comes back at every compile is a file system's or a security module's that gives " +
+				"it to one look alone: find which and change it")
+		return
+	}
+	if e.unpinned && e.unmapped != "" {
+		k.ds.errorf(k.cpos, CodeUnenforced, "the walk of %s was refused (%s: %v) at %s, whose owner this FUSE or network file "+
+			"system shows as a uid it gives an owner it cannot map (the overflow uid, /proc/sys/fs/overflowuid; 65534; 4294967294; "+
+			"nobody's): the owner the mount shows is not the account its server checks, so the contract is not compiled: compile "+
+			"cannot tell a place of another account's from one of the agent's there",
+			strconv.Quote(e.path), e.op, e.err, strconv.Quote(e.unmapped)).
+			fix("fix the mount's uid mapping so it shows each file's owner (NFSv4: one idmap domain on the client and the server; " +
+				"a FUSE mount: its uid mapping option, such as sshfs's -o idmap=user), or keep the files the rules protect on a " +
+				"local file system; the refusal comes back at every compile until then")
+		return
+	}
+	if e.unpinned {
+		why, causes := "a second walk found no folder or mode that explains it", ","
+		if e.changed != "" {
+			why = strconv.Quote(e.changed) + ", " + e.changedAs + ", changed while the compile ran"
+		}
+		if e.upFrom != "" {
+			// The walk takes ".." without reading the folder it leaves, whose search the kernel's walk asks.
+			why += " (the walk leaves " + strconv.Quote(e.upFrom) + " by \"..\", whose search the second walk does not ask)"
+			causes = ", the search of " + e.upFrom + ", which the walk leaves by \"..\","
+		}
+		d := k.ds.errorf(k.cpos, CodeUnenforced, "the walk of %s was refused (%s: %v), and %s, so the contract is not compiled: the tree "+
+			"changed between compile's two looks, or the walk passes more names or links than compile follows",
+			strconv.Quote(e.path), e.op, e.err, why)
+		if strings.HasPrefix(e.changedAs, "another account's") {
+			// Its owner working in it changes it: a compile passes once it has been quiet for accessSince's two seconds.
+			d.fix("compile again once %s has been quiet for two seconds: another account's place that its owner works in "+
+				"changes while a compile runs", e.changed)
+			return
+		}
+		d.fix("compile again; a refusal that comes back at every compile is a security module that refuses a look at the last name "+
+			"of %s%s or a link on its way whose text spells more than %d names: find which and change it", e.path, causes, unixPlaceNames)
+		return
+	}
+	if e.leased() {
+		k.ds.errorf(k.cpos, CodeUnenforced, "a process holds a lease or a lock on %s, a file of this user's that compile reads to "+
+			"say which rules hold, so the contract is not compiled: compile cannot read it while the lease lasts", strconv.Quote(e.path)).
+			fix("compile again once the process that holds it has let go; one an earlier run left behind holds it until it is ended")
+		return
+	}
+	k.ds.errorf(k.cpos, CodeUnenforced, "the kernel did not answer where the walk of %s leads (%s: %v), so the contract is not "+
+		"compiled: an answer made of the failure would put a rule where this machine's state put it, not where the walk leads",
+		strconv.Quote(e.path), e.op, e.err).
+		fix("compile again; if it is refused again, find what keeps the kernel from answering for that path: a FUSE mount whose " +
+			"daemon has ended answers ENOTCONN (unmount it), a security module EPERM, and memory, open files, a disk's or a network " +
+			"file system's errors the rest")
+}
+
+// refuseLocked is refuseProbe's error for a place of the agent's own that refused e's look (access.refused): a folder
+// whose search or listing its owner's mode takes away, or a file whose read it does, or, to a compile that runs as
+// another uid (a root tier), whatever its bits, and there another account's place too whose other bits, or group bits
+// of a group of the agent's, let in what was refused. Only the owner or root can give it back, so the fix says how,
+// and that nothing else ends the refusal.
+func (k *compiler) refuseLocked(e *probeError) {
+	what, hides, give := "folder", "what lies beneath that folder", "read and search on it: chmod u+rx %s (it changes only the owner's own bits)"
+	if e.lockedFile {
+		what, hides, give = "file", "what that file says", "read on it: chmod u+r %s (it changes only the owner's own bit)"
+	}
+	if e.notOwner {
+		others := "chmod o+rx %s"
+		if e.lockedFile {
+			others = "chmod o+r %s"
+		}
+		whose := "a " + what + " of the agent's that refuses this compile, which runs as another uid than its owner"
+		switch {
+		case e.ownerUnread:
+			whose = "a " + what + " that refuses this compile the look at its owner too, and the compile runs as another uid than the agent's"
+		case e.othersIn:
+			whose = "a " + what + " of another account's whose bits for others, or for its group where the agent is in that group, " +
+				"may let the agent in, which refuses this compile, and the compile runs as another uid than the agent's"
+		}
+		d := k.ds.errorf(k.cpos, CodeUnenforced, "the walk of %s meets %s, %s (a home exported with root_squash judges root as another "+
+			"account, and a FUSE mount without allow_root refuses it), so the contract is not compiled: compile cannot see %s, "+
+			"so it cannot say which rules hold there", strconv.Quote(e.path), strconv.Quote(e.locked), whose, hides)
+		if e.othersIn {
+			// Another account's place is not the person's to open: a mode that let other accounts in would open it to all.
+			d.fix("%s belongs to another account: ask its owner, or leave it out of the write entries and of the folder the run "+
+				"starts in (the .env scan walks both); the refusal comes back at every compile until then", e.locked)
+			return
+		}
+		d.fix("export the home without root_squash, mount it with allow_root, or let other accounts in ("+others+"); the refusal "+
+			"comes back at every compile until then", e.locked)
+		return
+	}
+	where := strconv.Quote(e.locked) + " is a " + what + " of this user's that its owner may not "
+	if e.path != e.locked {
+		where = "the walk of " + strconv.Quote(e.path) + " passes " + strconv.Quote(e.locked) + ", a " + what + " of this user's that its owner may not "
+	}
+	may := "search or list"
+	if e.lockedFile {
+		may = "read"
+	}
+	k.ds.errorf(k.cpos, CodeUnenforced, "%s%s, so the contract is not compiled: compile cannot see %s, so it cannot say which rules hold there",
+		where, may, hides).
+		fix("give its owner back "+give+"; the refusal comes back at every compile until then", e.locked)
 }
 
 // limits applies R11: each contract value is kept when at or below the machine ceiling, else the ceiling
@@ -793,7 +1087,7 @@ func (k *compiler) limits() {
 	mark(BudgetWall, ok)
 	if l.Wall != nil && l.StallAfter == nil {
 		k.ds.warnf(k.pos("limits.wall"), CodeWallHardCap, "limits.wall %s is a hard cap on the run's whole time: it ends the run at that mark even while the agent is working or the person is typing", l.Wall).
-			fix("for an interactive session set limits.stall_after (the person's typing counts as activity) and keep wall for a bound on the whole job").info()
+			fix("for an interactive session set limits.stall_after (the person's typing counts as activity) and keep wall for a bound on the whole job").plainNote()
 	}
 
 	stall, ok := clamp(k, "stall_after", l.StallAfter, ceilPtr[time.Duration, Duration](ceil.StallAfter))
@@ -805,6 +1099,17 @@ func (k *compiler) limits() {
 	mark(BudgetRepeats, ok)
 
 	k.resolveWindow(l, r)
+	k.warnUnbounded(r)
+}
+
+// warnUnbounded says so when nothing, the contract or a machine ceiling, caps the run's processes or its memory. A
+// run that only records (observe) applies no limit, so it has nothing to say.
+func (k *compiler) warnUnbounded(r *ResolvedLimits) {
+	if k.o.observe || r.Bounded(BudgetPids) || r.Bounded(BudgetMemory) {
+		return
+	}
+	k.ds.warnf(k.pos("limits"), CodeLimitsUnbounded, "this contract sets neither limits.pids nor limits.memory: a process tree that keeps multiplying, or a program that eats the machine's memory, is bounded only by the machine").
+		fix("add a limits: block with pids and memory (`tego setup` writes pids: 4096 and three quarters of the machine's memory), or set a ceiling in the machine config").info()
 }
 
 // MinWindow and MaxWindow bound limits.window: a window under a minute is finer than the minute buckets the watcher
@@ -1244,14 +1549,7 @@ func (k *compiler) budgetsUnmetered() {
 		noun, trips = "budgets", "never trip"
 	}
 	switch {
-	case k.rt.Capture == CaptureOff && (k.c.Capture == CaptureOff || !k.m.Capture.Bounded):
-		k.ds.warnf(at, identity.CodeBudgetUnmetered, "%s %s %s: the contract sets capture: off, so no model traffic is metered, and every run of this contract is refused",
-			budgets, noun, trips).
-			fix("set capture: auto, or remove the %s", noun)
-	case k.rt.Capture == CaptureOff:
-		k.ds.warnf(at, identity.CodeBudgetUnmetered, "%s %s %s: the machine's capture ceiling is off (%s), so no model traffic is metered, and every run of this contract on this machine is refused",
-			budgets, noun, trips, k.m.Capture.Source).
-			fix("raise the machine config's capture: ceiling, or remove the %s", noun)
+	case k.rt.Capture == CaptureOff: // forwarderOnly's, one finding for each
 	case len(k.c.Models) > 0:
 	case k.rt.Capture == CaptureForwarder:
 		k.ds.warnf(at, identity.CodeBudgetUnmetered, "%s %s %s: no models: endpoint is declared, so the forwarder capture does not run and no model traffic is metered, and every run of this contract is refused",
@@ -1448,8 +1746,12 @@ func (k *compiler) pinnedNotBuilt(auto, machinePin bool) {
 	if auto || backend.Tier(k.c.Tier) != k.rt.Tier {
 		pos, by = k.cpos, "the machine config pins it at "+k.m.Tier.Source.String()
 	}
-	k.ds.warnf(pos, backend.CodeTierUnavailable, "tier %s is not built into this tego, and %s: every run of this contract is refused", k.rt.Tier, by).
-		fix("pin a tier this tego builds (tego doctor lists them), use a build with tier %s, or leave tier: auto", k.rt.Tier)
+	d := k.ds.warnf(pos, backend.CodeTierUnavailable, "tier %s is not built into this tego, and %s: every run of this contract is refused", k.rt.Tier, by)
+	if !backend.RootLevelsHere() {
+		d.fix("%s", backend.NotBuiltFix())
+		return
+	}
+	d.fix("pin a tier this tego builds (tego doctor lists them), use a build with tier %s, or leave tier: auto", k.rt.Tier)
 }
 
 // highestBuilt is the highest tier at or below ceiling this binary builds, when WithTiers said which; the
@@ -1502,26 +1804,28 @@ func (k *compiler) modelBypassLowered() {
 		}
 		for _, m := range modelAllows(k.c) {
 			k.ds.warnf(m.at, CodeModelDirectBypass, "net.allow %q is the agent's own route to the %s model host, which capture: uprobe reads at tier cgroup or above; a run at a lower tier captures through the forwarder instead, and direct model access stays refused", m.raw, m.provider).
-				fix("keep it for uprobe capture and pin tier: cgroup so the run never falls to a lower tier, or set capture: forwarder and remove it")
+				fixByLevels("keep it for uprobe capture and pin tier: cgroup so the run never falls to a lower tier, or set capture: forwarder and remove it",
+					"set capture: forwarder and remove it")
 		}
 		return
 	}
-	why := "capture ceiling is forwarder"
+	why := "this machine's capture ceiling is forwarder"
 	switch {
 	case k.rt.Tier == backend.TierLandlock && k.buildCapped:
-		why = "tego builds tier landlock alone, which runs no uprobes"
+		why = "the tiers this run can get stop at landlock (this tego builds no other, or a root tier's checks failed here: tego machine check says which), which runs no uprobes"
 	case k.rt.Tier == backend.TierLandlock:
-		why = "tier ceiling is landlock, which runs no uprobes"
+		why = "the machine's tier ceiling is landlock, which runs no uprobes"
 	}
 	for _, m := range modelAllows(k.c) {
 		k.ds.warnf(m.at, CodeModelDirectBypass, "net.allow %q cannot grant direct access to the %s model under the forwarder guard: "+
-			"this machine's %s, so the contract's capture: uprobe runs the forwarder", m.raw, m.provider, why).
+			"%s, so the contract's capture: uprobe runs the forwarder", m.raw, m.provider, why).
 			fix("remove it from net.allow; the forwarder reaches the model host on the run's behalf")
 	}
 }
 
-// Runtime-reserved environment names (SEMANTICS §9, R12).
-const runtimeReservedPrefix = "TEGO_"
+// RuntimeReservedPrefix starts the environment names the runtime owns (SEMANTICS §9, R12). Compile drops them from
+// env.pass and the launcher drops them from an inherited environment.
+const RuntimeReservedPrefix = "TEGO_"
 
 var proxyVars = map[string]bool{"HTTPS_PROXY": true, "HTTP_PROXY": true, "ALL_PROXY": true}
 
@@ -1551,6 +1855,13 @@ func (k *compiler) env() {
 			k.rt.Env = append(k.rt.Env, n)
 		}
 	}
+	for i, n := range e.Keep {
+		if denied[n] || k.reserved(n, forwarding, "env.keep."+strconv.Itoa(i), "keep") {
+			continue
+		}
+		k.rt.EnvKeep = append(k.rt.EnvKeep, n)
+	}
+	k.rt.EnvWhole = k.o.wholeEnvironment
 	k.rt.Deny = append([]string(nil), e.Deny...)
 	if e.Set != nil {
 		k.rt.Set = make(map[string]string, len(e.Set))
@@ -1568,11 +1879,12 @@ func (k *compiler) env() {
 }
 
 // reserved warns on a runtime-reserved or proxy variable; true means the name
-// is runtime-owned and must leave the pass list.
+// is runtime-owned and must leave the pass or keep list.
 func (k *compiler) reserved(name string, forwarding bool, key, verb string) bool {
 	switch {
-	case strings.HasPrefix(name, runtimeReservedPrefix):
-		k.ds.warnf(k.pos(key), CodeEnvRuntimeReserved, "env.%s %s is set by the runtime and cannot be %sed by the contract", verb, name, verb).
+	case strings.HasPrefix(name, RuntimeReservedPrefix):
+		participle := map[string]string{"pass": "passed", "keep": "kept", "set": "set"}[verb]
+		k.ds.warnf(k.pos(key), CodeEnvRuntimeReserved, "env.%s %s is set by the runtime and cannot be %s by the contract", verb, name, participle).
 			fix("remove %s; the run sets it", name)
 		return true
 	case forwarding && name == identity.EnvCodexHome:
@@ -1602,13 +1914,8 @@ func (k *compiler) effectivePATH(denied map[string]bool) string {
 	if denied["PATH"] || !k.o.pathSet {
 		return ""
 	}
-	if k.c.Env.Pass == nil {
+	if k.c.Env.Pass == nil || slices.Contains(k.c.Env.Pass, "PATH") || slices.Contains(k.c.Env.Keep, "PATH") {
 		return k.o.path
-	}
-	for _, n := range k.c.Env.Pass {
-		if n == "PATH" {
-			return k.o.path
-		}
 	}
 	return ""
 }

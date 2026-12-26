@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -181,8 +181,6 @@ var recordCommands = []struct {
 	{"session list", []string{"session", "list"}},
 	{"session show", []string{"session", "show", "{id}"}},
 	{"learn", []string{"learn", "{id}"}},
-	{"route list", []string{"route", "list", "{id}"}},
-	{"route list --json", []string{"route", "list", "{id}", "--json"}},
 	{"mcp tools", []string{"mcp", "tools", "{id}"}},
 	{"mcp tools --json", []string{"mcp", "tools", "{id}", "--json"}},
 	{"stop", []string{"stop", "{id}"}},
@@ -306,8 +304,6 @@ var damagedAnswers = map[string]wantAnswer{
 	"session list":           {code: 125, tail: "[io]"},
 	"session show":           refused,
 	"learn":                  refused,
-	"route list":             refused,
-	"route list --json":      refused,
 	"mcp tools":              refused,
 	"mcp tools --json":       refused,
 	"stop":                   {lockOnly: true},

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -12,6 +12,7 @@ import (
 )
 
 func TestBuilderEqualReviewCannotReviveExpiredTab(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	now := time.Now()
 	f.s.Now = func() time.Time { return now }
@@ -40,6 +41,7 @@ func TestBuilderEqualReviewCannotReviveExpiredTab(t *testing.T) {
 }
 
 func TestBuilderEqualLiveReviewsKeepOwnMetadata(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []bool{true, false} {
 		t.Run(map[bool]string{true: "raw", false: "structured"}[raw], func(t *testing.T) {
 			f := newFixture(t)
@@ -82,6 +84,7 @@ func TestBuilderEqualLiveReviewsKeepOwnMetadata(t *testing.T) {
 }
 
 func TestBuilderSavedReviewCannotReplay(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"raw", "structured", "new"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newFixture(t)
@@ -130,6 +133,7 @@ func TestBuilderSavedReviewCannotReplay(t *testing.T) {
 }
 
 func TestBuilderManyReviewsEvictOwnOldestFirst(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	now := time.Now()
 	f.s.Now = func() time.Time { return now }
@@ -167,6 +171,7 @@ func TestBuilderManyReviewsEvictOwnOldestFirst(t *testing.T) {
 }
 
 func TestBuilderReviewIdentityBoundAndClaimedOnce(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	c := f.ref(t, f.contract)
 	req := RawReq{Session: "one", Ref: c.Ref, Base: c.Base, Text: []byte(f.text(t) + "\n# one\n")}
@@ -209,6 +214,7 @@ func TestBuilderReviewIdentityBoundAndClaimedOnce(t *testing.T) {
 }
 
 func TestBuilderReviewAccessNeverExtendsLifetime(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	now := time.Now()
 	f.s.Now = func() time.Time { return now }

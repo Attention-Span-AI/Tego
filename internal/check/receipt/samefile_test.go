@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package receipt
 
@@ -17,8 +17,11 @@ import (
 // refusal, says nothing more. The record and the counts by rule are as before.
 func TestSameFileRefusalsAreSaid(t *testing.T) {
 	const blockRule = "live.block[exec:/bin/ls]"
+	// each start is its own process: two starts of one process that differ only in the folder are one program search
+	pid := 10
 	refused := func(at time.Duration, rule, path string) line {
-		return line{kind: record.KindExec, at: at, verdict: record.VerdictRefused, rule: rule, reason: record.ReasonExecNotAllowed,
+		pid++
+		return line{kind: record.KindExec, pid: pid, at: at, verdict: record.VerdictRefused, rule: rule, reason: record.ReasonExecNotAllowed,
 			payload: record.ExecPayload{Path: path, Argv: []string{path, "0.1"}, ExecID: "x"}}
 	}
 	lines := []line{start("off", true), refused(time.Second, blockRule, "/bin/ls")}

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -74,6 +74,40 @@ func TestDirectoryOpenUnderADenyReadAtTierLandlock(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestListingAFolderMadeAtAnAbsentRow: a folder made during the run at the place of a built-in row that was absent at the
+// start inherits READ_DIR from the folder above it. The kernel lists it, and its line said refused (public issue 169). A
+// file in it keeps its refusal.
+func TestListingAFolderMadeAtAnAbsentRow(t *testing.T) {
+	const pathAddr, row = 0x10000, "/h/.azure"
+	const entry = "fs.deny_read[" + row + "]"
+	for _, tc := range []struct {
+		path    string
+		tier    backend.Tier
+		verdict record.Verdict
+		rule    string
+	}{
+		{row, backend.TierLandlock, record.VerdictAllow, entry + record.DirNamesSuffix},
+		{row + "/logs", backend.TierLandlock, record.VerdictAllow, entry + record.DirNamesSuffix},
+		{row + "/token", backend.TierLandlock, record.VerdictRefused, entry},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			f := newFake()
+			f.put(pathAddr, cstr(tc.path))
+			f.fsTargets[tc.path] = tc.path
+			f.finalDirs = map[string]bool{row: true, row + "/logs": true}
+			pol := testPolicy(nil, nil, nil)
+			pol.Rules.Record, pol.Rules.Tier = agent.RecordFull, tc.tier
+			pol.Rules.AbsentDenyRead = []agent.AbsentRow{{Path: row, Resolved: row, At: row}}
+			l, sink := newTestLoopOpts(t, f, pol, Options{})
+			l.handle(notifFor(nrFor(t, "openat"), 42, argCWD, pathAddr, unix.O_RDONLY))
+			evs := sink.all()
+			if len(evs) != 1 || evs[0].Verdict != tc.verdict || evs[0].Rule != tc.rule {
+				t.Fatalf("lines %+v, want one %s by %q", evs, tc.verdict, tc.rule)
+			}
+		})
 	}
 }
 

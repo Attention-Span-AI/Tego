@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -100,6 +100,7 @@ func TestExecModeByKeyPresence(t *testing.T) {
 // runs after the merge. A null allow under a profile's deny-list is refused at the allow key; a null allow in a
 // profile under a child that writes allow entries is not.
 func TestExecNullAllowAcrossExtends(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	write := func(name, body string) {
 		t.Helper()
@@ -265,6 +266,7 @@ func hasFinding(ds []Diagnostic, code, severity string) bool {
 // Contract's fields (Exec == nil, Exec != nil, Exec.Anonymous). Each enforcer asks RuleTable.ExecUnrestricted and
 // ExecAnonymous, so a deny-only section cannot read as restricted to one and unrestricted to another.
 func TestExecModeOneSpelling(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join("..", "..", "..")
 	fset := token.NewFileSet()
 	var found []string

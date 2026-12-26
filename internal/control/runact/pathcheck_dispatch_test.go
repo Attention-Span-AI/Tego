@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runact
 
@@ -13,4 +13,6 @@ func init() {
 	if len(os.Args) > 1 && os.Args[1] == contracts.HelperCommand {
 		os.Exit(contracts.HelperMain(os.Args[2:]))
 	}
+	// The tests' own helpers leave the user's pool, which the person's dashboard and every other test binary share.
+	contracts.OwnHelperPool()
 }

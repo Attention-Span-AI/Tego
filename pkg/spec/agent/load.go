@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -57,21 +57,43 @@ func Load(path string, profiles ProfileSource) (*Contract, []Diagnostic, error) 
 	if path == "" {
 		return nil, nil, errors.New("agent: Load: empty path")
 	}
-	data, err := readCapped(path)
+	l := &loader{profiles: profiles, top: path}
+	var opened func(*os.File)
+	if asksWho(profiles) {
+		opened = func(f *os.File) { l.asking = openedAt(f, path) }
+	}
+	data, err := readCapped(path, opened)
 	if err != nil {
 		return nil, nil, err
 	}
-	return LoadBytes(path, data, profiles)
+	return loadWith(l, path, data)
 }
 
 // LoadBytes is Load for bytes already in memory (stdin, tests, fuzzing);
-// path is used only to label diagnostics and the implicit contract entry.
+// path labels the diagnostics and the implicit contract entry, and says which file asks for the profiles (Asker) when
+// it leads to one.
 func LoadBytes(path string, data []byte, profiles ProfileSource) (*Contract, []Diagnostic, error) {
 	return loadBytes(path, data, profiles, nil)
 }
 
+// LoadRecordedBytes is LoadBytes for a run's recorded contract, its contract.yaml copy or a baseline's source
+// bytes: Canonical bytes, which since ADR 0179 always hold a net: key. Bytes with none were written before then,
+// when no net: section meant every destination allowed, so they load as that (net: {mode: open}) and Canonical writes
+// them back byte for byte: the run's contract_hash still reproduces, and drift reads the run under the rules it had.
+func LoadRecordedBytes(path string, data []byte, profiles ProfileSource) (*Contract, []Diagnostic, error) {
+	return loadWith(&loader{profiles: profiles, top: path, recorded: true}, path, data)
+}
+
 func loadBytes(path string, data []byte, profiles ProfileSource, budget *loadBudget) (*Contract, []Diagnostic, error) {
 	l := &loader{profiles: profiles, top: path, budget: budget}
+	if asksWho(profiles) {
+		l.asking = placeOf(path)
+	}
+	return loadWith(l, path, data)
+}
+
+func loadWith(l *loader, path string, data []byte) (*Contract, []Diagnostic, error) {
+	budget := l.budget
 	l.ds.budget = budget
 	if budget != nil {
 		defer func() {
@@ -88,7 +110,9 @@ func loadBytes(path string, data []byte, profiles ProfileSource, budget *loadBud
 	if c != nil {
 		c.profiles = l.used
 		l.denyReadSwitch(c)
+		l.emptyExecSection(c)
 		l.nullExecAllow(c)
+		l.netDefault(c)
 		validateMerged(&l.ds, c, path)
 	}
 	if err := budget.check(); err != nil {
@@ -115,8 +139,9 @@ const OpenFlags = os.O_RDONLY | syscall.O_NONBLOCK
 
 // readCapped opens path with OpenFlags and reads it with config.ReadRulesFile, once the file it opened passes the one-name
 // rule (config.CheckOneName, R10, ADR 0059): a contract with a second name could be rewritten through it by a run
-// whose write entry no R10 target is compared with, and the next run would load what that run wrote.
-func readCapped(path string) ([]byte, error) {
+// whose write entry no R10 target is compared with, and the next run would load what that run wrote. opened, unless nil,
+// is given the file that passed, before it is read.
+func readCapped(path string, opened func(*os.File)) ([]byte, error) {
 	f, err := os.OpenFile(path, OpenFlags, 0)
 	if err != nil {
 		return nil, fmt.Errorf("agent: %w", err)
@@ -129,6 +154,9 @@ func readCapped(path string) ([]byte, error) {
 			return nil, untrustedContract{ue}
 		}
 		return nil, fmt.Errorf("agent: %w", err)
+	}
+	if opened != nil {
+		opened(f)
 	}
 	return config.ReadRulesFile(context.Background(), f, path, MaxContractSize+1)
 }
@@ -147,12 +175,22 @@ type loader struct {
 	budget   *loadBudget
 	profiles ProfileSource
 	top      string
-	ds       diags
+	// asking is Asker.File, found out only for a source that is told who asks.
+	asking string
+	ds     diags
 	// emptyDenyRead is where each file of the chain wrote `deny_read: []`,
 	// held for denyReadSwitch: what the switch does depends on the merge.
 	emptyDenyRead []Pos
 	// nullAllow is where each file of the chain wrote `exec.allow:` with no value, held for nullExecAllow.
 	nullAllow []Pos
+	// emptyExec is where each file of the chain wrote an exec: section with no key, the top file first, and otherExec
+	// where one wrote a section with neither allow, deny nor ask but another key; both held for emptyExecSection.
+	emptyExec, otherExec []Pos
+	// profileNet names each profile of the chain that wrote a net: section, which `net: {mode: open}` cannot open
+	// (netDefault).
+	profileNet []string
+	// recorded is LoadRecordedBytes: a contract with no net: key is the unrestricted one of before ADR 0179.
+	recorded bool
 	// visited is every profile name the walk has reached (parent).
 	visited map[string]*profileVisit
 	// file is, for every profile file the walk has read, the first name that served it (keyed by the source's kind,
@@ -180,6 +218,9 @@ func (l *loader) load(file string, data []byte, kind ProfileKind, chain []string
 	c := l.parse(file, data, isProfile)
 	if c != nil && isProfile {
 		contractTable.profileRules(reflect.ValueOf(c).Elem(), c.origins, &l.ds)
+		if c.Net != nil {
+			l.profileNet = append(l.profileNet, file)
+		}
 	}
 	if c == nil || len(c.Extends) == 0 {
 		return c, c, nil
@@ -312,7 +353,7 @@ func (l *loader) parentVisit(pos Pos, name string, chain []string) (profileVisit
 	if !l.budget.profile(pos.File) {
 		return profileVisit{}, false
 	}
-	r := l.resolveBounded(name)
+	r := l.resolve(name, Asker{File: l.asking, Chain: chain})
 	if l.budget.check() != nil {
 		return profileVisit{}, false
 	}
@@ -366,6 +407,13 @@ func (l *loader) notFound(pos Pos, name string, err error) {
 		// failed, rather than calling it not found.
 		l.ds.errorf(pos, CodeExtendsNotFound, "profile %q untrusted: %s uid=%d mode=%04o (%s)",
 			name, ue.Path, ue.Owner, ue.Mode&fs.ModePerm, ue.Reason).fix("%s", ue.Fix())
+		return
+	}
+	var refused *RefusedProfile
+	if errors.As(err, &refused) {
+		d := l.ds.errorf(pos, CodeExtendsNotFound, "profile %q refused: %s", name, refused.Why)
+		d.cause = err
+		d.fix("%s", refused.Fix)
 		return
 	}
 	if IsBuiltinName(name) && errors.Is(err, os.ErrNotExist) {
@@ -486,8 +534,38 @@ func (l *loader) parse(file string, data []byte, isProfile bool) *Contract {
 	}
 	if pos, ok := w.nulls["exec."+execAllowKey]; ok {
 		l.nullAllow = append(l.nullAllow, pos)
+	} else if c.Exec != nil && c.Exec.Allow == nil && !c.Exec.DenyList() {
+		at := &l.emptyExec
+		for key := range w.origins {
+			if strings.HasPrefix(key, "exec.") {
+				at = &l.otherExec
+				break
+			}
+		}
+		*at = append(*at, w.origins["exec"])
 	}
 	return c
+}
+
+// emptyExecSection keeps the meaning of an exec: section with no key over extends (ADR 0203): images are restricted, so
+// the merged section gets the empty allow list that says so, whatever deny or ask list another file adds, with that
+// file as the mode's source (ExecModeSource). It runs after the whole merge, on the places each file was parsed at, so
+// it is one rule for a contract over a profile, two parents and a profile of a profile; a merge of two files cannot
+// tell the next one that an empty section was among them. A section with only other keys is no such statement: beside
+// another file's deny-list it stays without effect on the images, with one warning at its line.
+func (l *loader) emptyExecSection(c *Contract) {
+	if len(c.Extends) > 0 && len(l.emptyExec) > 0 && c.Exec != nil && c.Exec.Allow == nil {
+		c.Exec.Allow = []string{}
+		c.origins["exec"] = l.emptyExec[0]
+	}
+	if !c.Exec.DenyList() {
+		return
+	}
+	file, _ := c.ExecModeSource()
+	for _, pos := range l.otherExec {
+		l.ds.warnf(pos, CodeExecRule, "exec: this section alone would refuse every program; with the deny list of %s every program may run", file).
+			fix("write `allow: []` in this section to keep programs closed, or `deny: []` to say that every program may run")
+	}
 }
 
 // nullExecAllow refuses, at each file that wrote `exec.allow:` with no value (every entry commented out), a null
@@ -522,7 +600,7 @@ func (l *loader) denyReadSwitch(c *Contract) {
 	off := c.FS != nil && c.FS.DenyRead != nil && len(c.FS.DenyRead) == 0
 	for _, pos := range l.emptyDenyRead {
 		if off {
-			l.ds.warnf(pos, CodeDenyReadDisabled, "deny_read: [] disables the built-in list (~/.ssh, ~/.aws, ~/.netrc, ~/.gnupg, npm/git/gh/docker/kube/gcloud credentials, browser profiles, .env files)").
+			l.ds.warnf(pos, CodeDenyReadDisabled, "deny_read: [] disables the built-in list (~/.ssh, ~/.aws, ~/.netrc, ~/.gnupg, npm/git/gh/docker/kube/gcloud credentials, browser profiles, .env files, and the places a secret manager decrypts to when they exist: /run/secrets, /run/agenix, /run/keys, /var/lib/sops-nix, their .d folders and the per-user ones under /run/user/<uid>)").
 				fix("remove deny_read: to keep the built-in list")
 			continue
 		}

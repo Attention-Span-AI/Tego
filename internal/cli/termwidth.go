@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -42,6 +42,32 @@ var terminalWidthOf = func(w io.Writer) int {
 		return nil
 	})
 	return width
+}
+
+// drawnOn is what a menu for w is drawn on: the terminal's own file, since Huh draws nothing through tego's writer.
+func drawnOn(w io.Writer) io.Writer {
+	if o, ok := w.(*outputWriter); ok {
+		if f, ok := o.dst.(*os.File); ok {
+			return f
+		}
+	}
+	return w
+}
+
+// noSize reports whether w is a terminal that says it has no rows or no columns, as a serial console does, and a new
+// pseudo-terminal nobody gave a size. Huh draws nothing on one and waits.
+func noSize(w io.Writer) bool {
+	f, ok := drawnOn(w).(*os.File)
+	if !ok {
+		return false
+	}
+	none := false
+	_ = sys.FileDo(f, func(fd int) error {
+		ws, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ)
+		none = err == nil && (ws.Row == 0 || ws.Col == 0)
+		return nil
+	})
+	return none
 }
 
 // fitTerminal is text broken to the width of the terminal w writes to, or text itself when w is no terminal.

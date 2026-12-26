@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -10,6 +10,8 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/control/ledgerview"
 	"github.com/attention-span-ai/tego/internal/control/rulesview"
+	"github.com/attention-span-ai/tego/internal/platform/nixos"
+	"github.com/attention-span-ai/tego/pkg/spec/backend"
 )
 
 // downloadProposal serves the proposal as a file to save and review beside the contract in use.
@@ -19,7 +21,7 @@ func (s *Server) downloadProposal(w http.ResponseWriter, r *http.Request, id str
 		s.fail(w, http.StatusMethodNotAllowed, "Method not allowed", "The proposal is downloaded with GET.")
 		return
 	}
-	p := rulesview.Learn(r.Context(), s.cfg.Ledger, s.cfg.Anchor, id)
+	p := rulesview.Learn(r.Context(), s.cfg.Ledger, s.cfg.Anchor, id, rulesview.Options{Machine: s.cfg.Machine, Profiles: s.cfg.Profiles})
 	if p.Err != "" {
 		s.fail(w, http.StatusNotFound, "No proposal", "No proposal could be made for run "+id+": "+p.Err)
 		return
@@ -133,15 +135,44 @@ func (s *Server) machine(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	for _, flag := range d.NoCaps {
-		d.Checks = append(d.Checks, machineCheck{Label: machineCheckLabel(flag), State: "Unavailable in this run", Flag: flag, Next: "Run tego machine check and follow this check’s setup step before relying on it."})
+		d.Checks = append(d.Checks, offCheck(flag))
+	}
+	stronger := "Run tego machine check for a stronger protection level; this check is not a kernel guarantee."
+	if !backend.RootLevelsHere() {
+		stronger = "This check is not a kernel guarantee."
 	}
 	for _, flag := range d.BestEffort {
-		d.Checks = append(d.Checks, machineCheck{Label: machineCheckLabel(flag), State: "Best effort", Flag: flag, Next: "Run tego machine check for a stronger protection level; this check is not a kernel guarantee."})
+		d.Checks = append(d.Checks, machineCheck{Label: machineCheckLabel(flag), State: "Best effort", Flag: flag, Next: stronger})
 	}
 	for _, flag := range d.NetMissing {
 		d.Checks = append(d.Checks, machineCheck{Label: machineCheckLabel("net." + flag), State: "Not proved in this run", Flag: flag, Next: "Run tego machine check and check network support before relying on this connection check."})
 	}
 	s.render(w, http.StatusOK, "machine", s.chromeOf(snap, "This machine", "machine"), d)
+}
+
+// basicGains are the rows a run at Basic can have although Basic's static column says no: with a newer Landlock ABI,
+// or under a gate whose rules hold its opens.
+var basicGains = []backend.Capability{backend.CapUnixAbstractScope, backend.CapUDPPortInKernel, backend.CapGateFSOpenCompletion}
+
+// offCheck is a row the newest run did not have, with what a person can do about it. ask is off in every run whose
+// rules ask for nothing (CAPABILITIES.md, "The ask row"), and in an edition with Basic alone no setup step gives a row
+// Basic never has.
+func offCheck(flag string) machineCheck {
+	c := machineCheck{Label: machineCheckLabel(flag), State: "Unavailable in this run", Flag: flag, Next: "Run tego machine check and follow this check’s setup step before relying on it."}
+	row := backend.Capability(flag)
+	switch {
+	case row == backend.CapAsk:
+		c.State, c.Next = "Not used in this run", "A run waits for your approval only when its rules have something to ask you about. This says nothing against this machine."
+	case !backend.RootLevelsHere() && slices.Contains(backend.AllCapabilities(), row) &&
+		!backend.Matrix(backend.TierLandlock).Has(row) && !slices.Contains(basicGains, row):
+		c.Next = "This edition’s protection level, Basic, does not provide this check."
+	}
+	return c
+}
+
+// bpflsmMissing is the tooltip of the top tier when this machine has not reached it.
+func bpflsmMissing() string {
+	return "Run with sudo · " + nixos.Or("add bpf to the kernel's lsm= list", "add bpf to security.lsm")
 }
 
 // tierFacts keeps historical evidence for the three tiers (no ledger read). Used names the newest exact use;
@@ -175,33 +206,73 @@ func tierFacts(runs []*ledgerview.Run) []tierFact {
 		case "cgroup":
 			ts[i].Missing = "Run with sudo"
 		case "bpflsm":
-			ts[i].Missing = "Run with sudo · add bpf to the kernel's lsm= list"
+			ts[i].Missing = bpflsmMissing()
 		}
+	}
+	if !backend.RootLevelsHere() {
+		// This edition runs rules at Basic: a level it has not is a fact only of a run another edition recorded.
+		ts = slices.DeleteFunc(ts, func(f tierFact) bool { return f.Name != "landlock" && f.Used == nil })
 	}
 	return ts
 }
 
-// machineCheckLabel keeps the summary in plain words while the disclosure retains the exact flag.
+// machineCheckLabels name each check the record can carry in plain words: the capability rows of the backend and the
+// network guarantees a run states. The disclosure under a row keeps the exact flag.
+var machineCheckLabels = map[string]string{
+	"fs.deny_read": "Protected file reads", "fs.read": "Protected file reads",
+	"fs.write": "File changes", "fs.deny_write": "Refusing file changes",
+	"fs.deny_delete_rename_mkdir_chmod_mknod": "Refusing delete, rename, new folders and special files",
+	"fs.deny_chmod":              "Refusing permission changes on files",
+	"fs.deny_read.created_later": "Protected reads of files created later",
+	"fs.deny_read.moved":         "Protected reads of files that were moved",
+	"fs.deny_read.nested":        "Protected reads inside protected folders",
+	"fs.protected_write_targets": "Protected files cannot be swapped under the check",
+	"exec":                       "Programs the agent can start", "exec.allow": "Programs the agent can start", "exec.deny": "Refusing named programs",
+	"exec.command_argv":        "Programs held to the arguments they were allowed with",
+	"record.exec_open_connect": "Recording programs, files and connections",
+	"record.reads_mmap_chmod":  "Recording file reads", "record_reads": "Recording file reads",
+	"log.allowed_with_rule":        "Recording allowed actions with the rule that allowed them",
+	"capture.model_traffic":        "Recording what goes to the AI model",
+	"ask":                          "Waiting for your approval",
+	"containers.adopted":           "Containers started by the agent",
+	"containers.namespace_sandbox": "Containers set up in their own namespace",
+	"gate.exec_completion":         "Programs started exactly as checked",
+	"gate.fs_mutation_completion":  "File changes made exactly as checked",
+	"gate.fs_open_completion":      "Files opened exactly as checked",
+	"gate.net_completion":          "Connections made exactly as checked",
+	"net.tcp":                      "TCP connections", "net.udp": "UDP connections", "net.unix": "Local socket connections",
+	"net.deny_host_port":            "Refusing named hosts and ports",
+	"net.host_sockets_refused":      "Refusing sockets that reach the host's own network",
+	"net.http_rules":                "Rules about web requests",
+	"net.tcp_destination_kernel":    "TCP destinations decided by the kernel",
+	"net.udp_by_destination":        "UDP decided by destination",
+	"net.udp_by_port_kernel":        "UDP decided by port in the kernel",
+	"net.unix_destination_kernel":   "Local socket destinations decided by the kernel",
+	"net.unix_abstract_scope":       "Local sockets with abstract names",
+	"net.builtin.host_ipc.datagram": "Built-in refusal of the host's datagram sockets",
+	"net.dns_broker":                "Looking up names through Tego",
+	"net.ingress_sources":           "Who may connect in",
+	"net.listener_bind":             "Where the agent may listen",
+	"net.listeners_denied":          "Refusing listening sockets",
+	"net.network_bytes":             "Counting network bytes",
+	"net.network_connections":       "Counting network connections",
+	"net.network_datagrams":         "Counting network datagrams",
+	"net.network_pending":           "Connections still being made",
+	"net.socket_families":           "Which kinds of socket exist",
+	"net.socket_imports_denied":     "Refusing sockets passed in from outside",
+	"net.builtin.host_ipc":          "Built-in refusal of the host's sockets",
+}
+
+// machineCheckLabel is the plain words for a check's flag. A flag no table knows is still told apart from its
+// neighbours: its own spelling with the separators turned into spaces.
 func machineCheckLabel(flag string) string {
-	switch flag {
-	case "fs.deny_read", "fs.read":
-		return "Protected file reads"
-	case "fs.write", "fs.deny_write":
-		return "File changes"
-	case "exec", "exec.allow", "exec.deny":
-		return "Programs the agent can start"
-	case "record.exec_open_connect":
-		return "Recording programs, files and connections"
-	case "record.reads_mmap_chmod", "record_reads":
-		return "Recording file reads"
-	case "ask":
-		return "Waiting for your approval"
-	case "net.tcp":
-		return "TCP connections"
-	case "net.udp":
-		return "UDP connections"
-	case "net.unix":
-		return "Local socket connections"
+	flag = strings.ReplaceAll(flag, "/", ".") // builtin.host_ipc/datagram
+	if label, ok := machineCheckLabels[flag]; ok {
+		return label
 	}
-	return "Additional protection check"
+	words := strings.NewReplacer(".", " ", "_", " ", "/", " ").Replace(strings.TrimPrefix(flag, "net."))
+	if words == "" {
+		return "Additional protection check"
+	}
+	return strings.ToUpper(words[:1]) + words[1:] + " check"
 }

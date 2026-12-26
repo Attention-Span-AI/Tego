@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -9,14 +9,15 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 // TestGlobExpansionBounded: an fs.deny_read or fs.watch glob may name a directory the agent writes into, so its
-// expansion is bounded by entries, matches and time, every glob of a compile together (I6). filepath.Glob listed
+// expansion is bounded by entries and matches, every glob of a compile together (I6). filepath.Glob listed
 // each directory whole and returned every match, so a planted directory of millions of names cost the next compile
-// unbounded time and memory and one rule per name. A deny_read glob cut short fails the compile, since the files
-// it did not reach would stay readable under an entry that names them; a watch glob cut short warns.
+// unbounded time and memory and one rule per name. A deny_read glob a count cuts short fails the compile, since the
+// files it did not reach would stay readable under an entry that names them; a watch glob a count cuts short warns.
+// The expansion's clock is the scans' guard, out of reach here, which refuses the compile for either kind
+// (TestAScanOutOfTimeRefusesTheCompile).
 func TestGlobExpansionBounded(t *testing.T) {
 	setup := func(t *testing.T) *fixture {
 		f := newFixture(t)
@@ -42,11 +43,6 @@ func TestGlobExpansionBounded(t *testing.T) {
 			n := globMaxMatches
 			globMaxMatches = 5
 			return func() { globMaxMatches = n }
-		}},
-		{"time", "ran out of", func() func() {
-			d := globScanMaxTime
-			globScanMaxTime = -time.Second
-			return func() { globScanMaxTime = d }
 		}},
 	} {
 		t.Run(bound.name+"/deny_read", func(t *testing.T) {
@@ -107,7 +103,7 @@ func TestGlobExpandMatchesFilepathGlob(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, stop, err := newGlobBudget().expand(p)
+		got, stop, err := newGlobBudget(scanGuard{}).expand(p)
 		if err != nil || stop != globWhole {
 			t.Fatalf("expand(%s): stop %q, err %v", pat, stop, err)
 		}
@@ -117,7 +113,7 @@ func TestGlobExpandMatchesFilepathGlob(t *testing.T) {
 			t.Errorf("expand(%s) = %v, filepath.Glob = %v", pat, got, want)
 		}
 	}
-	if _, _, err := newGlobBudget().expand(filepath.Join(root, "[")); err == nil {
+	if _, _, err := newGlobBudget(scanGuard{}).expand(filepath.Join(root, "[")); err == nil {
 		t.Error("a bad pattern expanded")
 	}
 }

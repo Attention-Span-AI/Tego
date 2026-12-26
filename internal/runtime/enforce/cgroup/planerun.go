@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cgroup
 
@@ -81,18 +81,20 @@ func (h *Handle) choosePlane(rt *agent.RuleTable) error {
 // entries name, a deny_read and a write entry, say). The plane keys one fs row per inode,
 // and the fill refuses the second, failing every run of the table with exit 125; found here, before anything is
 // loaded, tier cgroup runs such a table on the listener and tier bpflsm refuses it with the reason.
-// Exec entries on one inode are not a clash: each listed link has its own row (§6 E15).
+// Exec entries on one inode are not a clash: each listed link has its own row (§6 E15). Nor are two rows that hold
+// deny_write targets and answer alike (decide.PlaneRow.OneFile), which the fill writes once.
 var ErrPlaneSharedInode = errors.New("two fs entries the plane keys are one file under two names")
 
-// sharedInode reports the first two fs rows of rows naming one inode now. Each row is stated as the plane keys it: a
-// NoFollow row (a deny_write target declared through a symlink) at the link's own inode, the rest
-// following a final symlink, so a link and its target are two rows, not one file under two names. A path that cannot
-// be stated is left to the fill, which skips an absent one and refuses the rest; a file linked or unlinked after this
-// check is the fill's to catch, and it fails closed.
+// sharedInode reports the first two fs rows of rows naming one inode now that are not one row to the kernel. Each row is
+// stated as the plane keys it: a NoFollow row (a deny_write target declared through a symlink) at the link's own inode,
+// the rest following a final symlink, so a link and its target are two rows, not one file under two names. A path that
+// cannot be stated is left to the fill, which skips an absent one and refuses the rest; a file linked or unlinked after
+// this check is the fill's to catch, and it fails closed.
 func sharedInode(rows *decide.PlaneRows) error {
 	type key struct{ dev, ino uint64 }
-	seen := make(map[key]string, len(rows.FS))
-	for _, r := range rows.FS {
+	seen := make(map[key]*decide.PlaneRow, len(rows.FS))
+	for i := range rows.FS {
+		r := &rows.FS[i]
 		stat := os.Stat
 		if _, noFollow := slices.BinarySearch(rows.NoFollow, r.Path); noFollow {
 			stat = os.Lstat
@@ -106,10 +108,11 @@ func sharedInode(rows *decide.PlaneRows) error {
 			continue
 		}
 		k := key{uint64(st.Dev), st.Ino} //nolint:unconvert // Dev is uint64 on amd64 and arm64 alike, not everywhere
-		if other, dup := seen[k]; dup {
-			return fmt.Errorf("%w: fs rows %s and %s", ErrPlaneSharedInode, other, r.Path)
+		other, dup := seen[k]
+		if dup && (fi.IsDir() || !r.OneFile(other)) {
+			return fmt.Errorf("%w: fs rows %s and %s", ErrPlaneSharedInode, other.Path, r.Path)
 		}
-		seen[k] = r.Path
+		seen[k] = r
 	}
 	return nil
 }

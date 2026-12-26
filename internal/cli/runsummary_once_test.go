@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -106,7 +106,7 @@ func TestEndSummaryReadsTheLedgerOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ = bytesRead(t)
-	k := summarizeRunKeeping(t.Context(), &config.Machine{}, anchor, res, agent.RecordSummary, true)
+	k := summarizeRunKeeping(t.Context(), nil, &config.Machine{}, anchor, res, agent.RecordSummary, true, nil)
 	after, _ = bytesRead(t)
 	if k == nil || k.kept == nil || k.chain != "chain verified" {
 		t.Fatalf("keeping summary %+v", k)

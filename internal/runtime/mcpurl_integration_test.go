@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -19,7 +19,8 @@ import (
 // TestIntegrationMCPURLAdmitsItsEndpoint, end to end at tier 1: a contract whose net:
 // section lists nothing declares an HTTP MCP server by url, and the agent's connect to that URL's port is admitted
 // and recorded under the server's rule, mcp[local], while a connect to another port of the same host is refused, and
-// so is a UDP datagram to the URL's own port: both HTTP transports are TCP, and the derived rule admits TCP only.
+// no UDP datagram reaches the URL's own port: both HTTP transports are TCP, and the derived rule admits TCP only. A UDP
+// connect there is a name lookup's probe, made on a socket that can send nothing (net.lookup-probe).
 func TestIntegrationMCPURLAdmitsItsEndpoint(t *testing.T) {
 	for _, bin := range []string{"/bin/sh", "/bin/bash"} {
 		if _, err := os.Stat(bin); err != nil {
@@ -117,7 +118,7 @@ exit 0
 		t.Fatal("a UDP datagram to the server's port reached it")
 	default:
 	}
-	var admitted, refused, udpRefused bool
+	var admitted, refused, probed bool
 	for _, e := range events(t, runDirs(t, f.root)[0]) {
 		var p record.NetPayload
 		if e.Kind != record.KindNet || e.DecodePayload(&p) != nil {
@@ -125,14 +126,14 @@ exit 0
 		}
 		switch {
 		case p.Dst == fmt.Sprintf("127.0.0.1:%d", port) && p.Proto == "udp":
-			udpRefused = e.Verdict == record.VerdictRefused
+			probed = e.Verdict == record.VerdictAllow && e.Rule == "net.lookup-probe"
 		case p.Dst == fmt.Sprintf("127.0.0.1:%d", port):
 			admitted = e.Verdict == record.VerdictAllow && e.Rule == "mcp[local]"
 		case p.Dst == fmt.Sprintf("127.0.0.1:%d", otherPort):
 			refused = e.Verdict == record.VerdictRefused
 		}
 	}
-	if !admitted || !refused || !udpRefused {
-		t.Fatalf("net lines: the server's connect allowed under mcp[local] %v, the other port's refused %v, the datagram to the server's port refused %v", admitted, refused, udpRefused)
+	if !admitted || !refused || !probed {
+		t.Fatalf("net lines: the server's connect allowed under mcp[local] %v, the other port's refused %v, the UDP connect to the server's port a lookup's probe %v", admitted, refused, probed)
 	}
 }

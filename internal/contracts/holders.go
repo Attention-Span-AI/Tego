@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package contracts
 
@@ -20,8 +20,9 @@ import (
 // live is stuck"). A helper slot is held by the helper that took it until that helper exits. No healthy helper
 // lives longer than helperMaxLifetime: its caller abandons it at its own bounds (the start-up budget, the location
 // cap, a compile's pause), which closes its pipes and ends it, unless it is stuck in the kernel on a location that
-// does not answer. So a holder that is still alive past that age is stuck by definition, and when every slot a request
-// may take is held by such a helper nothing the request can wait for would free one.
+// does not answer. So a helper that is still alive past that age is stuck, and when every slot a request may take is
+// held by a process that old nothing the request can wait for would free one. A slot's name has no owner, so such a
+// holder may also be a program that is no helper: the refusal (slotsHeld) says both.
 
 // helperLifetimeMargin is what a helper's age may exceed the sum of its bounds by before it counts as stuck: the time to
 // fork and exec it (its start is the process's, not the check's), its caller's scheduling, and the helper's own exit.
@@ -246,25 +247,34 @@ func holderStart(pid int) (time.Duration, bool) {
 // reservationInodes reads /proc/net/unix, the sockets of this network namespace, and returns the inode of each of names
 // that is there. The names are written there with the abstract socket's leading NUL as '@', as reserveHelper gives them.
 func reservationInodes(names []string) (map[string]string, error) {
-	data, err := os.ReadFile("/proc/net/unix")
-	if err != nil {
-		return nil, err
-	}
 	want := map[string]bool{}
 	for _, name := range names {
 		want[name] = true
 	}
 	inodes := map[string]string{}
+	err := eachUnixSocket(func(name string) bool { return want[name] }, func(name, inode string) { inodes[name] = inode })
+	if err != nil {
+		return nil, err
+	}
+	return inodes, nil
+}
+
+// eachUnixSocket calls found with the name and the inode of each socket in /proc/net/unix whose name is wanted.
+func eachUnixSocket(wanted func(name string) bool, found func(name, inode string)) error {
+	data, err := os.ReadFile("/proc/net/unix")
+	if err != nil {
+		return err
+	}
 	for _, line := range strings.Split(string(data), "\n") {
 		// Num RefCount Protocol Flags Type St Inode Path
 		f := strings.Fields(line)
-		if len(f) < 8 || !want[f[7]] {
+		if len(f) < 8 || !wanted(f[7]) {
 			continue
 		}
 		if _, err := strconv.ParseUint(f[6], 10, 64); err != nil {
-			return nil, fmt.Errorf("malformed /proc/net/unix line %q", line)
+			return fmt.Errorf("malformed /proc/net/unix line %q", line)
 		}
-		inodes[f[7]] = f[6]
+		found(f[7], f[6])
 	}
-	return inodes, nil
+	return nil
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -34,16 +34,7 @@ func TestDashboardLogFileSafety(t *testing.T) {
 			} else if err := os.WriteFile(dashboardLog(home), nil, 0644); err != nil {
 				t.Fatal(err)
 			}
-			bin := t.TempDir()
-			for name, text := range map[string]string{
-				"systemctl":   "exit 0\n",
-				"systemd-run": "printf '%s\\n' '" + server.URL + "/?t=0123abcd'\n",
-			} {
-				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+text), 0700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			fakeUserManager(t, server.URL+"/?t=0123abcd", false)
 			got := guideDashboard(context.Background(), home, io.Discard)
 			if b, _ := os.ReadFile(outside); string(b) != "unchanged" {
 				t.Fatalf("outside clobbered: %q", b)
@@ -83,14 +74,8 @@ func TestDashboardRotatesExposedSignIn(t *testing.T) {
 	if err := os.WriteFile(dashboardLog(home), []byte(old.URL+"/?t=0123abcd"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	bin := t.TempDir()
 	link := fresh.URL + "/?t=4567cdef"
-	for name, text := range map[string]string{"systemctl": "exit 0\n", "systemd-run": "printf '%s\\n' '" + link + "'\n"} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+text), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	fakeUserManager(t, link, false)
 	if got := guideDashboard(context.Background(), home, io.Discard); got != link {
 		t.Fatalf("exposed link not rotated: %q, want %q", got, link)
 	}
@@ -111,16 +96,7 @@ func TestIgnoredDashboardLogIsToldOnTheGuidesWriter(t *testing.T) {
 	if err := os.Symlink(filepath.Join(t.TempDir(), "elsewhere"), dashboardLog(home)); err != nil {
 		t.Fatal(err)
 	}
-	bin := t.TempDir()
-	for name, text := range map[string]string{
-		"systemctl":   "exit 0\n",
-		"systemd-run": "printf '%s\\n' '" + server.URL + "/?t=0123abcd'\n",
-	} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+text), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	fakeUserManager(t, server.URL+"/?t=0123abcd", false)
 	var out strings.Builder
 	guideDashboard(context.Background(), home, &out)
 	if !strings.HasPrefix(out.String(), "Ignored dashboard log: ") {

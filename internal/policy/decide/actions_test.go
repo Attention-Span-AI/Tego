@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -238,10 +238,11 @@ func TestEvaluateRenameAsLandlockDecidesIt(t *testing.T) {
 	}
 }
 
-// TestEvaluateAttr: an attribute change is allowed at every tier (no Landlock ABI has a chmod, chown or xattr
-// right), named as the supervisor's recordAttr names it: the write entry that covers it, else the nearest entry,
-// else unmatched. Where a decision plane decides (the bpflsm column), path_chmod and the attribute hooks refuse it
-// at or beneath a deny_write target; at tiers 1 and 2 nothing refuses that one (CAPABILITIES).
+// TestEvaluateAttr: outside the deny_write set an attribute change is allowed at every tier (no Landlock ABI has a
+// chmod, chown or xattr right), named as the supervisor's recordAttr names it: the write entry that covers it, else
+// the nearest entry, else unmatched. At or beneath a deny_write target every enforcing tier refuses it: the
+// supervisor on the copied name at tier landlock and on tier cgroup's listener, path_chmod and the attribute hooks
+// where a decision plane decides (the bpflsm column). An observe run refuses nothing.
 func TestEvaluateAttr(t *testing.T) {
 	rt := actionsTable(&agent.ExecSection{})
 	attr := func(p string) agent.Action { return agent.Action{Kind: agent.ActionFSAttr, Path: p} }
@@ -256,9 +257,10 @@ func TestEvaluateAttr(t *testing.T) {
 		)
 	}
 	cases = append(cases,
-		actionCase{"landlock: the deny_write target", attr("/w/out/.git/config"), l1, agent.VerdictAllow, writeOut, ""},
-		actionCase{"cgroup's listener: the deny_write target", attr("/w/out/.git/config"), l2, agent.VerdictAllow, writeOut, ""},
+		actionCase{"landlock: the deny_write target", attr("/w/out/.git/config"), l1, agent.VerdictRefused, gitCfg, record.ReasonWriteOutsideContract},
+		actionCase{"cgroup's listener: the deny_write target", attr("/w/out/.git/config"), l2, agent.VerdictRefused, gitCfg, record.ReasonWriteOutsideContract},
 		actionCase{"bpflsm: the deny_write target", attr("/w/out/.git/config"), l3, agent.VerdictRefused, gitCfg, record.ReasonWriteOutsideContract},
+		actionCase{"observe: the deny_write target", attr("/w/out/.git/config"), obs, agent.VerdictAllow, writeOut, ""},
 	)
 	checkActions(t, rt, cases)
 }

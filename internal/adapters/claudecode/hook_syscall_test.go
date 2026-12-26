@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration && linux && amd64
 
@@ -15,13 +15,13 @@ import (
 	"github.com/attention-span-ai/tego/pkg/spec/reason"
 )
 
-// buildReleaseTego builds cmd/tego as the Makefile's release does (static, tegobpf), so with the set of packages, and
+// buildReleaseTego builds cmd/tego as the Makefile's release does (static), so with the set of packages, and
 // of init functions, the shipped hook runs; and with tegotesthooks, which only lets a test move tego's own state
 // (its chain anchor, its own log) out of the invoking user's ~/.tego, as every test-built tego must (isocheck GO-3).
 func buildReleaseTego(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "tego")
-	cmd := exec.Command("go", "build", "-buildmode=exe", "-tags", "tegobpf tegotesthooks", "-trimpath", "-o", bin,
+	cmd := exec.Command("go", "build", "-buildmode=exe", "-tags", "tegotesthooks", "-trimpath", "-o", bin,
 		"github.com/attention-span-ai/tego/cmd/tego")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {

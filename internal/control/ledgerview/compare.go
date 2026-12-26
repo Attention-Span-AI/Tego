@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
@@ -14,6 +14,7 @@ import (
 
 	"github.com/attention-span-ai/tego/internal/check/syslookup"
 	"github.com/attention-span-ai/tego/internal/control/linewords"
+	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 // The classes of a comparison row, in the order the table lists them.
@@ -333,7 +334,7 @@ func normer(root, other string) func(string) string {
 func background(e *Event) bool {
 	_, dst := splitNet(e.Target)
 	switch {
-	case e.SystemLookup, e.Rule == syslookup.ResolverRule, syslookup.NoPlace(dst, e.Rule):
+	case e.SystemLookup, e.dnsLookup, e.Rule == syslookup.ResolverRule, syslookup.NoPlace(dst, e.Rule):
 		return true
 	case strings.HasPrefix(dst, "unix:"):
 		return !strings.Contains(dst, "docker") && !strings.Contains(dst, "agent")
@@ -383,7 +384,7 @@ func collect(r *Run, norm func(string) string) (map[rowKey]*acc, CmpSide) {
 				continue
 			}
 			for i, p := range strings.Split(e.Target, " → ") {
-				if secretRule(e.Rule) || e.secretPart(i, p) {
+				if secretRule(e.Rule, p) || e.secretPart(i, p) {
 					a := get(ClassSecret, norm(p))
 					a.add(e.Verdict)
 					if e.Verdict == "allow" && askedRule(e.Rule) {
@@ -417,7 +418,7 @@ func collect(r *Run, norm func(string) string) (map[rowKey]*acc, CmpSide) {
 			}
 			// A held file open is worded for what the person allows, a read or a write, never "open" (linewords.AskOp).
 			op := linewords.AskOp(firstNonEmpty(e.askOp, e.Op), e.Rule)
-			asks[e.AskID] = askInfo{op, firstNonEmpty(e.askTarget, "a held "+op)}
+			asks[e.AskID] = askInfo{op, firstNonEmpty(record.AskTargetWords(e.Rule, e.askTarget), "a held "+linewords.Held(op))}
 		case "answer":
 			if e.answerUnpaired {
 				continue // an answer with no ask before it answers nothing (askpair)
@@ -589,8 +590,11 @@ func askedRule(rule string) bool {
 // nameOf is a path as the summary names it: from the run's working directory when under it (confidential/plan.md),
 // else its file name.
 func (s *CmpSide) nameOf(p string) string {
-	if s.Run != nil && s.Run.Cwd != "" && strings.HasPrefix(p, s.Run.Cwd+"/") {
-		return p[len(s.Run.Cwd)+1:]
+	if s.Run != nil && s.Run.Cwd != "" && p != s.Run.Cwd {
+		dir := strings.TrimSuffix(s.Run.Cwd, "/") // "" for a run started in /, which holds every absolute path
+		if strings.HasPrefix(p, dir+"/") {
+			return p[len(dir)+1:]
+		}
 	}
 	return path.Base(p)
 }

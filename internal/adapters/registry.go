@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package adapters
 
 import (
 	"github.com/attention-span-ai/tego/internal/adapters/claudecode"
+	"github.com/attention-span-ai/tego/internal/adapters/pi"
 	"github.com/attention-span-ai/tego/pkg/spec/harness"
 )
 
@@ -16,6 +17,7 @@ type Provisioner interface {
 // provisioners holds one entry per harness this build provisions; an adapter package adds its row.
 var provisioners = map[harness.Name]Provisioner{
 	harness.ClaudeCode: claudecode.Provisioner{},
+	harness.Pi:         pi.Provisioner{},
 }
 
 // For is the provisioner for a resolved harness name, nil when this build has none (auto and none are never

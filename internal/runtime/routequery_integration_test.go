@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration && linux
 
@@ -184,7 +184,7 @@ func TestIntegrationRouteQueries(t *testing.T) {
 			map[string]int{"refused/route-change": 3, "refused/unmatched": 1, "refused/builtin.host_ipc": 2}},
 		{"a listener policy", "net:\n  listen: [\"tcp://127.0.0.1:0\"]\n", []map[string]string{routeQueriesWork, routeChangesRefused},
 			map[string]int{"refused/route-change": 3, "refused/unmatched": 1, "refused/builtin.host_ipc": 2}},
-		{"no net: section", "", []map[string]string{routeQueriesWork, unaddressed, refusedByRelay,
+		{"net: {mode: open}", "net: {mode: open}\n", []map[string]string{routeQueriesWork, unaddressed, refusedByRelay,
 			{"generic": "ok", "sock_diag": "ok"}},
 			map[string]int{"refused/route-change": 3, "refused/builtin.host_ipc": 3}},
 	} {
@@ -283,6 +283,7 @@ func TestIntegrationGoInterfaces(t *testing.T) {
 	for _, tc := range []struct{ name, net string }{
 		{"net: {}", "net: {}\n"},
 		{"a listener policy", "net:\n  listen: [\"tcp://127.0.0.1:0\"]\n"},
+		{"net: {mode: open}", "net: {mode: open}\n"},
 		{"no net: section", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -408,9 +409,10 @@ record: summary
 // TestRootRouteChangesRefused is ADR 0128 for the one agent that can hold CAP_NET_ADMIN: under setuid: true a
 // setuid-root program in a run under a net: section is root with every other capability, and changes nothing: not by a
 // send the supervisor reads, nor by the send(2), write(2) and ioctl(2) only the kernel sees, because the run's bounding
-// set has no CAP_NET_ADMIN to gain. Reads work as they do for anyone. The control is the same program with no net:
-// section, which keeps the capability: its unaddressed changes land, which shows the probe's changes are real ones and
-// the check of lo's addresses sees them, and the ones the relay reads stay refused.
+// set has no CAP_NET_ADMIN to gain. Reads work as they do for anyone; with no net: section the run has the default
+// section (ADR 0179), so the same holds. The control is the same program under net: {mode: open}, which keeps the
+// capability: its unaddressed changes land, which shows the probe's changes are real ones and the check of lo's
+// addresses sees them, and the ones the relay reads stay refused.
 func TestRootRouteChangesRefused(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root: tiers cgroup and bpflsm")
@@ -453,7 +455,7 @@ func TestRootRouteChangesRefused(t *testing.T) {
 			if tier == "cgroup" {
 				// Always exercise the listener availability change, even on a kernel with a working plane.
 				t.Run("fanotify refuses setuid with built-in denied reads", func(t *testing.T) {
-					for _, netSection := range []string{"net: {}\n", ""} {
+					for _, netSection := range []string{"net: {}\n", "", "net: {mode: open}\n"} {
 						s, _ := newRouteScene(t, bin, tier, netSection)
 						s.env = append(s.env, "TEGO_TEST_PLANE=fanotify")
 						cmd := s.tego(t, "run", filepath.Join(s.f.dir, "agent.yaml"), "--", "/bin/sh", "agent.sh")
@@ -486,26 +488,28 @@ func TestRootRouteChangesRefused(t *testing.T) {
 					return
 				}
 			}
-			t.Run("net section", func(t *testing.T) {
-				got, evs, addrs := run(t, tier, "net: {}\n")
-				checkRouteProbe(t, got, routeQueriesWork, routeChangesRefused)
-				bnd, err := strconv.ParseUint(got["capbnd"], 16, 64)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if bnd&(1<<unix.CAP_NET_ADMIN) != 0 {
-					t.Errorf("CapBnd %x holds CAP_NET_ADMIN", bnd)
-				}
-				if strings.Contains(addrs, "10.77.0.") {
-					t.Errorf("the run changed lo: %s", addrs)
-				}
-				counts := familyLines(t, evs)
-				if counts["allow/route-query"] == 0 || counts["refused/route-change"] != 3 || counts["refused/unmatched"] != 1 || counts["refused/builtin.host_ipc"] != 2 {
-					t.Errorf("netlink lines %v, want route-query, 3 refused route-change, 1 refused unmatched, 2 refused builtin.host_ipc", counts)
-				}
-			})
-			t.Run("control: no net section keeps the capability", func(t *testing.T) {
-				got, evs, addrs := run(t, tier, "")
+			for _, sec := range []struct{ name, text string }{{"net section", "net: {}\n"}, {"no net section: the default section", ""}} {
+				t.Run(sec.name, func(t *testing.T) {
+					got, evs, addrs := run(t, tier, sec.text)
+					checkRouteProbe(t, got, routeQueriesWork, routeChangesRefused)
+					bnd, err := strconv.ParseUint(got["capbnd"], 16, 64)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if bnd&(1<<unix.CAP_NET_ADMIN) != 0 {
+						t.Errorf("CapBnd %x holds CAP_NET_ADMIN", bnd)
+					}
+					if strings.Contains(addrs, "10.77.0.") {
+						t.Errorf("the run changed lo: %s", addrs)
+					}
+					counts := familyLines(t, evs)
+					if counts["allow/route-query"] == 0 || counts["refused/route-change"] != 3 || counts["refused/unmatched"] != 1 || counts["refused/builtin.host_ipc"] != 2 {
+						t.Errorf("netlink lines %v, want route-query, 3 refused route-change, 1 refused unmatched, 2 refused builtin.host_ipc", counts)
+					}
+				})
+			}
+			t.Run("control: net: {mode: open} keeps the capability", func(t *testing.T) {
+				got, evs, addrs := run(t, tier, "net: {mode: open}\n")
 				checkRouteProbe(t, got, routeQueriesWork, map[string]string{"add_send": "ok", "add_write": "ok", "ifflags": "ok",
 					"add_sendto": "EACCES", "add_sendmsg": "EACCES", "add_behind_get": "EACCES"})
 				for _, want := range []string{"10.77.0.1/32", "10.77.0.2/32"} {

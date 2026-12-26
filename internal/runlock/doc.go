@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package runlock reads a run's lock from outside the run: whether a live launcher holds <ledger_root>/<run>/lock
 // (ProbeLock), who the lock line says it is (LockInfo), and a pidfd on that launcher once it is proved to hold the

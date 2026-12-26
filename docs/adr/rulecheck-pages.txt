@@ -1,0 +1,31 @@
+# How tools/rulecheck reads the test names the pages of this folder cite (tools/rulecheck/rulecheck.go, pageListName).
+# Every other ADR is held to the test names it writes in backquotes.
+# The Tests section of this record names the tests that prove the built-in refusals: every name it writes must be one a
+# test declares.
+checked 0113-built-in-refusals-for-tego-surfaces.md
+# These records cite tests of the tiers, or of the route change, that this edition does not have (docs/TIERS.md).
+plan 0016-verdicts-come-from-the-mechanism.md
+plan 0017-kernel-conformance-suite.md
+plan 0018-socket-family-allowlist.md
+plan 0019-compile-test-every-runnable-tier.md
+plan 0020-launcher-death-changes-nothing.md
+plan 0021-fanotify-fallback-no-fork-under-marks.md
+plan 0022-build-lifetime-linger-and-sweep.md
+plan 0023-owned-file-descriptors.md
+plan 0024-kernel-decision-plane-tier3-built-now.md
+plan 0025-inode-identity-pinned-by-the-domain.md
+plan 0026-per-run-rings-shared-capture-probes.md
+plan 0029-tcb-hygiene-and-test-gates.md
+plan 0041-race-free-supervisor-decisions.md
+plan 0043-name-entries-for-deny-read.md
+plan 0048-exec-command-rules.md
+plan 0055-adopt-a-running-agent.md
+plan 0057-fs-ask-read-and-alternates.md
+plan 0059-no-run-writes-what-a-later-run-loads.md
+plan 0071-user-deny-write.md
+plan 0126-mcp-tool-rules.md
+plan 0127-model-routes.md
+plan 0148-skipped-deciding-and-tracking-programs.md
+plan 0150-capture-programs-keep-their-own-stack.md
+plan 0171-live-blocks-for-command-words.md
+plan 0174-nixos-is-a-supported-system.md

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration && linux
 
@@ -58,9 +58,10 @@ if lan:
 json.dump(res, open(out, "w"))
 `
 
-// TestIntegrationLiveBlockEverySpelling is `tego block net 127.0.0.1:P` on the real kernel, on a contract with no net:
-// section, where the block is the only refusal. A server on all interfaces outside the run takes no connection on the
-// blocked port in any spelling of this host, and the same program's connect to another port goes through.
+// TestIntegrationLiveBlockEverySpelling is `tego block net 127.0.0.1:P` on the real kernel, on a contract with
+// net: {mode: open} (ADR 0179), where the block is the only refusal. A server on all interfaces outside the run takes
+// no connection on the blocked port in any spelling of this host, and the same program's connect to another port goes
+// through.
 func TestIntegrationLiveBlockEverySpelling(t *testing.T) {
 	python, err := exec.LookPath("python3")
 	if err != nil {
@@ -102,7 +103,7 @@ func TestIntegrationLiveBlockEverySpelling(t *testing.T) {
 		}
 	}
 
-	f := newFixture(t, contractFor("liveblockspelling", []string{python}, []string{python, resolved}))
+	f := newFixture(t, contractFor("liveblockspelling", []string{python}, []string{python, resolved})+"net: {mode: open}\n")
 	script := filepath.Join(f.dir, "probe.py")
 	if err := os.WriteFile(script, []byte(spellingProbe), 0o644); err != nil {
 		t.Fatal(err)
@@ -310,8 +311,9 @@ func (h *heardUDP) heard() map[string]int {
 }
 
 // TestIntegrationLiveBlockReachesAGroupAndABroadcast is `tego block net 127.0.0.1:P` on the real kernel against a UDP
-// server on all interfaces, on a contract with no net: section: a datagram to a multicast group, the limited broadcast
-// or this host's subnet broadcast is delivered to that server, so the block refuses each with EACCES and the server
+// server on all interfaces, on a contract with net: {mode: open} (ADR 0179): a datagram to a multicast group, the
+// limited broadcast or this host's subnet broadcast is delivered to that server, so the block refuses each with EACCES
+// and the server
 // hears none of them, while a datagram to another port goes through. An address this machine has no route for is
 // refused all the same, since the block is decided before the kernel looks.
 func TestIntegrationLiveBlockReachesAGroupAndABroadcast(t *testing.T) {
@@ -372,7 +374,7 @@ func TestIntegrationLiveBlockReachesAGroupAndABroadcast(t *testing.T) {
 		}
 	}
 
-	f := newFixture(t, contractFor("liveblockgroup", []string{python}, []string{python, resolved}))
+	f := newFixture(t, contractFor("liveblockgroup", []string{python}, []string{python, resolved})+"net: {mode: open}\n")
 	script := filepath.Join(f.dir, "probe.py")
 	if err := os.WriteFile(script, []byte(groupProbe), 0o644); err != nil {
 		t.Fatal(err)

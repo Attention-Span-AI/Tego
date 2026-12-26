@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Command tego-windows is the native Windows tego command. It carries arguments
 // as base64 JSON to Tego's Linux, inside Windows, without a command shell. It

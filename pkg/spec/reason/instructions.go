@@ -1,12 +1,15 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package reason
 
 // Instructions is the paragraph that tells an agent the reason file exists, for a harness to put where the agent
 // reads its setup: facts about what a refusal looks like and where its reason is, never a command. reasonPath is
-// the file (TEGO_REASON), quoted as every path the agent may have chosen is.
+// the file (TEGO_REASON), quoted as every path the agent may have chosen is. The first sentence is true at every tier:
+// at the no-root tier the supervisor, not the kernel, decides hosts and command rules, and a model repeats the
+// sentence to the person.
 func Instructions(reasonPath string) string {
-	return "This run is governed by Tego, which enforces the run's contract in the kernel. When Tego refuses an " +
+	return "This run is governed by Tego: the Linux kernel and Tego's supervisor enforce the run's contract from " +
+		"outside the agent. When Tego refuses an " +
 		"action, the system call fails with EACCES or EPERM (a refused command commonly exits with status 126), and " +
 		"the reason is written to " + Quote(reasonPath) + ": a JSON file (v 1) whose top level is the latest " +
 		"refusal, with refusals counting every refusal of the run and recent listing up to the newest 32, each with its " +

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # The Tego demo, one subcommand per act (see README.md):
 #   setup | without | with | why | dashboard [serve args] | claude | codex | always-on | reset
 #   the feature scenes (scenes/features.sh): rules | rule <t> | always | limits | deny-write | ask | approve | deny
@@ -138,7 +138,7 @@ print(next((c for c in (same, exe) if c and not any(ch.isspace() for ch in c)), 
     /*)
       [ -f "$PYTHON3" ] && [ -x "$PYTHON3" ] || die "python3 runs as $PYTHON3, which is not a program file the contract can name"
       plain "python3's interpreter" "$PYTHON3" ;;
-    *) die "python3 is needed (the sink and the agent's step 7 run on it), and python3 on PATH did not say which file it runs as" ;;
+    *) die "python3 is needed (the sink and the agent's step 7 run on it), and python3 on PATH did not say which file it runs as. On NixOS: nix-shell -p python3" ;;
   esac
   export PYTHON3
 }
@@ -232,13 +232,23 @@ require_proc() {
 # pid and the process's start time; procid.py trusts it only for a process that still has that start time, runs the
 # helper's own script and, for the sink, holds the listening socket. A pid is a number the system hands out again:
 # kill -0 on one said "the sink is up" of an unrelated program, and a reset sent it a TERM.
-#   proc_note NAME PID     writes stage/NAME.pid for the process PID, or dies
+#   proc_note NAME PID     writes stage/NAME.pid for the process PID; for one that has ended it stays empty, and proc_wait stops
 #   proc_ours NAME SCRIPT [PORT]  succeeds when stage/NAME.pid names the live helper running SCRIPT (holding PORT)
 #   proc_stop NAME SCRIPT [PORT]  ends that helper, and no other process (reset gives no PORT: a DEMO_PORT changed since still stops its sink)
-proc_note() {
-  python3 -I "$HERE/procid.py" stamp "$2" >"$STAGE/$1.pid" || die "$1 (pid $2) is not running: see $STAGE/$1.log"
-}
+proc_note() { python3 -I "$HERE/procid.py" stamp "$2" >"$STAGE/$1.pid" || :; }
 proc_ours() { python3 -I "$HERE/procid.py" ours "$STAGE/$1.pid" "$2" ${3:+"$3"}; }
+# proc_wait NAME WHAT LOG TEST...: waits until the command TEST succeeds, which says that the helper NAME is up (WHAT and
+# LOG are for the person). Its process decides, not a count of tries: one that has ended stops the demo at once, and one
+# that lives is waited for, since on a busy computer python3 alone can need seconds to start.
+proc_wait() {
+  w_name=$1; w_what=$2; w_log=$3; shift 3
+  w_n=0
+  until "$@"; do
+    python3 -I "$HERE/procid.py" alive "$STAGE/$w_name.pid" || die "$w_what did not start; see $w_log"
+    w_n=$((w_n + 1)); [ "$w_n" -ne 50 ] || echo "still waiting for $w_what to start; its log is $w_log" >&2
+    sleep 0.1
+  done
+}
 # Both stoppers set stop_rc and return 0: 0 when TERM was sent to the helper, 10 when the pid file names no live process
 # (none, no pid in it, a process that has ended), 11 when it names a live process that is not the helper, which is left
 # running (a reset reports that and keeps the file, and never says it stopped what it did not).
@@ -272,16 +282,12 @@ proc_stop_sh() {
 }
 
 sink_up() {
-  command -v python3 >/dev/null 2>&1 || die "python3 is needed for the loopback sink"
+  command -v python3 >/dev/null 2>&1 || die "python3 is needed for the loopback sink (on NixOS: nix-shell -p python3)"
   if proc_ours sink "$HERE/sink.py" "$PORT"; then return 0; fi
   if port_open; then die "port $PORT is busy and it is not this demo's sink; set DEMO_PORT to a free port"; fi
   python3 "$HERE/sink.py" "$PORT" >>"$STAGE/sink.log" 2>&1 &
   proc_note sink $!
-  i=0
-  while ! port_open; do
-    i=$((i + 1)); [ "$i" -lt 30 ] || die "the sink did not start; see $STAGE/sink.log"
-    sleep 0.1
-  done
+  proc_wait sink "the sink" "$STAGE/sink.log" proc_ours sink "$HERE/sink.py" "$PORT"
 }
 
 # plant lays out the fake world afresh: fake secrets, a fake shell profile, a project with a git hooks

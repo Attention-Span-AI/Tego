@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# tego/nix-dev-shell, revision 1 (ADR 0068 and its amendment for this preset; ADR 0174 D14; pkg/spec/presets/README.md is the
+# normative list).
+# Promise: a Nix dev shell's compiler and build settings reach the run; its temporary folder, scripts and derivation
+# attributes do not.
+#
+# Use it BESIDE tego/no-secrets, whose names it does not repeat: extends: [tego/no-secrets, tego/nix-dev-shell]. Alone it makes
+# the environment an allow-list of these 29 names without PATH, and compile says so (env.pass must include PATH). It sets only
+# env.pass. The names are the ones a dev shell's compiler, linker and pkg-config wrappers and build tools read (measured on
+# NixOS 26.11: in `nix develop` a pkg-config build fails "Package zlib was not found" and a plain `gcc z.c -lz` fails to find
+# zlib.h without them); none is credential-shaped, and each is passed for the reason on its line. The values are the shell's
+# own: whatever the launcher's environment holds for them reaches the programs the agent starts, which the agent could set
+# for its own children anyway; the exec allow-list still decides what starts.
+#
+# Through sudo (the root tiers, Plus and Max) the shell's variables are gone before Tego starts: sudo clears the environment
+# (env_reset). Start the run with `sudo -E` or name the variables in sudo's env_keep; compile warns of it (dev-shell-sudo).
+#
+# Deliberately NOT passed, and not to be added by a later revision without a review (envPassReviewed):
+#   TMPDIR TMP TEMP TEMPDIR: they point into /tmp/nix-shell.*, which the run cannot write, and passing them makes gcc stop
+#     ("Cannot create temporary file in /tmp/nix-shell.XXXX/"). The contract sets a writable temporary folder itself:
+#     fs.write: [./.tego/tmp/] and env.set: {TMPDIR: "${TEGO_PROJECT_DIR}/.tego/tmp"}, an ABSOLUTE path (Nix refuses a
+#     relative one: "not an absolute path").
+#   shellHook, buildPhase: whole script texts the flake's author wrote; no compiler reads them.
+#   out, outputs, NIX_BUILD_TOP, NIX_GCROOT: paths of a derivation build; nothing in a run should write there.
+#   builder, stdenv, shell, system, name, phases, patches, cmakeFlags, mesonFlags, configureFlags, doCheck, doInstallCheck,
+#     dontAddDisableDepTrack, strictDeps, __structuredAttrs, preferLocalBuild, allowSubstitutes, buildInputs,
+#     nativeBuildInputs, propagatedBuildInputs, propagatedNativeBuildInputs and the deps* attributes: the derivation's own
+#     attributes, read only by stdenv's phase functions, which a run does not have.
+#   HOST_PATH: the search path of patchShebangs, a phase function. NIX_CC, NIX_BINTOOLS: the wrappers' own store paths, read
+#     by setup hooks. NIX_STORE: read by Nix's own scripts; a contract that runs Nix commands names what they need.
+# Not in revision 1, so nobody reads the list as complete: cross shells (*_TARGET_BUILD_*, *_FOR_BUILD, other triples such as
+# x86_64_unknown_linux_musl), PYTHONPATH (not needed with python3.withPackages; a shell that puts Python packages in
+# buildInputs needs it, and the contract passes it), NODE_PATH, RUSTFLAGS, NIX_RUSTFLAGS. The two architectures' wrapper names
+# are listed by name because env.pass takes no pattern; a name for an absent architecture passes nothing.
+#
+# Frozen once released: a change is a new revision (v2/nix-dev-shell.yaml), never an edit of this file.
+env:
+  pass:
+    - NIX_CFLAGS_COMPILE  # the cc wrapper adds the shell's include folders from it (measured: zlib.h: No such file or directory without it)
+    - NIX_LDFLAGS  # the shell's library folders at link time (measured: cannot find -lz)
+    - NIX_CC_WRAPPER_TARGET_HOST_x86_64_unknown_linux_gnu  # the cc wrapper's role switch on x86_64: without it the wrapper ignores NIX_CFLAGS_COMPILE (measured)
+    - NIX_BINTOOLS_WRAPPER_TARGET_HOST_x86_64_unknown_linux_gnu  # the same switch for the ld wrapper, for a build that calls ld itself (not measured as needed; same role)
+    - NIX_PKG_CONFIG_WRAPPER_TARGET_HOST_x86_64_unknown_linux_gnu  # the same switch for the pkg-config wrapper (not measured as needed; same role)
+    - NIX_CC_WRAPPER_TARGET_HOST_aarch64_unknown_linux_gnu  # the cc wrapper's role switch on aarch64, the flake's second system
+    - NIX_BINTOOLS_WRAPPER_TARGET_HOST_aarch64_unknown_linux_gnu  # the ld wrapper's role switch on aarch64
+    - NIX_PKG_CONFIG_WRAPPER_TARGET_HOST_aarch64_unknown_linux_gnu  # the pkg-config wrapper's role switch on aarch64
+    - PKG_CONFIG_PATH  # where pkg-config finds the shell's libraries (measured: Package zlib was not found)
+    - PKG_CONFIG  # the name of the shell's pkg-config, which configure and meson read
+    - NIX_HARDENING_ENABLE  # the hardening flags the cc wrapper adds (fortify, stack protector, PIE): without it the build in the run is less hardened than the same build outside
+    - NIX_ENFORCE_NO_NATIVE  # the wrapper strips -march=native as it does outside: the same build
+    - CC  # make, configure, meson and Rust's cc crate pick their C compiler by it (a tool name on the shell's PATH)
+    - CXX  # the same, the C++ compiler
+    - LD  # the same, the linker
+    - AR  # the same, the archiver
+    - AS  # the same, the assembler
+    - NM  # the same, nm
+    - RANLIB  # the same, ranlib
+    - STRIP  # the same, strip
+    - OBJCOPY  # the same, objcopy
+    - OBJDUMP  # the same, objdump
+    - READELF  # the same, readelf
+    - SIZE  # the same, size
+    - STRINGS  # the same, strings
+    - CONFIG_SHELL  # the shell configure scripts re-run themselves with (a store path)
+    - NIX_BUILD_CORES  # the build's parallelism
+    - SOURCE_DATE_EPOCH  # reproducible timestamps, as outside
+    - IN_NIX_SHELL  # direnv, prompts and nix tell a dev shell by it

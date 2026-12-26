@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -12,47 +12,13 @@ import (
 	"testing"
 )
 
-// fakeUserManager puts a systemctl and a systemd-run on PATH that behave like a user manager holding a failed transient
-// unit: while the file "failed" exists, systemd-run refuses the name as systemd does ("already loaded or has a fragment
-// file"), and `systemctl --user reset-failed tego-dashboard` removes it. Every systemctl call is written to calls.
-// state is what `is-failed` prints.
+// fakeUserManager is managerStandIn whose unit prints link, with a failed unit left over when failed is set.
 func fakeUserManager(t *testing.T, link string, failed bool) (calls string) {
 	t.Helper()
-	dir := t.TempDir()
-	calls = filepath.Join(dir, "calls")
-	flag := filepath.Join(dir, "failed")
+	dir, calls := managerStandIn(t, "printf '%s\\n' '"+link+"'\n"+whileActive)
 	if failed {
-		if err := os.WriteFile(flag, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		touch(t, filepath.Join(dir, "failed"))
 	}
-	bin := filepath.Join(dir, "bin")
-	if err := os.Mkdir(bin, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	scripts := map[string]string{
-		"systemctl": `echo "$*" >> '` + calls + `'
-case "$*" in
-*reset-failed*tego-dashboard*) rm -f '` + flag + `' ;;
-*is-failed*) if [ -e '` + flag + `' ]; then echo failed; exit 0; else echo inactive; exit 1; fi ;;
-*is-active*) if [ -e '` + flag + `' ]; then echo failed; else echo inactive; fi; exit 3 ;;
-esac
-exit 0
-`,
-		"systemd-run": `echo "systemd-run $*" >> '` + calls + `'
-if [ -e '` + flag + `' ]; then
-	echo "Failed to start transient service unit: Unit tego-dashboard.service was already loaded or has a fragment file." >&2
-	exit 1
-fi
-printf '%s\n' '` + link + `'
-`,
-	}
-	for name, text := range scripts {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+text), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	return calls
 }
 
@@ -148,7 +114,7 @@ func TestDoctorSaysWhenTheDashboardUnitFailed(t *testing.T) {
 		t.Skip("root has no user manager to ask")
 	}
 	fakeUserManager(t, "unused", true)
-	c := checkDashboardUnit()
+	c := checkDashboardUnit(t.TempDir())
 	if c == nil || !c.Failed || c.Fix == "" || !strings.HasPrefix(c.Fix, "tego dashboard") {
 		t.Fatalf("check = %+v", c)
 	}
@@ -160,7 +126,7 @@ func TestDoctorSaysWhenTheDashboardUnitFailed(t *testing.T) {
 		t.Errorf("line %q", got)
 	}
 	fakeUserManager(t, "unused", false)
-	if c := checkDashboardUnit(); c != nil {
+	if c := checkDashboardUnit(t.TempDir()); c != nil {
 		t.Errorf("a dashboard that did not fail is reported: %+v", c)
 	}
 }

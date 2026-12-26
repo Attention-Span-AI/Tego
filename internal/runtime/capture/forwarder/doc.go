@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package forwarder runs the plaintext localhost forwarder for agents with bundled TLS (Claude Code,
 // Codex, uv Pythons): one loopback listener per declared models[] entry, each bound to one upstream,
@@ -25,6 +25,11 @@
 // each request reads the run's route overlay (internal/modelroutes) and goes to the route a person put in force, with
 // Host, SNI and certificate verification the route's, and its line names the route it took. The agent never chooses:
 // it keeps calling the same listener, and the overlay is in the run directory it cannot write.
+//
+// A panic in a request's handler (ServeHTTP's refuseOnPanic) or in either direction of a tunnel (guardedPump) ends
+// that connection or tunnel: it is counted as a gap why=malformed and logged with its stack. Other goroutines of the
+// package (the ask worker, the transport's body reads) have no such recover. net/http parses the
+// request line, the header block and chunked bodies; the parsers this package owns have fuzz targets.
 //
 // It applies the compiled proxy request, tunnel and upgrade policy before upstream delivery, including
 // configured request holds. Direct connections that bypass its base-URL variable still depend on the

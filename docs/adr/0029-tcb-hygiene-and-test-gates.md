@@ -128,6 +128,14 @@ go1.27.3 that Tego's code reaches, GO-2026-6859 (net/http: an HTTP/1 server can 
 `Connection: close` while the handler writes headers on another goroutine), fixed in go1.27.4. No module requirement
 moves: the same scan found no vulnerability in a required module. Step 1's rule holds as amended on 2026-10-24.
 
+*Amended 2026-12-25 (toolchain patch release):* go.mod's toolchain, every workflow's `GO_VERSION` and the container
+example's `golang` image move from go1.27.4 to go1.27.5. govulncheck found six standard-library vulnerabilities in
+go1.27.4 that Tego's code reaches, all fixed in go1.27.5: `encoding/json`'s decoder (GO-2026-7038), net/http's client and
+its HTTP/2 (GO-2026-7049, -7051 and -7052) and the form parsing of the dashboard (GO-2026-7037 and -7039). Two of them
+are also in golang.org/x/net before v0.64.0, which Tego requires and does not call there; it moves to v0.64.0, and
+golang.org/x/sys to v0.50.0 with it, so that a scan of the modules is clean as well. The container's Debian base moves to that day's image. Step 1's rule holds as
+amended on 2026-10-24.
+
 *Amended 2026-10-24 (ADR 0061):* the 2026-10-05 note's correction of fact under (4) names an allowlist of
 internal/runtime/reason and internal/adapters. internal/runtime/reason is removed: the reason file it was kept for is
 `pkg/spec/reason`, live code. The other two stay placeholders.

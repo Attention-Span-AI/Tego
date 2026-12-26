@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -14,6 +14,7 @@ import (
 // Binary discovery must preserve a failed stat instead of treating it as a
 // missing install. Otherwise a write grant is admitted with no target to compare.
 func TestCompileRefusesUnknownBinaryDiscovery(t *testing.T) {
+	t.Parallel()
 	for _, source := range []string{"running", "PATH", "install", "beside running"} {
 		t.Run(source, func(t *testing.T) {
 			f := newFixture(t)
@@ -52,6 +53,7 @@ func TestCompileRefusesUnknownBinaryDiscovery(t *testing.T) {
 }
 
 func TestCompileAllowsAbsentBinaryCandidates(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	plain := filepath.Join(f.root, "not-a-directory")
 	f.file(plain, "plain", 0o644)
@@ -64,6 +66,7 @@ func TestCompileAllowsAbsentBinaryCandidates(t *testing.T) {
 }
 
 func TestCompileRefusesUnsearchableInstall(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Log("root can search mode-000 directories; ELOOP discovery cases cover this refusal for root")
 		return
@@ -173,5 +176,51 @@ func TestCompileIgnoresHiddenHardLinkFilesystemMounts(t *testing.T) {
 		if err != nil {
 			t.Errorf("fs.%s on another filesystem was refused because of a hidden binary-device mount: %v\n%s", field, err, render(ds))
 		}
+	}
+}
+
+// TestRootOnlyLinkedBinaryRefusesAnAdoption: a tego binary only root may write, with a second hard link (an optimised Nix
+// store's), refuses a write entry on its file system when the agent may gain root's ids, and the error says why: an
+// adopted program can, through a setuid program, and the file system lets root's changes through. It never says the
+// agent is not root. An agent of another uid that tego starts cannot, and the entry compiles.
+func TestRootOnlyLinkedBinaryRefusesAnAdoption(t *testing.T) {
+	agent := os.Getuid()
+	if agent == 0 {
+		agent = 1000 // an agent of another uid than root's, as a root launcher drops to
+	}
+	f := newFixture(t)
+	exe := filepath.Join(ownInstall(f), "tego")
+	old := statOwnFile
+	statOwnFile = func(p string, st *unix.Stat_t) error {
+		err := old(p, st)
+		if err == nil && p == exe {
+			st.Uid, st.Mode, st.Nlink = 0, unix.S_IFREG|0o755, 2 // a store file of root's, optimised into two names
+		}
+		return err
+	}
+	t.Cleanup(func() { statOwnFile = old })
+	entry := filepath.Join(f.project, "out")
+	mkdir(t, entry)
+	body := writeSection(entry)
+	_, ds, err := Compile(f.load(body), f.machine, f.opts(WithOwnBinaries(exe), WithMountInfo(""), withInstallDirs(), WithOwnerUID(agent), WithAdoption())...)
+	refused := false
+	for _, d := range ds {
+		if d.IsError() && d.Code == CodeContradiction && strings.Contains(d.Message, exe+" has 2 hard links") {
+			refused = true
+			for _, w := range []string{"an adopted program can gain root's ids through a setuid program", "this file system lets root's changes through"} {
+				if !strings.Contains(d.Message, w) {
+					t.Errorf("the refusal must say why the file counts (%q):\n%s", w, d.Message)
+				}
+			}
+			if strings.Contains(d.Message+d.Fix, "while the agent is not root") {
+				t.Errorf("the refusal must not say the agent is not root:\n%s\n%s", d.Message, d.Fix)
+			}
+		}
+	}
+	if err == nil || !refused {
+		t.Fatalf("an adoption's write entry on the file system of a root-only binary with two names compiled (error %v)\n%s", err, render(ds))
+	}
+	if _, ds, err := Compile(f.load(body), f.machine, f.opts(WithOwnBinaries(exe), WithMountInfo(""), withInstallDirs(), WithOwnerUID(agent))...); err != nil {
+		t.Fatalf("a run's write entry beside a root-only binary refused, though its agent cannot gain root's ids: %v\n%s", err, render(ds))
 	}
 }

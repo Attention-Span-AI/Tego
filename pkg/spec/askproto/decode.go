@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package askproto
 
@@ -49,6 +49,8 @@ func DecodeCommand(data []byte) (Command, error) {
 			err = json.Unmarshal(value, &c.Alternate)
 		case "via":
 			err = json.Unmarshal(value, &c.Via)
+		case "all":
+			err = json.Unmarshal(value, &c.All)
 		default:
 			return Command{}, ErrProtocol
 		}
@@ -68,15 +70,26 @@ func DecodeCommand(data []byte) (Command, error) {
 	}
 	switch c.Action {
 	case ActionList:
-		if seen["ask_id"] || seen["approve"] || seen["remember"] || seen["alternate"] || seen["via"] {
+		if seen["ask_id"] || seen["approve"] || seen["remember"] || seen["alternate"] || seen["via"] || seen["all"] {
 			return Command{}, ErrProtocol
 		}
 	case ActionDetail:
-		if !ValidID(c.AskID) || c.Approve != nil || c.Remember != nil || c.Alternate != nil || seen["via"] {
+		if !ValidID(c.AskID) || c.Approve != nil || c.Remember != nil || c.Alternate != nil || seen["via"] || seen["all"] {
+			return Command{}, ErrProtocol
+		}
+	case ActionStanding:
+		if seen["ask_id"] || seen["approve"] || seen["remember"] || seen["alternate"] || seen["via"] || seen["all"] {
+			return Command{}, ErrProtocol
+		}
+	case ActionForget:
+		// One answer by its id, or all of them: never both and never neither. all is only ever true.
+		byID, all := seen["ask_id"], c.All != nil
+		if byID == all || (byID && !ValidID(c.AskID)) || (all && !*c.All) || c.Approve != nil || c.Remember != nil || c.Alternate != nil ||
+			!ValidVia(c.Via) || (seen["via"] && c.Via == "") {
 			return Command{}, ErrProtocol
 		}
 	case ActionAnswer:
-		if !ValidID(c.AskID) || c.Approve == nil || !ValidVia(c.Via) || (seen["via"] && c.Via == "") {
+		if !ValidID(c.AskID) || c.Approve == nil || !ValidVia(c.Via) || (seen["via"] && c.Via == "") || seen["all"] {
 			return Command{}, ErrProtocol
 		}
 		// An alternate is never an approval of the target, and is a path that can be one at all.
@@ -117,6 +130,8 @@ func DecodeResponse(data []byte) (Response, error) {
 			return r, ErrStandingFull
 		case CodeStandingBusy:
 			return r, ErrStandingBusy
+		case CodeNotStanding:
+			return r, ErrNotStanding
 		case CodeNoAlternate:
 			return r, ErrNoAlternate
 		case CodeBadAlternate:
@@ -149,6 +164,8 @@ func Code(err error) string {
 		return CodeStandingFull
 	case errors.Is(err, ErrStandingBusy):
 		return CodeStandingBusy
+	case errors.Is(err, ErrNotStanding):
+		return CodeNotStanding
 	case errors.Is(err, ErrNoAlternate):
 		return CodeNoAlternate
 	case errors.Is(err, ErrBadAlternate):

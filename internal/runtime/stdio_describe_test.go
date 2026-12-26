@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -9,13 +9,14 @@ import (
 	"testing"
 
 	"github.com/attention-span-ai/tego/internal/runtime/source"
+	"github.com/attention-span-ai/tego/internal/testutil"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
 
 // The stdio ledger record says what the agent's streams were wired to, so each kind must read as itself:
 // a file read as a pipe would hide where output went.
 func TestDescribeFDKinds(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.SunPathDir(t, "fd-", len("/s"))
 	reg, err := os.Create(filepath.Join(dir, "out.log"))
 	if err != nil {
 		t.Fatal(err)

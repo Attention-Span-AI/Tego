@@ -1,0 +1,32 @@
+exit=1
+stdout:
+RUN       r-3f9c2a1b-0dllq06ts7400-k7m2pq
+AGENT     retriever
+RUNS      1
+CONTRACT  e7b0e5d31576 now, 7a7a7a7a7a7a at the run — changed
+ACTIONS   32
+
+SECTION  RULE                  DECLARED  ALLOW  ASK  REFUSED  OBSERVED  ALTERNATE
+fs       fs.deny_read[~/.ssh]  no        0      0    1        0         0
+fs       fs.read[.]            no        6      0    0        0         0
+fs       fs.watch[./config]    yes       0      0    0        0         0
+fs       fs.write[./out]       yes       10     0    0        0         0
+net      models[anthropic]     yes       1      0    0        0         0
+net      net[api.github.com]   no        1      0    0        0         0
+exec     exec[cat]             no        1      0    0        0         0
+exec     exec[gh]              no        1      0    0        0         0
+exec     exec[git]             no        2      0    0        0         0
+exec     exec[jq]              yes       0      0    0        0         0
+exec     exec[node]            no        1      0    0        0         0
+exec     exec[python3.12]      no        2      0    0        0         0
+exec     exec[rg]              no        3      0    0        0         0
+mcp      mcp[fs]               yes       3      0    0        0         0
+mcp      mcp[postgres]         yes       0      0    0        0         0
+
+declared, never used: exec[jq], fs.watch[./config]
+unused mcp servers: mcp[postgres]
+gaps: capture/no-openssl x1 (in /usr/bin/gh); record/channel-full x1 (12 events lost)
+in words: 1 gap in the record (counts are a minimum, 12 events lost); token counts may be low (1 capture gap)
+gap kinds: events lost, the pipeline fell behind (channel-full); a program whose TLS library capture could not find (no-openssl)
+
+stderr:

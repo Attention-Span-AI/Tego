@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -142,7 +142,7 @@ func TestSavedLoginOrdinaryLayouts(t *testing.T) {
 				}
 			}
 			t.Chdir(f.Home)
-			code, out, errs := runGuide(t, "2\n2\nsk-layout\n1\n1\n1\n")
+			code, out, errs := runGuide(t, "2\n1\n\n2\nsk-layout\n")
 			if code != 0 || !strings.Contains(out, "Ready") || strings.Contains(out, "Couldn't save") {
 				t.Fatalf("guide: %d %s %s", code, out, errs)
 			}
@@ -159,7 +159,7 @@ func TestSavedLoginOrdinaryLayouts(t *testing.T) {
 			if err := log.Close(); err != nil {
 				t.Fatal(err)
 			}
-			code, out, errs = runGuide(t, "1\n1\n1\n1\n1\n")
+			code, out, errs = runGuide(t, "1\n\n2\n") // others can write group-writable's list of projects, so it is asked to overwrite
 			if code != 0 || !strings.Contains(out, "Ready") {
 				t.Fatalf("replace rules: %d %s %s", code, out, errs)
 			}
@@ -209,7 +209,7 @@ func TestGuideContinuesAfterUnsafeLoginFile(t *testing.T) {
 				t.Fatalf("unsafe read: %v %s", got, &diag)
 			}
 			t.Chdir(f.Home)
-			code, out, errs := runGuide(t, "2\n2\nsk-session\n1\n1\n1\n")
+			code, out, errs := runGuide(t, "2\n1\n\n2\nsk-session\n")
 			if code != 0 || !strings.Contains(out, "Ready") || !strings.Contains(out, "Couldn't save the login") || os.Getenv("ANTHROPIC_API_KEY") != "sk-session" {
 				t.Fatalf("guide lost session login or stopped: %d %s %s", code, out, errs)
 			}

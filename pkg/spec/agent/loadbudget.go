@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -180,12 +180,13 @@ func (b *loadBudget) diagnostic(p Pos, code, message string) bool {
 	return true
 }
 
-func (l *loader) resolveBounded(name string) resolvedProfile {
+// resolve is the profile name as the loader's source serves it to who, within the budget's bytes when there is one.
+func (l *loader) resolve(name string, who Asker) resolvedProfile {
 	if l.budget == nil {
-		return resolveProfile(l.profiles, name)
+		return resolveProfile(context.Background(), l.profiles, name, -1, who)
 	}
 	max := min(int64(MaxContractSize), l.budget.left.SourceBytes)
-	r := resolveProfileBounded(l.budget.ctx, l.profiles, name, max)
+	r := resolveProfile(l.budget.ctx, l.profiles, name, max, who)
 	if r.err == nil && !l.budget.input(r.path, len(r.data)) {
 		r.err = l.budget.err
 	}

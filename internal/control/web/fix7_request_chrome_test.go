@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
@@ -34,66 +34,24 @@ type axBanner struct {
 // reachable.
 func bannerAX(t *testing.T, c *cdp, tb *tab, cut string) axBanner {
 	t.Helper()
-	c.call(t, tb.session, "DOM.enable", map[string]any{})
-	c.call(t, tb.session, "Accessibility.enable", map[string]any{})
-	var doc struct{ Root struct{ NodeID int } }
-	if err := json.Unmarshal(c.call(t, tb.session, "DOM.getDocument", map[string]any{"depth": 0}), &doc); err != nil {
-		t.Fatal(err)
-	}
-	var found struct{ NodeID int }
-	if err := json.Unmarshal(c.call(t, tb.session, "DOM.querySelector", map[string]any{"nodeId": doc.Root.NodeID, "selector": "#ask-banner"}), &found); err != nil || found.NodeID == 0 {
-		t.Fatalf("no banner in the DOM: %v", err)
-	}
-	var described struct{ Node struct{ BackendNodeID int } }
-	if err := json.Unmarshal(c.call(t, tb.session, "DOM.describeNode", map[string]any{"nodeId": found.NodeID}), &described); err != nil {
-		t.Fatal(err)
-	}
-	raw := c.call(t, tb.session, "Accessibility.getFullAXTree", map[string]any{})
-	var generic struct {
-		Nodes []struct {
-			NodeID           string
-			BackendDOMNodeID int
-			Ignored          bool
-			Role             struct{ Value string }
-			Name             struct{ Value string }
-			ChildIDs         []string
-		}
-	}
-	if err := json.Unmarshal(raw, &generic); err != nil {
-		t.Fatal(err)
-	}
-	byID := map[string]int{}
-	for i, n := range generic.Nodes {
-		byID[n.NodeID] = i
+	id, ok := domBackendID(t, c, tb, "#ask-banner")
+	if !ok {
+		t.Fatal("no banner in the DOM")
 	}
 	var out axBanner
-	var walk func(id string, seen map[string]bool)
-	walk = func(id string, seen map[string]bool) {
-		i, ok := byID[id]
-		if !ok || seen[id] {
-			return
-		}
-		seen[id] = true
-		n := generic.Nodes[i]
-		// An ignored node is not reachable, and neither is anything beneath a hidden one: its children are ignored
-		// too, so keep walking through ignored generic wrappers only.
+	// An ignored node is not reachable, and neither is anything beneath a hidden one: its children are ignored too, so
+	// keep walking through ignored generic wrappers only.
+	readAX(t, tb).Walk(id, func(n axNode, _ int) bool {
 		if !n.Ignored {
-			if n.Role.Value == "button" && n.Name.Value == "Allow once" {
+			if n.Role == "button" && strings.HasPrefix(n.Name, "Allow once") {
 				out.Allow = true
 			}
-			if n.Role.Value == "StaticText" && strings.Contains(n.Name.Value, "…") && strings.Contains(cut, n.Name.Value) {
+			if n.Role == "StaticText" && strings.Contains(n.Name, "…") && strings.Contains(cut, n.Name) {
 				out.Cut = true
 			}
 		}
-		for _, child := range n.ChildIDs {
-			walk(child, seen)
-		}
-	}
-	for _, n := range generic.Nodes {
-		if n.BackendDOMNodeID == described.Node.BackendNodeID {
-			walk(n.NodeID, map[string]bool{})
-		}
-	}
+		return true
+	})
 	return out
 }
 
@@ -140,6 +98,15 @@ func TestFix7SafeAnswerNeedsNoStyleSheetInChrome(t *testing.T) {
 					}
 					for _, page := range []string{"/runs", "/", "/approvals"} {
 						c.call(t, tb.session, "Page.navigate", map[string]any{"url": a1URL(addr, page)})
+						if page == "/approvals" {
+							// Approvals has no banner. Its queue row has the answers only beside the phone sentence when that is
+							// whole, in the markup itself: no style sheet decides it.
+							tb.until(t, "queue", `document.readyState==='complete'&&!!document.querySelector('.approval-queue')`)
+							if got := tb.eval(t, `!!document.querySelector('.ap-row-act')`); got != fmt.Sprint(!v.Phone.Long) {
+								t.Errorf("%s /approvals (%s, %d px): the row's answers are %s in the markup, but its phone sentence is LONG %v", tc.Name, sheets, width, got, v.Phone.Long)
+							}
+							continue
+						}
 						tb.until(t, "banner", `document.readyState==='complete'&&!!document.querySelector('#ask-banner')`)
 						var seen struct {
 							Banner, Allow, Long bool
@@ -149,7 +116,7 @@ func TestFix7SafeAnswerNeedsNoStyleSheetInChrome(t *testing.T) {
 						if err := json.Unmarshal([]byte(tb.eval(t, quickBesideLongProbe)), &seen); err != nil {
 							t.Fatal(err)
 						}
-						ax := bannerAX(t, c, tb, v.Phone.Target+" "+v.Wide.Target)
+						ax := bannerAX(t, c, tb, v.Band.Target+" "+v.Wide.Target)
 						where := fmt.Sprintf("%s %s (%s, %d px)", tc.Name, page, sheets, width)
 						if !seen.Banner {
 							t.Errorf("%s: no banner", where)
@@ -170,7 +137,7 @@ func TestFix7SafeAnswerNeedsNoStyleSheetInChrome(t *testing.T) {
 							// The sentence of the width's form decides: FULL has the answers, LONG has none.
 							form := v.Wide
 							if phone {
-								form = v.Phone
+								form = v.Band
 							}
 							if seen.Allow == form.Long || ax.Allow == form.Long {
 								t.Errorf("%s: LONG %v but Allow once is %v in the DOM and %v for assistive technology", where, form.Long, seen.Allow, ax.Allow)
@@ -178,7 +145,7 @@ func TestFix7SafeAnswerNeedsNoStyleSheetInChrome(t *testing.T) {
 							if form.Long && !seen.Long && (phone || page != "/approvals") {
 								t.Errorf("%s: the LONG form is not visible", where)
 							}
-							if phone && v.Phone.Long && !v.Wide.Long && !ax.Cut {
+							if phone && v.Band.Long && !v.Wide.Long && !ax.Cut {
 								t.Errorf("%s: the phone sentence is not in the accessibility tree", where)
 							}
 						default:
@@ -187,7 +154,7 @@ func TestFix7SafeAnswerNeedsNoStyleSheetInChrome(t *testing.T) {
 							if seen.Allow == v.Wide.Long || ax.Allow == v.Wide.Long {
 								t.Errorf("%s: wide LONG %v but Allow once is %v in the DOM and %v for assistive technology", where, v.Wide.Long, seen.Allow, ax.Allow)
 							}
-							if v.Phone.Long && !v.Wide.Long && seen.Long {
+							if v.Band.Long && !v.Wide.Long && seen.Long {
 								t.Errorf("%s: the phone's cut sentence shows without phone.css beside the answers", where)
 							}
 						}

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -15,11 +15,11 @@ import (
 // by "cancelled") reads "Withdrawn: a live block now refuses this" in the line words, the Approvals list and
 // the run page's Highlights, never "denied by cancelled".
 func TestWithdrawnAskWording(t *testing.T) {
-	got := capFirst(answerPhrase(false, "ask-unavailable", linewords.WithdrawnBy, 2.5))
+	got := capFirst(answerPhrase(false, "ask-unavailable", linewords.WithdrawnBy, 2.5, ""))
 	if !strings.HasPrefix(got, linewords.Withdrawn) || strings.Contains(got, "by cancelled") {
 		t.Errorf("answerPhrase of a withdrawn ask = %q, want it to start %q", got, linewords.Withdrawn)
 	}
-	if got := answerPhrase(false, "", "uid:1000 pid:1 dashboard", 1); !strings.HasPrefix(got, "denied by ") {
+	if got := answerPhrase(false, "", "uid:1000 pid:1 dashboard", 1, ""); !strings.HasPrefix(got, "denied by ") {
 		t.Errorf("a person's denial changed: %q", got)
 	}
 

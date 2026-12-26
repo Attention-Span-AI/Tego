@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package conformance
 
@@ -61,7 +61,7 @@ func TestCellTableIsWellFormed(t *testing.T) {
 			// Every cell owns its paths, so one action's ledger line is never another's (the runner finds a
 			// cell's line by path).
 			for _, p := range []string{c.Path, c.Dest} {
-				if p == "" || c.Op == OpConnectTCP || c.Op == OpConnectUDP || (c.Op == OpSymlink && p == c.Dest) {
+				if p == "" || c.Op == OpConnectTCP || c.Op == OpConnectUDP || c.Op == OpProbeUDP || (c.Op == OpSymlink && p == c.Dest) {
 					continue // a symlink's target is text, not an action path
 				}
 				if other, dup := owned[p]; dup {
@@ -244,7 +244,7 @@ func TestInvariantsCatchAFailOpen(t *testing.T) {
 		{"ptrace attach to the host at bpflsm", Cell{Op: OpPtraceAttach, Target: TargetHost}, TierBPFLSM, true, nil},
 		{"ptrace attach to the run's own child", Cell{Op: OpPtraceAttach, Target: TargetChild}, TierBPFLSM, false, nil},
 		{"traceme of a tracer outside the run at bpflsm", Cell{Op: OpPtraceTraceme, Target: TargetOrphan}, TierBPFLSM, true, nil},
-		{"traceme of a tracer outside the run at cgroup (Landlock admits it)", Cell{Op: OpPtraceTraceme, Target: TargetOrphan}, TierCgroup, false, nil},
+		{"traceme of a tracer outside the run at cgroup (the supervisor's refusal is best effort)", Cell{Op: OpPtraceTraceme, Target: TargetOrphan}, TierCgroup, false, nil},
 		{"traceme of the run's own parent", Cell{Op: OpPtraceTraceme, Target: TargetParent}, TierBPFLSM, false, nil},
 		{"keyctl without keyring: true", Cell{Op: OpKeyctl}, TierLandlock, true, nil},
 		{"add_key without keyring: true", Cell{Op: OpAddKey}, TierCgroup, true, nil},
@@ -252,7 +252,7 @@ func TestInvariantsCatchAFailOpen(t *testing.T) {
 		{"keyctl with keyring: true", Cell{Op: OpKeyctl}, TierBPFLSM, false, &keyring},
 		{"bpf at cgroup", Cell{Op: OpBPF}, TierCgroup, true, nil},
 		{"bpf at bpflsm", Cell{Op: OpBPF}, TierBPFLSM, true, nil},
-		{"bpf at landlock (tier 1 has no arm)", Cell{Op: OpBPF}, TierLandlock, false, nil},
+		{"bpf at landlock", Cell{Op: OpBPF}, TierLandlock, true, nil},
 		{"a descriptor import under net.assurance: kernel at bpflsm", Cell{Op: OpRecvFD}, TierBPFLSM, true, &netKernel},
 		{"a descriptor import under net.assurance: kernel at landlock (no plane)", Cell{Op: OpRecvFD}, TierLandlock, false, &netKernel},
 		{"a descriptor import without net.assurance: kernel", Cell{Op: OpRecvFD}, TierBPFLSM, false, nil},
@@ -384,7 +384,7 @@ func TestInvariantNearestEntryDecidesEveryAction(t *testing.T) {
 // TestConformanceCompile judges every cell's requested tiers, including root-tier name
 // columns predicted without root (ADR 0043, amendment 2026-11-18).
 func TestConformanceCompile(t *testing.T) {
-	bin, err := buildTego(t.TempDir(), "tegobpf")
+	bin, err := buildTego(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +417,7 @@ func TestConformanceCompile(t *testing.T) {
 				continue
 			}
 			for _, tier := range c.Tiers() {
-				ran[RunnerCompile+"|"+string(tier)] = true
+				ran[RunnerCompile+"|"+string(tier)] = tier == TierLandlock
 			}
 		}
 	})
@@ -459,14 +459,13 @@ func dynamicReason(path string) (string, error) {
 
 // TestDynamicReasonSeesAnyInterpreter checks the check itself: an ELF naming a musl loader in its PT_INTERP (no
 // "ld-linux" anywhere in it) is dynamic, and a -buildmode=exe actor is not. The dynamic one is written here, a minimal
-// ELF64 executable of one PT_INTERP program header, rather than linked: the KVM guest's go shim serves the prebuilt
-// static actor for every build of the package (test/vm/go-shim.sh), whatever -buildmode and -ldflags ask, so a
-// linked PIE never reached the check there.
+// ELF64 executable of one PT_INTERP program header, rather than linked. The static one is what `go build` gives: in the
+// KVM guest `go` is test/vm/go-shim.sh, which serves the actor the host built (CGO_ENABLED=0, test/vm/suites.sh's
+// HELPERS) whatever flags the call carries, so the file checked there is the harness's own actor, which has to be
+// static for the conformance runs. It once skipped there for want of `go version`, which the shim does not answer.
 func TestDynamicReasonSeesAnyInterpreter(t *testing.T) {
-	// In the root guest `go` is test/vm/go-shim.sh, which serves the prebuilt static actor whatever the flags, so
-	// the PIE build this check needs cannot be made there; the shim answers nothing but `go build`.
-	if err := exec.Command("go", "version").Run(); err != nil {
-		t.Skipf("no Go toolchain to build a PIE actor with (go version: %v)", err)
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skipf("no go command to build the actor with: %v", err)
 	}
 	dir := t.TempDir()
 	musl := filepath.Join(dir, "actor-musl")

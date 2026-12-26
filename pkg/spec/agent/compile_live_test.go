@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -191,7 +191,8 @@ func compileGolden(t *testing.T, c goldenContract, home, bin string, subst *stri
 	}
 	rt, ds, err := Compile(ct, machine, WithCwd(filepath.Dir(c.path)), WithHome(home), WithPATH(bin), WithMountInfo(""),
 		WithResolver(goldenResolver{}), WithTiers(backend.Tiers()...), WithChainAnchor(filepath.Join(home, ".tego", "chain.log")),
-		withHostSocketProbe("", 4242), WithClock(func() time.Time { return time.Unix(1_700_000_000, 0).UTC() }))
+		withHostSocketProbe("", 4242), withNSSwitch(filepath.Join(repoRoot, "pkg", "spec", "agent", "testdata", "nsswitch.conf")),
+		WithClock(func() time.Time { return time.Unix(1_700_000_000, 0).UTC() }))
 	ds = onGoldensHost(t, c.name, ct, ds)
 	var b strings.Builder
 	b.WriteString("load:\n" + render(loadDs) + "compile:\n" + render(ds))
@@ -216,7 +217,8 @@ func compileGolden(t *testing.T, c goldenContract, home, bin string, subst *stri
 			}
 		}
 		cp.ExecCommands = nil
-		cp.AskDenyWrite = dropCheckoutAbove(cp.AskDenyWrite)
+		cp.AskDenyWrite = dropCheckoutGit(dropCheckoutAbove(cp.AskDenyWrite))
+		cp.DenyWrite = dropCheckoutGit(cp.DenyWrite)
 		raw, err := json.Marshal(struct {
 			Table        any // *RuleTable with ExecCommands, whose matchers are funcs, set nil above
 			ExecCommands any // []ExecCommandEntry with the tool rows and their matchers taken out above
@@ -301,17 +303,32 @@ func dropCheckoutAbove(rows []FSRule) []FSRule {
 	return out
 }
 
+// dropCheckoutGit drops the built-in deny_write rows that hold the names git's search for a repository reads, .git and
+// HEAD, not there, at a write entry's root or the working folder inside a repository and the folders above them: the
+// repository is the checkout the tests run in, which a plain clone and CI are and the public cut's tree is not, so a
+// golden that kept them would hold in some places only. An emptied list is nil.
+func dropCheckoutGit(rows []FSRule) []FSRule {
+	var out []FSRule
+	for _, r := range rows {
+		if r.BuiltIn && r.Missing && (filepath.Base(r.Path) == ".git" || filepath.Base(r.Path) == "HEAD") {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
 // goldenBin is a PATH holding a stub for every program name a contract under test runs, so no exec entry is the
 // host's: each stub is neither ELF nor a #! script, so no loader or interpreter of the host is granted from it.
 func goldenBin(t *testing.T, dir string) {
 	t.Helper()
-	for _, n := range []string{"python3", "python", "node", "npm", "npx", "git", "claude", "codex", "sh", "bash",
+	for _, n := range []string{"python3", "python", "node", "npm", "npx", "git", "claude", "codex", "pi", "sh", "bash",
 		"ls", "cat", "env", "pip", "pip3", "uv", "make", "go", "curl", "jq", "rg", "grep", "sed", "awk", "true",
 		"psql", "agent", "fixture", "tego", "sleep", "echo", "find", "head", "tail", "wc", "sort", "diff", "mkdir",
 		"rm", "cp", "mv", "touch", "chmod", "pytest", "ruff", "black", "tsc", "yarn", "pnpm", "deno", "bun", "cargo",
 		"rustc", "java", "mvn", "gradle", "docker", "kubectl", "ssh", "scp", "rsync", "wget", "tar", "gzip", "unzip",
 		"zip", "less", "more", "vim", "nano", "code", "gh", "aws", "gcloud", "az", "terraform", "helm", "openssl", "tr", "date",
-		"mcp-postgres", "seq", "locale", "locale-check"} {
+		"mcp-postgres", "seq", "locale", "locale-check", "readlink"} {
 		if err := os.WriteFile(filepath.Join(dir, n), []byte("stub\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -335,7 +352,7 @@ func goldenHome(t *testing.T, home string) {
 
 // TestLiveOffGolden is ADR 0125 R1: every contract with no live: key compiles to the table and diagnostics it
 // compiled to before the live: section existed, byte for byte, with the fixed refusal inventory subsequently
-// amended by ADR 0113 (including WSL launch and GUI servers). The golden was written at that commit
+// amended by ADR 0113 (including WSL launch and GUI servers), by the limits-unbounded finding on a contract with no process or memory cap, and by the init starter's pids of 512. The golden was written at that commit
 // (-update-live-off). It holds on any architecture: every program a contract runs is a goldenBin stub, neither ELF
 // nor a #! script, so no loader or interpreter enters a table, and the host's loader identities (ExecCommands) are
 // left out of the golden.
@@ -647,6 +664,7 @@ func TestLiveRuleNamesMatchEntries(t *testing.T) {
 // TestLiveDigestIsStable: the fence's digest is the sha256 of its kind, value and source triples in order, the same
 // on every compile, and it changes with any of them.
 func TestLiveDigestIsStable(t *testing.T) {
+	t.Parallel()
 	es := []LiveEntry{{Kind: LiveKindNet, Value: "a.example:443", Source: LiveSourceNew, Raw: "A.example:443", Pos: Pos{Line: 3}}}
 	const want = `[{"Kind":"net","Value":"a.example:443","Source":"new"}]`
 	sum := sha256.Sum256([]byte(want))
@@ -677,6 +695,7 @@ func TestLiveDigestIsStable(t *testing.T) {
 // TestHoldsFSNotificationsOnlyAdjustable: an Adjustable table keeps every fs notification with the supervisor (ADR
 // 0125 decision 6); Locked, explicit or absent, does not.
 func TestHoldsFSNotificationsOnlyAdjustable(t *testing.T) {
+	t.Parallel()
 	f := liveFixture(t)
 	for _, tc := range []struct {
 		live string
@@ -722,6 +741,7 @@ func TestLiveTierCheckMessages(t *testing.T) {
 
 // TestLiveDiagnostics: each refusal compile makes of a live: section, and the local-destination warning.
 func TestLiveDiagnostics(t *testing.T) {
+	t.Parallel()
 	f := liveFixture(t)
 	adj := func(fence string) string { return "live:\n  mode: adjustable\n  fence:\n" + fence }
 	for _, tc := range []struct {
@@ -762,8 +782,8 @@ func TestLiveDiagnostics(t *testing.T) {
 		{name: "abstract", live: adj("    net: [\"@bus\"]\n"), code: CodeLiveFenceEntry, words: []string{"the user bus"}},
 		{name: "no port", live: adj("    net: [api.stripe.com]\n"), code: CodeLiveFenceEntry, words: []string{"names no port"}},
 		{name: "range", live: adj("    net: [\"10.0.0.0/8:443\"]\n"), code: CodeLiveFenceEntry},
-		{name: "no net section", yaml: strings.Replace(liveContract(f, adj("    net: [\"api.stripe.com:443\"]\n")), "net:\n  allow: [\"api.example.com:443\"]\n", "", 1),
-			code: CodeLiveFenceEntry, words: []string{"no net: section"}},
+		{name: "open net", yaml: strings.Replace(liveContract(f, adj("    net: [\"api.stripe.com:443\"]\n")), "net:\n  allow: [\"api.example.com:443\"]\n", "net: {mode: open}\n", 1),
+			code: CodeLiveFenceEntry, words: []string{"net: {mode: open} allows every destination already"}},
 		{name: "exec relative", live: adj("    exec: [bin/tool]\n"), code: CodeLiveFenceEntry, words: []string{"not an absolute program path"}},
 		{name: "exec dir", live: adj("    exec: [" + f.bin + "/]\n"), code: CodeLiveFenceEntry},
 		{name: "exec missing", live: adj("    exec: [" + filepath.Join(f.bin, "nope") + "]\n"), code: CodeLiveFenceEntry, words: []string{"names no program file"}},
@@ -784,6 +804,12 @@ func TestLiveDiagnostics(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the fix example is true on every system", func(t *testing.T) {
+		out := render(compileLiveErr(t, f, liveContract(f, adj("    exec: [bin/tool]\n"))))
+		if strings.Contains(out, "/usr/bin/psql") || !strings.Contains(out, "command -v") {
+			t.Errorf("the fix names a path only some systems have, or not how to find the person's own:\n%s", out)
+		}
+	})
 	t.Run("in profile", func(t *testing.T) {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "p.yaml"), []byte("version: 0\nname: p\nlive: {mode: adjustable}\n"), 0o644); err != nil {
@@ -845,6 +871,7 @@ func TestLiveNetValueMatchesLiveblock(t *testing.T) {
 // entry spelled through a link is matched by where it leads, and a write entry spelled through a link onto the
 // fenced path's parent is refused like the same entry spelled directly.
 func TestLiveFenceReadLinks(t *testing.T) {
+	t.Parallel()
 	f := liveFixture(t)
 	vault := filepath.Join(f.project, "vault")
 	data := filepath.Join(f.project, "data", "secrets")
@@ -924,6 +951,7 @@ func liveProfileContract(t *testing.T, f *fixture, profile string, edit func(str
 // TestLiveFenceKeepsProfileRefusals: a fence takes out only the top-level contract's own refusals; a
 // deny_read or exec.deny entry a profile declares stays a floor, whether or not the contract repeats it.
 func TestLiveFenceKeepsProfileRefusals(t *testing.T) {
+	t.Parallel()
 	f := liveFixture(t)
 	secrets := filepath.Join(f.project, "secrets")
 	fence := func(s string) func(string) string {
@@ -968,6 +996,7 @@ func TestLiveFenceKeepsProfileRefusals(t *testing.T) {
 // bare name carries that name, its digest says so, LiveTable.For reaches every program of that name, and a link entry
 // is refused.
 func TestLiveFenceExecByName(t *testing.T) {
+	t.Parallel()
 	f := liveFixture(t)
 	other := filepath.Join(f.root, "other")
 	if err := os.MkdirAll(other, 0o755); err != nil {
@@ -1051,6 +1080,7 @@ func TestLiveTableFor(t *testing.T) {
 // after the fence entry, and listed on the entry, so the live layer refuses git by every path until the lift, and the
 // ledger never names a helper exec[...].
 func TestLiveFenceExecHelperImages(t *testing.T) {
+	t.Parallel()
 	f := commandFixture(t)
 	f.resolver.table["api.example.com"] = []netip.Addr{netip.MustParseAddr("192.0.2.20")}
 	core := filepath.Join(f.root, "lib", "git-core")
@@ -1108,6 +1138,7 @@ func TestLiveFenceExecHelperImages(t *testing.T) {
 // its resolved spelling: the agent could rewrite the program in place, keeping its EXECUTE grant, and rename it past
 // the live layer's name check.
 func TestLiveFenceExecInsideWrite(t *testing.T) {
+	t.Parallel()
 	f := liveFixture(t)
 	tool := filepath.Join(f.project, "out", "bin", "tool")
 	if err := os.MkdirAll(filepath.Dir(tool), 0o755); err != nil {
@@ -1133,6 +1164,7 @@ func TestLiveFenceExecInsideWrite(t *testing.T) {
 // layers and grants the program, so lifting the program alone would let it run inside the refused folder, and be
 // read. So is an entry whose helper images lie there. The same program outside the read entry compiles.
 func TestLiveFenceExecInsideARead(t *testing.T) {
+	t.Parallel()
 	f := liveFixture(t)
 	inside := filepath.Join(f.project, "secrets", "tool")
 	outside := filepath.Join(f.project, "tools", "tool")

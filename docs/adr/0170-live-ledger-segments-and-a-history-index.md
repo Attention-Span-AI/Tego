@@ -1,6 +1,6 @@
 # ADR 0170: Live ledger segments and a rebuildable history index
 
-Status: **proposed 2026-11-24**; amended 2026-11-26 (the layout, below). The read path is built; no writer splits a run and the index is not built. Record revision stays 41: nothing here adds a kind or a field.
+Status: **proposed 2026-11-24**; amended 2026-11-26 (the layout, below). The read path and the writer are built (the writer is off unless `record.segment_bytes` is set); the index is not. Record revision stays 41: nothing here adds a kind or a field.
 
 ## Context
 
@@ -64,12 +64,34 @@ age: it opens a Writer, which resumes by walking `events.jsonl` (segment 0 here)
 chain forks, and the sweep adds a second `<run> <head>` line to `chain.log`, which a verifier reads as two heads for
 one run (`anchor-malformed`). A split run that is still live reads to such a build as a valid prefix. Both break the rule
 that an older reader fails clearly and never misreads. With no `events.jsonl`, an older build finds no record to read, and
-nothing in it can be mistaken for the whole of one or written into. That follows from reading its code; it has not yet
-been shown with the old binaries on a split run.
+nothing in it can be mistaken for the whole of one or written into. That was shown with the old binaries
+on a split run (below).
 
 **Built so far.** The read path: `ledger.Segments`, `ledger.Stream`, the reader, the verifier, the state probe, the
 backward reader and the follower read both layouts, and the pure chain check (`chaincheck`) checks the naming rules
-([`spec/record/v1/CHAIN.md`](../../spec/record/v1/CHAIN.md) §1a; shared vectors 134 to 156). The Writer never splits a run
-and, under the run's lock, refuses to open a run directory that holds segment files, so it can neither append to a split
-run nor write `events.jsonl` beside it. The other readers that open the file by name, the dashboard, the receipt, the CI
-receipt and the Rust twin are not yet moved.
+([`spec/record/v1/CHAIN.md`](../../spec/record/v1/CHAIN.md) §1a; shared vectors 134 to 156). The writer (stage b),
+off unless the machine config sets `record.segment_bytes` (at least 64 KiB): `ledger.WithSegmentBytes` decides when
+the Writer opens whether a run with no record yet is split, and a directory that holds `events.jsonl` stays one file
+and one that holds segments stays split. Before a line, once the segment holds the size, the Writer fsyncs the blobs and
+the segment, creates the next with `O_EXCL`, fsyncs the directory, then writes the line there; the segments joined are
+byte-identical to the file a never-rotating Writer writes (a test over random sizes and line lengths holds it). A
+failed rotation is soft and is told in tego's own log, not in the record: the line is written in the segment the run
+has, and the next try waits for the segment to grow by an eighth of the size. The record has no line for it because the
+only candidate is a new gap reason, which is a new reason code; the file is simply longer than the size. A resumed run
+cuts a torn tail in the last segment only and reuses an empty last segment; a torn tail in a segment that another
+follows is refused (`ErrUnverified`), as are `events.jsonl` beside a segment and a hole in the numbers
+(`ErrSplitRecord`), so `tego gc` sweeps
+a lost split run into its last segment and still never writes into a mixed one. `record.max_run_bytes` counts the
+whole record. What is left: the index (decision 4) and a faster
+resume.
+
+**Shown with the old binaries (2026-12-18).** The published v0.2.0-rc.7 and v0.1.3 binaries, downloaded in an Ubuntu 25.10
+guest with their checksums checked, were run on two run folders this Writer split (six segments each; one ended, one
+live with its lock held, and the live one again once the lock was free, which is a lost run): `events --verify`,
+`events`, `status`, `receipt` and `gc`. Every file of the run folders and the anchor file was hashed before and after:
+the only change is `gc`'s own `.gc-stamp` at the ledger root, and `chain.log` still has its one line. v0.2.0-rc.7 reads
+the folders as one record (the ended one verifies and is anchored; the live one verifies as not ended; the lost one is
+shown as lost). v0.1.3 finds no record: `events` and `receipt` exit 125 "no run record", `events --verify` of the ended
+run says its `events.jsonl` does not exist; its `status` says "never started" for the ended and the lost run and "running"
+with no events for the live one, which is a wrong answer, not a clear failure, and why the setting stays off by default.
+Both builds' `gc` scanned the runs and ended none of them.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rulesview
 
@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/attention-span-ai/tego/internal/agentknow"
 	"github.com/attention-span-ai/tego/internal/contracts"
 	"github.com/attention-span-ai/tego/internal/control/ledgerview"
 	"github.com/attention-span-ai/tego/internal/ledger"
@@ -143,7 +144,7 @@ func loadCopy(ctx context.Context, c *Contract, dir string, start record.RunStar
 		// sits under the ledger root, and compiled there it reads as a contract beside tego's own records, which
 		// then are not read-denied (a false ledger-readable warning and a table without that deny).
 		var ds []agent.Diagnostic
-		contract, ds, err = agent.LoadBytes(placeOf(c.Path, start), data, profiles)
+		contract, ds, err = agent.LoadRecordedBytes(placeOf(c.Path, start), data, profiles)
 		_ = agent.WriteDiagnostics(&diag, ds)
 		if err != nil {
 			c.Diagnostics, c.Err = diag.String(), "the contract does not load: "+err.Error()
@@ -154,7 +155,7 @@ func loadCopy(ctx context.Context, c *Contract, dir string, start record.RunStar
 	if caller == nil {
 		caller = contracts.CallerContext(ctx)
 	}
-	opts := []agent.CompileOption{agent.WithCallerContext(*caller), agent.WithRuntimeDir(caller.RuntimeDirs...), agent.WithContext(ctx), agent.WithClock(func() time.Time { return caller.CheckedAt }), agent.Offline(), agent.WithOwnBinaries("")}
+	opts := []agent.CompileOption{agent.WithCallerContext(*caller), agent.WithRuntimeDir(caller.RuntimeDirs...), agent.WithContext(ctx), agent.WithClock(func() time.Time { return caller.CheckedAt }), agent.Offline(), agent.WithOwnBinaries(""), agent.WithMadeAtStart(agentknow.MadeAtStart)}
 	if o.Machine.Home != "" {
 		opts = append(opts, agent.WithHome(o.Machine.Home))
 	}

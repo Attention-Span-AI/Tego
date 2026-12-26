@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agents
 
@@ -70,11 +70,13 @@ func loadNormalised(t *testing.T, path string) map[string]any {
 				x[i] = walk(e)
 			}
 		case string:
-			switch {
-			case strings.Contains(x, "codex-code-mode-host"):
+			if strings.Contains(x, "codex-code-mode-host") {
 				return "<codex helper>"
-			case strings.HasSuffix(x, "/codex-chatgpt/") || x == "@@CODEXHOME@@/":
-				return "<codex home>/"
+			}
+			for _, home := range []string{"@@CODEXHOME@@/", "/codex-chatgpt/"} {
+				if _, rest, ok := strings.Cut(x, home); ok {
+					return "<codex home>/" + rest
+				}
 			}
 		}
 		return v

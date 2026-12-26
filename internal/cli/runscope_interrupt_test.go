@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -13,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/attention-span-ai/tego/internal/testutil"
 )
 
 // Exit codes of the interrupt helper: the launcher's view of how many interrupts the person made.
@@ -36,7 +39,7 @@ func scopeInterrupt(ctx context.Context) int {
 	}
 	select {
 	case <-ready:
-	case <-time.After(5 * time.Second):
+	case <-time.After(scopeHelperBudget()):
 		return scopeChannelSilent
 	}
 	dir := os.Getenv("SCOPE_EXPECT_CWD")
@@ -55,7 +58,7 @@ func scopeInterrupt(ctx context.Context) int {
 			}
 		}
 	}
-	if !interrupt(time.After(10 * time.Second)) {
+	if !interrupt(time.After(scopeHelperBudget())) {
 		return 89
 	}
 	// os/signal keeps one pending notification per signal until its receiving goroutine has run, so a second signal
@@ -66,7 +69,7 @@ func scopeInterrupt(ctx context.Context) int {
 	if os.Getenv("SCOPE_FIRST_REACHES_LAUNCHER") == "1" {
 		select {
 		case <-own:
-		case <-time.After(5 * time.Second):
+		case <-time.After(scopeHelperBudget()):
 			return 88
 		}
 	}
@@ -81,7 +84,7 @@ func scopeInterrupt(ctx context.Context) int {
 	}
 	// The window of observation starts when the test has made its last send, not when the first was settled: a test
 	// stalled on a loaded machine between two sends would otherwise find the launcher already gone.
-	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(scopeHelperBudget()); time.Now().Before(end); time.Sleep(time.Millisecond) {
 		if _, err := os.Stat(filepath.Join(dir, "sent")); err == nil {
 			break
 		}
@@ -129,7 +132,7 @@ func TestScopeInterruptReachesTheLauncherOnce(t *testing.T) {
 			cmd := exec.Command(os.Args[0])
 			cmd.Dir = t.TempDir()
 			cmd.Env = append(os.Environ(), "TEGO_SCOPE_TEST_HELPER=proxy-interrupt", "SCOPE_EXPECT_CWD="+cmd.Dir,
-				"SCOPE_INTERRUPT_WAIT=3s")
+				"SCOPE_INTERRUPT_WAIT=3s", scopeHelperBudgetEnv(t))
 			cmd.Stdin = strings.NewReader("task")
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 			if tc.term {
@@ -170,13 +173,9 @@ func TestScopeInterruptReachesTheLauncherOnce(t *testing.T) {
 			if err := scopeWriteMarker(filepath.Join(cmd.Dir, "sent"), []byte("1")); err != nil {
 				t.Fatal(err)
 			}
-			select {
-			case <-done:
-				if ee, ok := waitErr.(*exec.ExitError); !ok || ee.ExitCode() != tc.want {
-					t.Fatalf("sends %v: %v, want exit %d", tc.sends, waitErr, tc.want)
-				}
-			case <-time.After(8 * time.Second):
-				t.Fatal("the launcher never settled")
+			testutil.Await(t, done, "the launcher settles")
+			if ee, ok := waitErr.(*exec.ExitError); !ok || ee.ExitCode() != tc.want {
+				t.Fatalf("sends %v: %v, want exit %d", tc.sends, waitErr, tc.want)
 			}
 		})
 	}
@@ -203,23 +202,19 @@ func scopeWaitNoInterruptPending(t *testing.T, pids ...int) {
 		}
 		return false
 	}
-	for end := time.Now().Add(4 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
-		any := false
+	testutil.Eventually(t, func() bool {
 		for _, pid := range pids {
 			root := "/proc/" + strconv.Itoa(pid)
 			if pending(root + "/status") {
-				any = true
+				return false
 			}
 			tasks, _ := filepath.Glob(root + "/task/*/status")
 			for _, f := range tasks {
 				if pending(f) {
-					any = true
+					return false
 				}
 			}
 		}
-		if !any {
-			return
-		}
-	}
-	t.Fatalf("an interrupt stayed pending in %v", pids)
+		return true
+	}, fmt.Sprintf("no interrupt is pending in %v", pids))
 }

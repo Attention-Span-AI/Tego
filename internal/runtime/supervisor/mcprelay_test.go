@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -14,13 +14,20 @@ import (
 
 // TestMCPRelayGate: with the relay's gate on (Options.MCPRelayed), a start of a relayed server's declared command is
 // refused, rule mcp[<name>].relay, unless the gate vouches for it; an exec that starts no server, or the gate off,
-// is decided as before (ADR 0126 §4 "The gate").
+// is decided as before (ADR 0126 §4 "The gate"). The gate is told whether the image is the server's declared file:
+// the inode the run found at launch, at its resolved path. A file that only lies at the command's name, and an image
+// this view does not reach, are asked about as not the declared file, so a relay that vouches for the declared file
+// alone (byFile, as the runner's does) has the start refused.
 func TestMCPRelayGate(t *testing.T) {
 	const py = "/usr/bin/python3"
 	c := &agent.Contract{MCP: []agent.MCPServer{{Name: "files", Command: []string{"python3", "/opt/fake-mcp/server.py"}, Tools: &agent.MCPTools{}}}}
+	never := func(string, int, bool) bool { return false }
+	always := func(string, int, bool) bool { return true }
+	byFile := func(_ string, _ int, declaredFile bool) bool { return declaredFile }
+	server := []string{"python3", "/opt/fake-mcp/server.py"}
 	for _, tc := range []struct {
 		name     string
-		gate     func(string, int) bool
+		gate     func(string, int, bool) bool
 		argv     []string
 		verdict  record.Verdict
 		rule     string
@@ -28,13 +35,17 @@ func TestMCPRelayGate(t *testing.T) {
 		asked    bool
 		askedPID int
 		notHere  bool // the walk did not reach the image in this view: matched by path and argv alone
+		replaced bool // another file lies at the command's name: matched by path and argv alone
 	}{
-		{"no shim parent: refused", func(string, int) bool { return false }, []string{"python3", "/opt/fake-mcp/server.py"}, record.VerdictRefused, "mcp[files].relay", false, true, 40, false},
-		{"the admitted shim's start: allowed", func(string, int) bool { return true }, []string{"python3", "/opt/fake-mcp/server.py"}, record.VerdictAllow, "", true, true, 40, false},
-		{"another program on the same image: not asked", func(string, int) bool { return false }, []string{"python3", "-c", "1"}, record.VerdictAllow, "", false, false, 0, false},
-		{"gate off: unchanged", nil, []string{"python3", "/opt/fake-mcp/server.py"}, record.VerdictAllow, "", true, false, 0, false},
-		{"image not reached in this view, no shim parent: still refused", func(string, int) bool { return false }, []string{"python3", "/opt/fake-mcp/server.py"}, record.VerdictRefused, "mcp[files].relay", false, true, 40, true},
-		{"image not reached in this view, the admitted shim's start: allowed", func(string, int) bool { return true }, []string{"python3", "/opt/fake-mcp/server.py"}, record.VerdictAllow, "", true, true, 40, true},
+		{"no shim parent: refused", never, server, record.VerdictRefused, "mcp[files].relay", false, true, 40, false, false},
+		{"the admitted shim's start: allowed", always, server, record.VerdictAllow, "", true, true, 40, false, false},
+		{"the declared file, a relay that vouches by the file: allowed", byFile, server, record.VerdictAllow, "", true, true, 40, false, false},
+		{"another program on the same image: not asked", never, []string{"python3", "-c", "1"}, record.VerdictAllow, "", false, false, 0, false, false},
+		{"gate off: unchanged", nil, server, record.VerdictAllow, "", true, false, 0, false, false},
+		{"image not reached in this view, no shim parent: still refused", never, server, record.VerdictRefused, "mcp[files].relay", false, true, 40, true, false},
+		{"image not reached in this view, the admitted shim's start: allowed", always, server, record.VerdictAllow, "", true, true, 40, true, false},
+		{"image not reached in this view, a relay that vouches by the file: refused", byFile, server, record.VerdictRefused, "mcp[files].relay", false, true, 40, true, false},
+		{"another file at the command's name, a relay that vouches by the file: refused", byFile, server, record.VerdictRefused, "mcp[files].relay", false, true, 40, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pol := contractPolicy(c, nil, nil)
@@ -50,18 +61,27 @@ func TestMCPRelayGate(t *testing.T) {
 				f.images[py] = img
 			}
 			f.statIDs[py] = fakeID(py)
-			asked, askedServer, askedPID := false, "", 0
-			var gate func(string, int) bool
+			asked, askedServer, askedPID, askedFile := false, "", 0, false
+			var gate func(string, int, bool) bool
 			if tc.gate != nil {
-				gate = func(server string, pid int) bool {
-					asked, askedServer, askedPID = true, server, pid
-					return tc.gate(server, pid)
+				gate = func(server string, pid int, declaredFile bool) bool {
+					asked, askedServer, askedPID, askedFile = true, server, pid, declaredFile
+					return tc.gate(server, pid, declaredFile)
 				}
 			}
 			l, sink := newTestLoopOpts(t, f, pol, Options{MCPRelayed: gate})
+			if tc.replaced {
+				// After the run's launch, which is when the loop took the declared file's identity.
+				img := f.images[py]
+				img.id.ino++
+				f.images[py] = img
+			}
 			execAt(l, f, nrFor(t, "execve"), 42, 0, py, tc.argv...)
 			if asked != tc.asked || (asked && (askedServer != "files" || askedPID != tc.askedPID)) {
 				t.Fatalf("gate asked %v (%q, pid %d), want %v (pid %d)", asked, askedServer, askedPID, tc.asked, tc.askedPID)
+			}
+			if want := !tc.notHere && !tc.replaced; asked && askedFile != want {
+				t.Fatalf("the gate was told declared file %v, want %v", askedFile, want)
 			}
 			sawMCP := false
 			for _, ev := range sink.all() {
@@ -82,6 +102,63 @@ func TestMCPRelayGate(t *testing.T) {
 			}
 			wantExecAnswer(t, f, tc.verdict)
 		})
+	}
+}
+
+// TestARelayedServersLineNamesItsProgram: the relay's stage runs a server that is a binary through /proc/self/fd/<n>,
+// and the exec's line, this loop's or the kernel recorder's from this loop's naming, names the program there. An exec
+// by a descriptor that the relay did not take keeps the pathname it was given.
+func TestARelayedServersLineNamesItsProgram(t *testing.T) {
+	const py, link, byFD = "/usr/bin/python3.13", "/usr/bin/python3", "/proc/self/fd/7"
+	server := []string{link, "/opt/fake-mcp/server.py"}
+	c := &agent.Contract{MCP: []agent.MCPServer{{Name: "files", Command: []string{"python3", server[1]}, Tools: &agent.MCPTools{}}}}
+	for _, tc := range []struct {
+		name string
+		argv []string
+		line string
+	}{
+		{"the server the relay took", server, py},
+		{"another start of its program", []string{link, "-c", "1"}, byFD},
+	} {
+		for _, handoff := range []bool{false, true} {
+			t.Run(map[bool]string{false: tc.name + "/line", true: tc.name + "/handoff"}[handoff], func(t *testing.T) {
+				pol := contractPolicy(c, nil, nil)
+				pol.Rules.Exec = []agent.ExecRule{{Raw: "python3", Path: link, Resolved: py, Basename: "python3", ByName: true, Source: "mcp:files", Verdict: agent.VerdictAllow}}
+				f := newFake()
+				f.goneOnSend = true
+				f.tgid[42] = 40
+				f.stats[40] = procStat{ppid: 7, start: 1234}
+				f.images[byFD] = fakeImage(py)
+				f.statIDs[link] = fakeID(py)
+				f.evalLinks[link] = py
+				l, sink := newTestLoopOpts(t, f, pol, Options{MCPRelayed: func(_ string, _ int, declaredFile bool) bool { return declaredFile }})
+				l.kernelExecHandoff = func() bool { return handoff }
+				l.mono = func() uint64 { return 100 }
+				execAt(l, f, nrFor(t, "execve"), 42, 0, byFD, tc.argv...)
+				wantExecAnswer(t, f, record.VerdictAllow)
+				if handoff {
+					n, ok := l.ContinuedExec(42, 40, 1234*proc.NanosPerTick, 110)
+					if !ok || n.Path != tc.line || n.RawPath != byFD || n.RelayedServer != (tc.line == py) {
+						t.Fatalf("the kernel recorder's naming %+v (found %v), want path %q", n, ok, tc.line)
+					}
+					return
+				}
+				for _, ev := range sink.all() {
+					if ev.Kind != record.KindExec {
+						continue
+					}
+					var p record.ExecPayload
+					if err := ev.DecodePayload(&p); err != nil {
+						t.Fatal(err)
+					}
+					if p.Path != tc.line || ev.Rule != "exec[python3]" || ev.Verdict != record.VerdictAllow {
+						t.Fatalf("the line names %q, %s by %s; want %q allowed by exec[python3]", p.Path, ev.Verdict, ev.Rule, tc.line)
+					}
+					return
+				}
+				t.Fatal("the exec has no line")
+			})
+		}
 	}
 }
 
@@ -127,7 +204,8 @@ func TestMCPRelayGateUnreadArgv(t *testing.T) {
 	}{
 		{"the declared argument faults", one, func(f *fakeKernel) uint64 { return ptrs(f, true, "python3", "\x00fault") }, "mcp[files].relay", 1},
 		{"argv[0] faults, the declared argument reads", one, func(f *fakeKernel) uint64 { return ptrs(f, true, "\x00fault", script) }, "mcp[files].relay", 1},
-		{"an argument faults after the declared one", one, func(f *fakeKernel) uint64 { return ptrs(f, true, "python3", script, "\x00fault") }, "", 0},
+		// The script with another word after it is a start of the server, which the relay is not asked to vouch for.
+		{"an argument faults after the declared one", one, func(f *fakeKernel) uint64 { return ptrs(f, true, "python3", script, "\x00fault") }, "mcp[files].relay", 0},
 		{"the pointer array faults at once", one, func(*fakeKernel) uint64 { return 0x900000 }, "mcp[files].relay", 1},
 		{"the pointer array faults after argv[0]", one, func(f *fakeKernel) uint64 { return ptrs(f, false, "python3") }, "mcp[files].relay", 1},
 		{"the pointer array faults after the declared vector", one, func(f *fakeKernel) uint64 { return ptrs(f, false, "python3", script) }, "mcp[files].relay", 1},
@@ -152,7 +230,7 @@ func TestMCPRelayGateUnreadArgv(t *testing.T) {
 			f.statIDs[py] = fakeID(py)
 			asked := 0
 			vouch := tc.rule == "" && tc.asked > 0
-			l, sink := newTestLoopOpts(t, f, pol, Options{MCPRelayed: func(string, int) bool { asked++; return vouch }})
+			l, sink := newTestLoopOpts(t, f, pol, Options{MCPRelayed: func(string, int, bool) bool { asked++; return vouch }})
 			const pathAddr = 0x200000
 			f.put(pathAddr, cstr(py))
 			l.handle(notifFor(nrFor(t, "execve"), 42, pathAddr, tc.argv(f), 0))
@@ -182,11 +260,11 @@ func TestMCPRelayGateAtAReadyPlane(t *testing.T) {
 	const py = "/usr/bin/python3"
 	server := []string{"python3", "/opt/fake-mcp/server.py"}
 	c := &agent.Contract{MCP: []agent.MCPServer{{Name: "files", Command: server, Tools: &agent.MCPTools{}}}}
-	never := func(string, int) bool { return false }
-	always := func(string, int) bool { return true }
+	never := func(string, int, bool) bool { return false }
+	always := func(string, int, bool) bool { return true }
 	for _, tc := range []struct {
 		name        string
-		gate        func(string, int) bool
+		gate        func(string, int, bool) bool
 		argv        []string
 		kernelExecs bool // the plane decides this run's execs (false: planeDecides alone, no exec: section)
 		asked       bool
@@ -209,11 +287,11 @@ func TestMCPRelayGateAtAReadyPlane(t *testing.T) {
 			f.images[py] = fakeImage(py)
 			f.statIDs[py] = fakeID(py)
 			asked := false
-			var gate func(string, int) bool
+			var gate func(string, int, bool) bool
 			if tc.gate != nil {
-				gate = func(server string, pid int) bool {
+				gate = func(server string, pid int, declaredFile bool) bool {
 					asked = true
-					return tc.gate(server, pid)
+					return tc.gate(server, pid, declaredFile)
 				}
 			}
 			l, sink := newTestLoopOpts(t, f, pol, Options{MCPRelayed: gate})

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 
 # ADR 0171: live blocks for command words; a live block for a pattern is not built
 
@@ -41,11 +41,11 @@ other run's block carries the cell, and `tego block` and the dashboard say so wh
 **The index.** The supervisor builds a second `execmatch.Index` from the live words entries only (deny patterns), with the
 running contract's identities, git candidate set and loaders where it has command rules, and the tool's file identity
 resolved on the run's PATH where it has none (`agent.NewLiveCommands`). It is rebuilt when the overlay's set changes and
-is read by every exec that has to be decided, on the facts the run's own index read when that read the whole vector (so a pinned
-run's kernel holds what both judged), else on its own staged read. Only the entries in force now are in the index it asks (a
-block past its limit or dormant under an unblock for a while is left out, so it never decides ahead of one in force). The static
-index is never altered: a run's own command rules, its pin and its
-lines do not change when a block is added.
+is read by every exec that has to be decided, on the facts the run's own index read when that read the whole vector, else on its
+own staged read; either way a pinned run's kernel holds what both judged, since the pin covers the longest read any decision of
+the exec relied on (ADR 0048 "One decision, one vector"). Only the entries in force now are in the index it asks (a block
+past its limit or dormant under an unblock for a while is left out, so it never decides ahead of one in force). The static index is never altered: a run's own command rules and its
+lines do not change when a block is added, and its pin grows only by the elements the block's own read covered.
 
 **Offered when it is exact.** The Rules page offers the block for `exec.deny` words added always (a deny is read before any allow
 entry, so the block is what the new contract refuses) and for `exec.allow` words removed when no remaining `exec.allow` entry

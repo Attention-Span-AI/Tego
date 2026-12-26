@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """tag-twins.py: which packages a run under a build tag still has to run, and which it would only repeat.
 
     scripts/tag-twins.py TAG PATTERN...

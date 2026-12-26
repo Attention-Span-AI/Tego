@@ -19,6 +19,7 @@
     "decision_plane": {"type": "string"},
     "command_rule": {"type": "string"},
     "command_match": {"type": "string"},
+    "what": {"type": "string", "description": "What a refused IP destination is, when Tego can say it: an address its own lookups of an allowed name did not return, or one it did not know yet. Absent otherwise."},
     "text": {"type": "string", "description": "One plain sentence for the latest refusal (pkg/spec/reason Text)."},
     "refusals": {"type": "integer", "minimum": 1, "description": "How many refused lines the run's ledger had written; a reader keeps it as its cursor."},
     "recent": {
@@ -44,6 +45,7 @@
         "mechanism": {"type": "string"},
         "command_rule": {"type": "string"},
         "command_match": {"type": "string"},
+        "what": {"type": "string"},
         "owners": {"type": "string", "maxLength": 512, "description": "The refused process and its ancestors, pid:start-ticks each, comma-separated, nearest first, when the supervisor knew them; absent otherwise. A harness's hook takes an entry as its own when its harness's identity is listed."}
       }
     }

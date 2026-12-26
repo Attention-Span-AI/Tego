@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -32,6 +32,7 @@ func (s *scopeSeen) PlanChange(ctx context.Context, req rules.ChangeReq) (*rules
 // waits the start-up budget more than once (contracts.TestScopeSpendsTheStartupBudgetOnce holds the budget itself),
 // and two requests never share one.
 func TestEveryRequestIsOneScope(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	c := f.ref(t, f.source)
 	seen := &scopeSeen{Service: f.svc}
@@ -59,10 +60,16 @@ func TestEveryRequestIsOneScope(t *testing.T) {
 // margin of at least five seconds (times raceScale in a race build), derived from the same constant, so a page that
 // waits for a helper slot is answered and its connection is not closed with no response.
 func TestRequestScopeIsBoundedByTheWriteDeadline(t *testing.T) {
+	t.Parallel()
 	if writeTimeout-requestBound < 5*time.Second*raceScale || requestBound <= 0 {
 		t.Fatalf("a page keeps %v of its write deadline %v for its answer, want at least %v", writeTimeout-requestBound, writeTimeout, 5*time.Second*raceScale)
 	}
 	f := newChangeFix(t)
+	fresh, err := New(Config{Ledger: f.root, Port: port, Token: "tok123"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.bound = fresh.bound // the bound New gives a server, not the one the fixtures of these tests set
 	c := f.ref(t, f.source)
 	seen := &scopeSeen{Service: f.svc}
 	f.s.cfg.Rules = seen

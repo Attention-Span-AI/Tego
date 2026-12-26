@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -8,7 +8,9 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -79,6 +81,57 @@ echo "$l $c" > "$1"`
 			}
 			if lines != 1 {
 				t.Errorf("ABI %d: %d signal-scope refusals recorded, want 1", abi, lines)
+			}
+		})
+	}
+}
+
+// TestASignalToItsGroupReachesTheRunAlone: the launcher (this process), the agent and its child are one process group. A kill
+// of that group reaches the two in the run and not the launcher: the supervisor sends it below ABI 6, the kernel's scope
+// lets it through to them from 6. The supervisor used to refuse the call whole. SIGWINCH is the signal because a process
+// that does not ask for it ignores it, should one get out.
+func TestASignalToItsGroupReachesTheRunAlone(t *testing.T) {
+	host, err := landlock.ProbeABI()
+	if err != nil {
+		t.Skipf("no Landlock: %v", err)
+	}
+	out := make(chan os.Signal, 8)
+	signal.Notify(out, syscall.SIGWINCH)
+	defer signal.Stop(out)
+	for _, abi := range []int{5, host} {
+		t.Run("abi"+strconv.Itoa(abi), func(t *testing.T) {
+			if host < 6 && abi >= 6 {
+				t.Skip("this kernel has no signal scope")
+			}
+			f := newFixture(t, contractFor("igroup", []string{"/bin/sh"},
+				[]string{"/bin/sh", "/usr/bin/sh", "/bin/sleep", "/usr/bin/sleep"}))
+			deps := f.deps(t, nil)
+			deps.Enforce = abiBackend{b: landlock.New(landlock.Options{ABI: abi})}
+			res := filepath.Join(f.out, "result")
+			script := `trap 'echo agent >> "$1"' WINCH
+/bin/sh -c 'trap "echo child >> \"$1\"; exit" WINCH; echo > "$1.ready"; for i in 1 2 3 4 5; do /bin/sleep 1; done' sh "$1" &
+until [ -e "$1.ready" ]; do /bin/sleep 0.05; done
+kill -WINCH 0 && echo answered >> "$1"
+wait`
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			if _, err := Run(ctx, f.rt, []string{"/bin/sh", "-c", script, "sh", res}, deps); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			got := strings.Fields(readFileString(res))
+			slices.Sort(got)
+			if !slices.Equal(got, []string{"agent", "answered", "child"}) {
+				t.Errorf("ABI %d: %q, want the agent and its child signalled and the call answered", abi, got)
+			}
+			select {
+			case <-out:
+				t.Errorf("ABI %d: the launcher got the agent's signal", abi)
+			default:
+			}
+			for _, e := range events(t, runDirs(t, f.root)[0]) {
+				if e.Kind == record.KindRefused {
+					t.Errorf("ABI %d: a refused line for a signal that stayed in the run: %+v", abi, e)
+				}
 			}
 		})
 	}

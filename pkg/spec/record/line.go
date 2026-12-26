@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package record
 
@@ -52,18 +52,13 @@ const zeroID = "0000000000000000000000000000000000000000000000000000000000000000
 // Assigning it does not change the codec's canonical bytes or verification.
 var ZeroID = zeroID
 
-// commonFields lists the common field names in canonical order (R1). Every other key on a line is payload.
-var commonFields = [...]string{
-	"v", "seq", "id", "prev", "ts", "mono_ns", "run", "agent", "pid", "tid", "cgroup", "kind", "source",
-	"rule", "verdict", "authority", "reason", "attribution",
-}
-
-// IsCommonField reports whether key is one of the eighteen common field names of R1.
+// IsCommonField reports whether key is one of the eighteen common field names of R1, listed here in canonical order.
+// Every other key on a line is payload.
 func IsCommonField(key string) bool {
-	for _, f := range commonFields {
-		if f == key {
-			return true
-		}
+	switch key {
+	case "v", "seq", "id", "prev", "ts", "mono_ns", "run", "agent", "pid", "tid", "cgroup", "kind", "source",
+		"rule", "verdict", "authority", "reason", "attribution":
+		return true
 	}
 	return false
 }
@@ -556,11 +551,12 @@ func verifyDigest(line []byte, i int) (string, error) {
 		return "", fmt.Errorf("%w: id is not %d hex characters", ErrMalformedLine, IDLen)
 	}
 	id := string(line[off : off+IDLen])
-	zeroed := make([]byte, len(line))
-	copy(zeroed, line)
-	copy(zeroed[off:off+IDLen], zeroID)
-	sum := sha256.Sum256(zeroed)
-	if want := hex.EncodeToString(sum[:]); want != id {
+	h := sha256.New()
+	h.Write(line[:off]) // a hash.Hash's Write never fails
+	h.Write([]byte(zeroID))
+	h.Write(line[off+IDLen:])
+	var sum [sha256.Size]byte
+	if want := hex.EncodeToString(h.Sum(sum[:0])); want != id {
 		return id, fmt.Errorf("%w: stored %s, computed %s", ErrIDMismatch, id, want)
 	}
 	return id, nil

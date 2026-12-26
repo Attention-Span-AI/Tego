@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -95,6 +95,14 @@ var readScope = func(dir, run string) scopeFact {
 	if !ok {
 		return scopeFact{Known: true}
 	}
+	return factOf(c)
+}
+
+// factOf reads what the scope c says now. Whether anything is left in the scope is the scope's own populated flag, which
+// covers both leaves. A pause freezes the agent's leaf and not the open deputy beside it, so whether the processes are
+// frozen is the agent leaf's: the scope's frozen flag stays 0 while the agent is frozen, and an agent leaf with no
+// process says nothing of being frozen. A scope with no leaves is read whole.
+func factOf(c cgroup.Cgroup) scopeFact {
 	populated, err := cgroup.Populated(c)
 	if err != nil {
 		return scopeFact{}
@@ -102,7 +110,13 @@ var readScope = func(dir, run string) scopeFact {
 	if !populated {
 		return scopeFact{Known: true}
 	}
-	frozen, err := cgroup.Frozen(c)
+	agent := c.WithLeaves().AgentTree()
+	if agentPopulated, err := cgroup.Populated(agent); err != nil {
+		return scopeFact{}
+	} else if !agentPopulated {
+		return scopeFact{Known: true, Populated: true}
+	}
+	frozen, err := cgroup.Frozen(agent)
 	if err != nil {
 		return scopeFact{}
 	}

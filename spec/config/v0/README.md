@@ -64,6 +64,18 @@ record:
                                   # a run passes it by the lines in flight. Under
                                   # a unit with Restart=on-failure a 24/7 agent restarts on a new ledger; 1GiB is a
                                   # start for always-on agents (added 2026-10-26)
+  # segment_bytes: 128MiB         # off (one events.jsonl) when unset, at least 64KiB. Set, a run's record is the
+                                  # segment files events.000000.jsonl, events.000001.jsonl, ... and no events.jsonl: the
+                                  # next segment starts before the first line written once the one before holds this
+                                  # many bytes, so a segment ends at the line that takes it past the size. The segments
+                                  # joined are the file a run that is not split would have written, and the chain
+                                  # carries on across the boundary (ADR 0170). Whether a run is split is decided when it
+                                  # starts and never changes; a run already holding events.jsonl stays one file. A Tego
+                                  # older than this setting refuses a config that holds it (an unknown key), and given a
+                                  # split folder v0.2.0-rc.7 reads it as one record while v0.1.3 finds no record and
+                                  # answers status wrongly (docs/OPERATIONS.md, "Splitting a run's record"), so it is off
+                                  # unless set. Counts toward max_run_bytes as one record. Any layer may set it; the last
+                                  # one wins, and 0 is not accepted (leave it unset: a later layer cannot turn it off)
   ringbuf: 2MiB                   # honoured from /etc/tego/config.yaml only: each tier-2 run's own record ring,
                                   # and its capture ring when it captures with uprobes (a record: off run's
                                   # record ring is a fixed 256KiB); power of two, page multiple. Set anywhere else
@@ -76,7 +88,7 @@ bpf:
                                   # added 2026-09-24). A longer value saves the program loads of a later run and
                                   # keeps the programs attached host-wide, so every exec and file open on the
                                   # host passes through them, while no run exists; that idle overhead has not
-                                  # been measured. See docs/OPERATIONS.md, "bpf.linger"
+                                  # been measured
   ring_budget: 256MiB             # honoured from /etc/tego/config.yaml only: the memlock every live run ring of
                                   # every tier-2 build on the host may charge together; a run whose record ring
                                   # would pass it is refused (exit 125), one whose capture ring would is run
@@ -198,7 +210,8 @@ users: {}                         # honoured from /etc/tego/config.yaml only (AD
 `serve: {port: 7433}` selects the local TCP port refused by
 `builtin.tego_surface` in every enforcing run. `serve.port` is a last-wins
 setting, integer 1..65535. `port:` may not be zero. The current dashboard's
-legacy default 8484 is protected as well. Set this before using `serve --addr`
+default 8484, and 8485 to 8499 where a second account's dashboard starts when
+another account holds 8484, are protected as well. Set this before using `serve --addr`
 with another port; a per-command address is not machine policy.
 
 ## Baseline schema (ADR 0144)
@@ -275,7 +288,7 @@ an empty present file from absent/unselected inputs; absence and unknown have no
 
 `TestBaselineLayerStateTable`, `TestBaselineSystemTrustWalk` and
 `TestBaselineProductionSystemTrustAndDanglingLayers` cover this table with filesystem fixtures and
-modeled root metadata. Real privileged ownership and governed layer edits remain **owed in a guest**.
+modeled root metadata. Real privileged ownership and governed layer edits have **not been run in a virtual machine yet**.
 
 ### Local approval authority (ADR 0154)
 

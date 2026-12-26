@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -52,27 +52,21 @@ func TestDashboardLiteralDollars(t *testing.T) {
 			}
 			t.Setenv("TEGO_CONFIG", configFile)
 			server := dashboardStandIn(t)
-			bin := t.TempDir()
 			self, err := os.Executable()
 			if err != nil {
 				t.Fatal(err)
 			}
 			argsFile := filepath.Join(dir, "args")
-			for k, v := range map[string]string{"DASH_TEST_BINARY": self, "DASH_HELPER_ARGS": argsFile, "DASH_HELPER_LINK": server.URL + "/?t=0123abcd", "USER": "expanded", "DASH_MAINPID": fmt.Sprint(os.Getpid())} {
+			for k, v := range map[string]string{"DASH_TEST_BINARY": self, "DASH_HELPER_ARGS": argsFile, "DASH_HELPER_LINK": server.URL + "/?t=0123abcd", "USER": "expanded"} {
 				t.Setenv(k, v)
 			}
-			for name, text := range map[string]string{"systemctl": "echo \"$DASH_MAINPID\"\n", "systemd-run": "exec \"$DASH_TEST_BINARY\" -test.run=^TestDashboardSystemdHelper$ -- \"$@\"\n"} {
-				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+text), 0700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			managerStandIn(t, "exec \"$DASH_TEST_BINARY\" -test.run=^TestDashboardSystemdHelper$ -- \"$@\"\n")
 			got := guideDashboard(context.Background(), f.Home, io.Discard)
 			if got == "" {
 				t.Fatal("dashboard did not start")
 			}
 			// The dashboard records the program it runs itself (the stand-in prints the line tego serve does): a later
-			// tego that would start the same program reuses it (dashboardAt).
+			// tego that would start the same program reuses it (answeringDashboard).
 			if again := runningDashboard(f.Home); again != got {
 				log, _ := os.ReadFile(dashboardLog(f.Home))
 				t.Fatalf("the dashboard just started is not reused (%q): its log does not record this program:\n%s", again, log)

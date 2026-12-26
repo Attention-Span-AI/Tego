@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agentdiff
 
@@ -11,6 +11,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/attention-span-ai/tego/pkg/policy/execmatch"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 )
 
@@ -111,18 +112,39 @@ func TestClassifiedFieldCoverage(t *testing.T) {
 		typ    reflect.Type
 		fields string
 	}{
-		{reflect.TypeFor[agent.FSRule](), "BuiltinRule Path Kind Access Raw Pos Resolved Mount Filesystem Device IsMountPoint Overlay Btrfs Missing Unenforced BuiltIn AskRead Regular Nlink FileMountPoint DirCaseExact Runtime RuntimeDev RuntimeIno Fence AliasOf StdDevice"},
-		{reflect.TypeFor[agent.ExecRule](), "Raw Path Resolved Basename ByName Interp Verdict Source IsDir Pos Runtime Fence FenceEntry"},
+		// Names (ADR 0177) are compared whole with the deny_write row that holds them: a target whose held names differ
+		// between the two tables is a change refusalRows cannot order, so it reads as unknown. Through, the links a row's
+		// spelling passes through, is a fact of the machine's layout as Resolved is, compared with the row the same way.
+		{reflect.TypeFor[agent.FSRule](), "BuiltinRule Path Kind Access Raw Pos Resolved Mount Filesystem Device IsMountPoint Overlay Btrfs Missing Unenforced BuiltIn AskRead Regular Nlink FileMountPoint DirCaseExact Runtime RuntimeDev RuntimeIno Fence AliasOf StdDevice ProjectTemp Names Through"},
+		// Script, what a granted script's #! line runs where that is a core tools file held to names, is no authority of the
+		// row: the program arguments family orders the names the file is held to.
+		{reflect.TypeFor[agent.ExecRule](), "Raw Path Resolved Basename ByName Interp Verdict Source IsDir Pos Runtime Fence FenceEntry Derived Script"},
 		{reflect.TypeFor[agent.NetRule](), "Raw Host Port Proto Verdict IPs CIDR UnixPath Abstract UnixResolved Static Denied PublicAnswer Runtime MCP ResolvedAt TTL ExpiresAt Pos Fence"},
 		{reflect.TypeFor[agent.NetworkLimits](), "Connections PendingConnects Bytes DatagramsPerSecond"},
 		{reflect.TypeFor[agent.ResolvedLimits](), "CPU CPUWeight MemoryB MemoryHigh Pids Tokens CostUSD Wall StallAfter Repeats Window Set"},
-		{reflect.TypeFor[agent.AskConfig](), "Hold Timeout MaxPending OnTimeout"},
+		{reflect.TypeFor[agent.AskConfig](), "Hold Timeout MaxPending OnTimeout Remember"},
 		{reflect.TypeFor[agent.Credential](), "Name Env Allow BaseURLEnv"},
-		{reflect.TypeFor[agent.EnvSection](), "Pass Deny Mask Set"},
+		{reflect.TypeFor[agent.EnvSection](), "Pass Keep Deny Mask Set"},
 		{reflect.TypeFor[agent.ReasonSection](), "Reads"},
 		{reflect.TypeFor[agent.FSSection](), "Write Ask DenyRead AskRead Watch DenyWrite Assurance Reads AppArmorAssumeRootNamespace"},
 		{reflect.TypeFor[agent.ExecSection](), "Allow Deny Ask Privileged Anonymous Assurance"},
-		{reflect.TypeFor[agent.NetSection](), "Assurance Allow Ask HTTP Listen Ingress Limits DNS Proxy"},
+		// The MCP family orders the tool lists and compares every other field of a server whole (tools.go).
+		{reflect.TypeFor[agent.MCPServer](), "Name Command URL Tools BusinessRules"},
+		{reflect.TypeFor[agent.MCPTools](), "Allow Deny Ask"},
+		// The DNS family orders what Allow and Types compile to and compares the rest whole (lookups.go).
+		{reflect.TypeFor[agent.DNSPolicy](), "Mode Allow Types MaxStale MaxParallel Cache"},
+		// Mode is always empty past Load, which turns mode: open into a nil section (ADR 0179): nothing to compare.
+		// OwnServers is read from the table, which carries it beside Listen.
+		{reflect.TypeFor[agent.NetSection](), "Mode Assurance Allow Ask HTTP Listen OwnServers Ingress Limits DNS Proxy"},
+		// The program arguments family (commands.go) reads what the index was built with and leaves out Entries' positions
+		// and notes, Helpers (the programs family's) and the grant each Unconstrained tool came from. It knows a pattern by
+		// its entry: every other field of Pattern is Parse's reading of the entry, its list and the rows, or a runtime
+		// grant's exact argv. A new field of one of these is a decision of what that family compares. Applets and UutilsTools
+		// are built from RuleTable.CoreFiles (GNU's files and the Rust ones, ADR 0174 D18 and D23), which the family
+		// orders itself (coresAtMost): the same files, each held to no more programs.
+		{reflect.TypeFor[agent.ExecCommands](), "Index Entries Identities IdentitiesMore Uutils Loaders Candidates Helpers Unconstrained"},
+		{reflect.TypeFor[execmatch.IndexOptions](), "Candidates Identities IdentitiesMore Loaders Unconstrained Applets Uutils UutilsTools"},
+		{reflect.TypeFor[execmatch.Pattern](), "Entry List Command Tool Row Bare Path Opts Operands Rest Words Warnings Runtime Argv0 fallback compat legacyDashes extraDashes released genWords genOpts genOperands genSeparator separated pathExact separator"},
 	} {
 		t.Run(tc.typ.Name(), func(t *testing.T) {
 			got := allFieldNames(tc.typ)
@@ -152,6 +174,40 @@ func table() *agent.RuleTable {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// TestCompareReadsNoChangeOfTheSessionFolders: a refusal the compile's inventory of the session folders made in one table
+// only is no change in any family, in either direction, and hides no other one: a refusal of the contract's, or another
+// built-in one, that only one table has is still a change.
+func TestCompareReadsNoChangeOfTheSessionFolders(t *testing.T) {
+	found := agent.FSRule{Kind: agent.FSDenyRead, Path: "/run/user/1000/systemd/units", BuiltIn: true, BuiltinRule: agent.BuiltinHostIPC}
+	with := func(rows ...agent.FSRule) *agent.RuleTable {
+		rt := table()
+		rt.Builtins = &agent.BuiltinRefusals{Runtime: []string{"/run/user/1000"}}
+		rt.FS = append(rt.FS, rows...)
+		return rt
+	}
+	changed := func(a, b *agent.RuleTable) (families []string) {
+		for _, r := range Compare(a, b) {
+			if r.Direction != Unchanged {
+				families = append(families, r.Family)
+			}
+		}
+		return families
+	}
+	if there, gone := changed(with(), with(found)), changed(with(found), with()); len(there) != 0 || len(gone) != 0 {
+		t.Errorf("a file that came in a session folder is a change of %q, one that went of %q", there, gone)
+	}
+	for name, row := range map[string]agent.FSRule{
+		"the contract's refusal":    {Kind: agent.FSDenyRead, Path: "/run/user/1000/mine"},
+		"another built-in refusal":  {Kind: agent.FSDenyRead, Path: "/run/user/1000/other", BuiltIn: true, BuiltinRule: "builtin.other"},
+		"a built-in write refusal":  {Kind: agent.FSDenyWrite, Path: "/run/user/1000/written", BuiltIn: true, BuiltinRule: agent.BuiltinHostIPC},
+		"the contract's write rule": {Kind: agent.FSWrite, Path: "/run/user/1000/work"},
+	} {
+		if got := changed(with(row), with(found)); len(got) == 0 {
+			t.Errorf("%s went and Compare says nothing changed", name)
+		}
+	}
+}
 
 func TestNetworkLimitsNilZeroAndMixed(t *testing.T) {
 	for _, tc := range []struct {
@@ -183,7 +239,7 @@ func TestNetworkLimitsNilZeroAndMixed(t *testing.T) {
 }
 
 func TestApprovalConfigurationOrdering(t *testing.T) {
-	base := agent.AskConfig{Hold: agent.AskHoldConnect, Timeout: agent.Duration(time.Minute), MaxPending: 2, OnTimeout: agent.AskOnTimeoutRefuseAlways}
+	base := agent.AskConfig{Hold: agent.AskHoldConnect, Timeout: agent.Duration(time.Minute), MaxPending: 2, OnTimeout: agent.AskOnTimeoutRefuseAlways, Remember: agent.Duration(time.Hour)}
 	for _, tc := range []struct {
 		name   string
 		mutate func(*agent.AskConfig)
@@ -193,6 +249,8 @@ func TestApprovalConfigurationOrdering(t *testing.T) {
 		{"shorter response", func(v *agent.AskConfig) { v.Timeout /= 2 }, Narrowed},
 		{"more pending", func(v *agent.AskConfig) { v.MaxPending++ }, Widened},
 		{"less pending", func(v *agent.AskConfig) { v.MaxPending-- }, Narrowed},
+		{"answers kept for longer", func(v *agent.AskConfig) { v.Remember = agent.Duration(48 * time.Hour) }, Widened},
+		{"answers no longer kept", func(v *agent.AskConfig) { v.Remember = 0 }, Narrowed},
 		{"timeout retry", func(v *agent.AskConfig) { v.OnTimeout = agent.AskOnTimeoutRefuse }, Widened},
 		{"hold transition", func(v *agent.AskConfig) { v.Hold = agent.AskHoldRequest }, CannotClassify},
 	} {
@@ -211,6 +269,13 @@ func TestApprovalConfigurationOrdering(t *testing.T) {
 	a.AskConfig = &base
 	if r := rowResult(t, "approval configuration", a, b); r.Direction != Narrowed {
 		t.Fatalf("broker removal: %+v", r)
+	}
+	// A person reads these times at `tego rules import --force`, which said "604800000000000 (was 0)" for a week.
+	week, none := base, base
+	week.Remember, none.Remember = agent.Duration(7*24*time.Hour), 0
+	a.AskConfig, b.AskConfig = &none, &week
+	if r := rowResult(t, "approval configuration", a, b); len(r.NewlyAllowed) != 1 || !strings.HasSuffix(r.NewlyAllowed[0], ": 7d (was the run)") {
+		t.Fatalf("answers kept for a week: %q", r.NewlyAllowed)
 	}
 }
 
@@ -255,6 +320,7 @@ func TestSimpleFamiliesOrdering(t *testing.T) {
 		}, "Ask to connect to tcp://api.example:443"},
 		{"filesystem approvals", func(v *agent.RuleTable) { v.FSAsk = []agent.FSRule{{Path: "/work/out", Kind: agent.FSAsk}} }, "Ask to write /work/out"},
 		{"environment", func(v *agent.RuleTable) { v.Env = []string{"PATH"} }, "Pass environment variable PATH"},
+		{"own servers", func(v *agent.RuleTable) { v.OwnServers = true }, "Run TCP servers of its own on this computer and connect to them"},
 	} {
 		t.Run(tc.family, func(t *testing.T) {
 			a, b := table(), table()
@@ -279,6 +345,60 @@ func TestSimpleFamiliesOrdering(t *testing.T) {
 	a.ReasonReads, b.ReasonReads = agent.ReasonReadsOn, agent.ReasonReadsOff
 	if r := rowResult(t, "read recording", a, b); r.Direction != Widened {
 		t.Fatalf("reads: %+v", r)
+	}
+}
+
+// TestEnvironmentCredentialFilterOrdering (ADR 0067 D5): with no pass list a run leaves out the names that mark a
+// credential and the values that look like one unless env.keep names the variable, so naming any variable in env.keep,
+// or a pass list that replaces no pass list, widens; a pass list that lists only names kept before narrows; and a
+// generated contract's whole environment is wider than a filtered one.
+func TestEnvironmentCredentialFilterOrdering(t *testing.T) {
+	inherit := func(keep ...string) *agent.RuleTable {
+		v := table()
+		v.Env, v.EnvKeep = nil, keep
+		return v
+	}
+	pass := func(names ...string) *agent.RuleTable {
+		v := table()
+		v.Env = names
+		return v
+	}
+	whole := inherit()
+	whole.EnvWhole = true
+	for _, tc := range []struct {
+		name string
+		a, b *agent.RuleTable
+		want Direction
+		text string
+	}{
+		{"keep a credential", inherit(), inherit("GH_TOKEN"), Widened, "Pass environment variable GH_TOKEN"},
+		{"stop keeping it", inherit("GH_TOKEN"), inherit(), Narrowed, ""},
+		// An ordinary name was left out when its value looked like a credential; keep passes it whatever its value.
+		{"keep an ordinary name", inherit(), inherit("DATABASE_URL"), Widened, "Pass environment variable DATABASE_URL"},
+		{"stop keeping an ordinary name", inherit("DATABASE_URL"), inherit(), Narrowed, ""},
+		{"keep a proxy variable", inherit(), inherit("HTTPS_PROXY"), Unchanged, ""},
+		{"a pass list naming a credential", inherit(), pass("PATH", "GITHUB_TOKEN"), Widened, "Pass environment variable GITHUB_TOKEN"},
+		// A pass list stops the value check of the names it lists: what it passes is not a subset of what the filter
+		// passed, though it names fewer variables.
+		{"a pass list of ordinary names", inherit(), pass("PATH", "HOME", "DATABASE_URL"), Widened,
+			ValueUncheckedEnvironment + ": DATABASE_URL, HOME, PATH"},
+		{"a pass list naming a kept credential", inherit("GITHUB_TOKEN"), pass("PATH", "GITHUB_TOKEN"), Widened,
+			ValueUncheckedEnvironment + ": PATH"},
+		{"a pass list naming only a kept credential", inherit("GITHUB_TOKEN"), pass("GITHUB_TOKEN"), Narrowed, ""},
+		{"filtered from a pass list", pass("PATH", "HOME"), inherit(), Widened, WholeEnvironment},
+		{"a deny of an ordinary name lifted", func() *agent.RuleTable { v := inherit(); v.Deny = []string{"DATABASE_URL"}; return v }(), inherit(), Widened, "Pass environment variable DATABASE_URL"},
+		{"a deny of an ordinary name added", inherit(), func() *agent.RuleTable { v := inherit(); v.Deny = []string{"DATABASE_URL"}; return v }(), Narrowed, ""},
+		{"keep under a pass list", pass("PATH"), func() *agent.RuleTable { v := pass("PATH"); v.EnvKeep = []string{"GH_TOKEN"}; return v }(), Widened, "Pass environment variable GH_TOKEN"},
+		{"whole from filtered", inherit(), whole, Widened, CredentialEnvironment},
+		{"filtered from whole", whole, inherit(), Narrowed, ""},
+		{"a deny of a credential lifted", func() *agent.RuleTable { v := inherit(); v.Deny = []string{"GH_TOKEN"}; return v }(), inherit(), Unchanged, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := rowResult(t, "environment", tc.a, tc.b)
+			if r.Direction != tc.want || tc.text != "" && !slices.Contains(r.NewlyAllowed, tc.text) {
+				t.Fatalf("%+v, want %s with %q", r, tc.want, tc.text)
+			}
+		})
 	}
 }
 
@@ -354,6 +474,43 @@ func TestNetworkTransportOrdering(t *testing.T) {
 	}
 	if r := rowResult(t, "destinations", b, a); r.Direction != Widened {
 		t.Fatalf("TCP and UDP: %+v", r)
+	}
+}
+
+// TestAServersOwnRuleIsReadAsTheEntryItStandsFor: the rule a tool server's url derives allows TCP to its address, whatever
+// server it is named after, and the sentence says only what the change moves.
+func TestAServersOwnRuleIsReadAsTheEntryItStandsFor(t *testing.T) {
+	row := func(proto, server string) agent.NetRule {
+		return agent.NetRule{Host: "docs.example", Port: 443, Proto: proto, Verdict: agent.VerdictAllow, MCP: server, Raw: proto + " row of " + server}
+	}
+	entry, one, two := row(agent.ProtoInet, ""), row(agent.ProtoTCP, "one"), row(agent.ProtoTCP, "two")
+	entry.Raw = "docs.example:443"
+	udp, tcp := row(agent.ProtoUDP, ""), row(agent.ProtoTCP, "")
+	const udpOnly = "Connect to udp://docs.example:443"
+	for _, tc := range []struct {
+		name         string
+		a, b         []agent.NetRule
+		there, back  Direction
+		opened, lost []string
+	}{
+		{"the entry goes", []agent.NetRule{entry}, []agent.NetRule{one}, Narrowed, Widened, nil, []string{udpOnly}},
+		{"a TCP entry goes", []agent.NetRule{tcp}, []agent.NetRule{one}, Unchanged, Unchanged, nil, nil},
+		{"a UDP entry goes", []agent.NetRule{udp}, []agent.NetRule{one}, Widened, Widened, []string{"Connect to tcp row of one"}, []string{"Connect to udp row of "}},
+		{"one of two servers goes", []agent.NetRule{one, two}, []agent.NetRule{two}, Unchanged, Unchanged, nil, nil},
+		{"the entry goes, and there are two servers", []agent.NetRule{entry}, []agent.NetRule{one, two}, Narrowed, Widened, nil, []string{udpOnly}},
+		{"the last server goes", []agent.NetRule{one}, nil, Narrowed, Widened, nil, []string{"Connect to tcp row of one"}},
+		{"the entry goes, and nothing stands for it", []agent.NetRule{entry}, nil, Narrowed, Widened, nil, []string{"Connect to docs.example:443"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := table(), table()
+			a.Net, b.Net = tc.a, tc.b
+			if r := rowResult(t, "destinations", a, b); r.Direction != tc.there || !slices.Equal(r.NewlyAllowed, tc.opened) || !slices.Equal(r.NoLongerAllowed, tc.lost) {
+				t.Errorf("there: %+v, want %s, opened %q, lost %q", r, tc.there, tc.opened, tc.lost)
+			}
+			if r := rowResult(t, "destinations", b, a); r.Direction != tc.back || !slices.Equal(r.NewlyAllowed, tc.lost) || !slices.Equal(r.NoLongerAllowed, tc.opened) {
+				t.Errorf("back: %+v, want %s, opened %q, lost %q", r, tc.back, tc.lost, tc.opened)
+			}
+		})
 	}
 }
 
@@ -535,5 +692,36 @@ func TestBaselineComparisonKeepsEffectiveAuthorityVisible(t *testing.T) {
 	b.Baseline = &agent.BaselineTable{Applied: true}
 	if r := rowResult(t, "machine baseline", a, b); r.Direction != CannotClassify {
 		t.Fatalf("baseline snapshot change hidden: %+v", r)
+	}
+}
+
+// A widened family is Swapped when it also gives something up: compared the other way round it widens too.
+func TestSwappedMarksAFamilyThatAlsoGivesSomethingUp(t *testing.T) {
+	write := func(path string) []agent.FSRule {
+		return []agent.FSRule{{Kind: agent.FSWrite, Path: path, Resolved: path, Access: agent.AccessWriteSet}}
+	}
+	for _, tc := range []struct {
+		name     string
+		from, to []agent.FSRule
+		want     Direction
+		swapped  bool
+		lost     []string // what the undo would newly allow
+	}{
+		{"nothing", write("/work"), write("/work"), Unchanged, false, nil},
+		{"an entry added", write("/work"), append(write("/work"), write("/other")...), Widened, false, nil},
+		{"an entry removed", append(write("/work"), write("/other")...), write("/work"), Narrowed, false, []string{"/other"}},
+		{"one entry for another", write("/work"), write("/other"), Widened, true, []string{"/work"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := table(), table()
+			a.FS, b.FS = tc.from, tc.to
+			r := rowResult(t, "filesystem", a, b)
+			if r.Direction != tc.want || r.Swapped != tc.swapped {
+				t.Fatalf("%+v, want %s swapped %v", r, tc.want, tc.swapped)
+			}
+			if !slices.EqualFunc(r.NoLongerAllowed, tc.lost, strings.Contains) {
+				t.Fatalf("no longer allowed: %q, want %q", r.NoLongerAllowed, tc.lost)
+			}
+		})
 	}
 }

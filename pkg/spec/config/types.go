@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package config
 
@@ -162,6 +162,12 @@ type RecordConfig struct {
 	// which=ledger_bytes, so an agent under a restarting unit starts a new ledger instead of growing one without
 	// bound. Unbounded by default; every layer may lower it, none raise it (R15).
 	MaxRunBytes Ceiling[ByteSize]
+	// SegmentBytes splits a run's record into segment files (events.000000.jsonl, ...), each started once the one
+	// before holds this many bytes, so a run's record is no longer one file that grows to the ceiling above. 0, the
+	// default, writes one events.jsonl. Whether a run is split is decided when the run starts and never changes.
+	// An older Tego refuses a config that holds the key (an unknown key), and given a split folder v0.2.0-rc.7 reads it
+	// while v0.1.3 finds no record and answers status wrongly (docs/OPERATIONS.md), which is why it is off by default.
+	SegmentBytes Setting[ByteSize]
 }
 
 // BPFConfig holds the settings of the tier-2 build's pinned objects.

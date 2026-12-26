@@ -1,6 +1,6 @@
 //go:build tools
 
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package tools names the TCB's allowed third-party modules (docs/REPO-LAYOUT.md), so go.mod keeps each one at its
 // pinned version. Every one but go-landlock is also imported by the code; go-landlock is in no shipped package's

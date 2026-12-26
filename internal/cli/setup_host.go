@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -16,9 +16,14 @@ import (
 type guideHost string
 
 const (
-	hostLinux   guideHost = "linux"
-	hostMac     guideHost = "mac"
+	hostLinux guideHost = "linux"
+	hostMac   guideHost = "mac"
+	// hostWindows is Tego's own Linux inside Windows: its Windows installer made it, and the Windows tego command updates
+	// it, removes it and opens its dashboard. hostWSL is a WSL distribution of the person's own that Tego was installed
+	// in, which that command knows nothing of: what a Linux installation does for itself is done there, and only a
+	// browser on Windows cannot reach its dashboard (WSL's forwarding is not the person's own connection).
 	hostWindows guideHost = "windows"
+	hostWSL     guideHost = "wsl"
 )
 
 // setupHost accepts the old Mac command too. An old engine ignores the new
@@ -34,10 +39,13 @@ func setupHost() guideHost {
 		return hostMac
 	}
 	// WSL still supplies the distribution name when interop and Windows PATH
-	// import are disabled. A shell opened with wsl.exe must use Windows wording
-	// and the same dashboard refusal as the native command.
-	if os.Getenv("WSL_DISTRO_NAME") != "" {
+	// import are disabled. A shell opened in Tego's Linux with wsl.exe must use
+	// Windows wording and the same dashboard refusal as the native command.
+	if ownDistribution() {
 		return hostWindows
+	}
+	if os.Getenv("WSL_DISTRO_NAME") != "" {
+		return hostWSL
 	}
 	return hostLinux
 }
@@ -47,6 +55,13 @@ func (h guideHost) returnTo() string {
 		return "Windows"
 	}
 	return "your Mac"
+}
+
+// typedOutside reports whether the person types on the Mac or in Windows, whose tego starts in the project set up last:
+// they did not choose the folder of this Linux they are in, and a path in it means nothing where they type. The shell
+// that tego shell opens on a Mac is in this Linux.
+func (h guideHost) typedOutside() bool {
+	return h == hostWindows || h == hostMac && os.Getenv("TEGO_MAC_SHELL") != "1"
 }
 
 // windowsLinuxPath accepts File Explorer's own spelling for an existing project.
@@ -151,8 +166,8 @@ func classifyWindowsPath(arg string) (windowsForm, string) {
 // ownDistribution reports whether this process runs in Tego's own Windows-managed distribution, the one the
 // installer provisions and the Windows command enters: the guest entry sets TEGO_HOST_KIND=windows only for the
 // commands that command runs, and the distribution is named tego. Neither is a proof (the words are all they decide: a
-// caller who sets them gets the words of Tego's distribution); another WSL distribution (setupHost says hostWindows
-// for it too, for the guide's wording) has neither and keeps its own drives.
+// caller who sets them gets the words of Tego's distribution); another WSL distribution (hostWSL) has neither and keeps
+// its own drives.
 func ownDistribution() bool {
 	return os.Getenv("TEGO_HOST_KIND") == "windows" || os.Getenv("WSL_DISTRO_NAME") == "tego"
 }
@@ -166,11 +181,12 @@ func ownDistribution() bool {
 // (Tego installed in an Ubuntu) neither name is true: the words say only that a Windows path is not a Linux path
 // there, and where the file is if the drive is mounted (/mnt/c/...); a form with nothing true to add adds nothing.
 func windowsPathWords(arg string, folder bool) string {
-	if setupHost() != hostWindows {
+	host := setupHost()
+	if host != hostWindows && host != hostWSL {
 		return ""
 	}
 	form, linux := classifyWindowsPath(arg)
-	if !ownDistribution() {
+	if host == hostWSL {
 		switch form {
 		case windowsDrive:
 			a := strings.Trim(strings.TrimSpace(arg), `"`)

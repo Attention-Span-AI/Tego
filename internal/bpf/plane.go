@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package bpf
 
@@ -281,6 +281,8 @@ type PlaneBlockState struct {
 	OverRead  uint16
 	OverWrite uint16
 	Pad       uint32
+	// Table is the word of a second name table of the slot (tego_plane_block_state.live_run), 0 for none. This build writes none.
+	Table uint64
 }
 
 // PlaneBlockRowsMax is the row count of one slot's live-block map (TEGO_PLANE_BLOCK_ROWS_MAX).
@@ -291,17 +293,36 @@ const PlaneBlockRowsMax = 1024
 // header carries: no fs row reaches it, and a name entry's tag and PlaneRuleNone have the name bit (0x8000) set.
 const (
 	PlaneRuleLiveBlock uint16 = 0x4000
-	PlaneBlockIDMax    uint16 = 0x3fff
+	PlaneBlockIDMax    uint16 = 0x1fff
+	planeLiveIDMask    uint16 = 0x3fff
 )
+
+// PlaneRuleGitLink is the bit of a refusal of a symbolic link, or of something from outside, at a name in a git
+// directory (TEGO_PLANE_RULE_GIT_LINK), below it the position of the row the walk met, which the ledger names
+// agent.GitDirLinkRule. No fs row reaches it (PlaneRowsMax), and no name or live block's tag has it with 0x4000 and
+// 0x8000 clear.
+const PlaneRuleGitLink uint16 = 0x1000
+
+// PlaneGitDirLinkRow is the row a git directory's refusal names, false for a rule_idx no such refusal carries.
+func PlaneGitDirLinkRow(idx uint16) (int, bool) {
+	if idx&0xf000 != PlaneRuleGitLink {
+		return 0, false
+	}
+	return int(idx &^ PlaneRuleGitLink), true
+}
 
 // PlaneLiveBlockID is the live block a plane refusal's rule_idx names, false for a rule no live block made.
 func PlaneLiveBlockID(idx uint16) (uint16, bool) {
 	if idx&0x8000 != 0 || idx&PlaneRuleLiveBlock == 0 {
 		return 0, false
 	}
-	id := idx & PlaneBlockIDMax
+	id := idx & planeLiveIDMask
 	return id, id != 0
 }
+
+// PlaneTableSlots is how many slots the outer maps the name check reads hold (TEGO_PLANE_TABLE_SLOTS): a run's own is below
+// MaxSlots, and this build uses no other.
+const PlaneTableSlots = 3 * MaxSlots
 
 // PlaneExecPinProgram is the plane's tp_btf/sched_process_exec program of mode m (ADR 0048 (3) P2,
 // bpf/decide_execpin.h): it checks each exec of a pinned run against its armed pin and kills it before its first

@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledgerview
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"sync"
 
@@ -14,6 +15,8 @@ import (
 // follows the line page's rule (proc.go) in one forward pass over the run's lines: a process is an exec_id; a forked
 // process runs its parent's program (parent_exec_id) until an exec the kernel let through starts its own; a refused
 // exec changes nothing. A line of a pid that made no exec at or before it has no program: a parent is never guessed.
+// A pid the kernel gave to a second process is that process's from its start (bootClock.startedBy), which its first
+// exec line tells: the pass then goes back and takes the earlier program off the lines written since.
 //
 // Two cases read better than the record's own words. An exec of /proc/self/exe (Codex starts its sandbox helper that
 // way) runs the program the process already ran, so it keeps that name instead of "exe". And the pass is
@@ -21,7 +24,8 @@ import (
 // walk the whole run again on every line.
 
 // progIndex is one run's programs: names, and for each line (by index in the run's lines) its name's index, -1 when
-// not known. Its slices only grow; a reader holds them cut to the run version it reads.
+// not known. A reader holds its slices cut to the run version it reads, so an entry a reader may hold is never written
+// again: a pass that must change one works on a copy of of.
 type progIndex struct {
 	names []string
 	// paths is each name's program as the record gave it, the pathname the name was cut from (a name is its last
@@ -32,6 +36,8 @@ type progIndex struct {
 	// indexes, and the last line taken (to see that a longer run is the same run grown).
 	byID     map[string]*progProc
 	byPid    map[int]*progProc
+	clock    bootClock
+	held     int // of[:held] may be in a reader's hands
 	ids      map[string]int32
 	lastSeq  uint64
 	lastOff  int64
@@ -107,11 +113,12 @@ func (x *progIndex) extend(evs []Event) {
 	if len(x.of) == 0 && len(evs) > 0 {
 		x.firstOff = evs[0].off
 	}
+	x.held = len(x.of) // what the passes before this one handed out
 	for i := len(x.of); i < len(evs); i++ {
 		e := &evs[i]
 		prog := int32(-1)
 		if e.Kind == string(record.KindExec) && !e.Mirror {
-			prog = x.exec(e)
+			prog = x.exec(evs, int32(i)) //nolint:gosec // a run holds far fewer than 2^31 lines (MaxLines)
 		} else if p := x.byPid[e.pid]; p != nil {
 			prog = p.prog
 		}
@@ -122,9 +129,10 @@ func (x *progIndex) extend(evs []Event) {
 	}
 }
 
-// exec takes an exec line: the process it names (new when the pid's exec_id changed, running its parent's program)
-// and, when the kernel let it through, its new program. It answers the program the process runs after the line.
-func (x *progIndex) exec(e *Event) int32 {
+// exec takes the exec line evs[at]: the process it names (new when the pid's exec_id changed, running its parent's
+// program) and, when the kernel let it through, its new program. It answers the program the process runs after the line.
+func (x *progIndex) exec(evs []Event, at int32) int32 {
+	e := &evs[at]
 	var p struct {
 		ID     string `json:"exec_id"`
 		Parent string `json:"parent_exec_id"`
@@ -142,6 +150,14 @@ func (x *progIndex) exec(e *Event) int32 {
 			pr.prog = parent.prog // forked: it runs its parent's program until its own exec
 		}
 		x.byID[p.ID] = pr
+		if start, ok := startOfExecID(p.ID); ok {
+			if e.mono > 0 {
+				x.clock.anchor(at, int64(start)-int64(e.mono)) //nolint:gosec // nanoseconds since boot: far below 2^63
+			}
+			if x.byPid[e.pid] != nil {
+				x.reused(evs, at, start)
+			}
+		}
 	}
 	x.byPid[e.pid] = pr
 	if e.Verdict == string(record.VerdictRefused) {
@@ -164,6 +180,31 @@ func (x *progIndex) exec(e *Event) int32 {
 	}
 	pr.prog = k
 	return k
+}
+
+// reused takes the earlier program off the lines of the pid of evs[at], the first exec line of a second process of
+// that pid, that were written after the process started (start): they are the later process's, which had made no exec.
+// The walk back ends at the first line written before it started.
+func (x *progIndex) reused(evs []Event, at int32, start uint64) {
+	for i := at - 1; i >= 0 && x.clock.startedBy(start, i, evs[i].mono); i-- {
+		if evs[i].pid != evs[at].pid || x.of[i] < 0 {
+			continue
+		}
+		if int(i) < x.held {
+			x.of, x.held = slices.Clone(x.of), 0
+		}
+		x.of[i] = -1
+	}
+}
+
+// triedProgram is the program a refused start tried to run, by name and pathname; both "" for every other line. A
+// refused exec changes no process's program (progIndex), so prog: and the Program facet read it from the line.
+func triedProgram(e *Event) (name, full string) {
+	exec := e.Kind == string(record.KindExec) || (e.Kind == string(record.KindRefused) && e.Op == "exec")
+	if !exec || !e.Refused() {
+		return "", ""
+	}
+	return programName(e), e.Program()
 }
 
 // selfExe reports whether path is a process's own program by its /proc link (/proc/self/exe, /proc/<pid>/exe).

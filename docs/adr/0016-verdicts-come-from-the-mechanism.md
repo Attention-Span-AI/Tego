@@ -10,6 +10,16 @@ Decision: (1) A verdict on a ledger line is one of: the answer the producer gave
 (4) One producer per (tier, syscall kind, outcome), written as a table in spec/record/v1. Tier 1: the supervisor for every notified kind. Tiers 2 and 3 with the kernel record readable: the supervisor for what it answers itself (connects and sends it performs or relays; its own refusals: deny_write, unreadable arguments, unmatched or anonymous execs, socket families); the kernel for every kind in item 3's list after a CONTINUE, for successful execs (sched_process_exec), and for plane refusals on hooks without a recorder fexit (ADR 0024). The fanotify fallback's listener for the opens the core routes to it, the recorder dropping its own line for exactly those opens by the same core function. The kernel's connect record only for io_uring: true runs. When the kernel record for a kind is unavailable (lockdown fields, or before ADR 0026 the second concurrent run of a build), the supervisor produces that kind with the run tier's own model (root intersected with landlock, or the fanotify model in the fallback), never tier 1's, or observed when the model cannot decide, and the run's gap says so. supervisor.Options.KernelRecords is a per-kind set.
 (5) With one producer per action, drift and status count lines as actions, and ADR 0017 asserts no action has two verdict lines. No correlation key is added to record v1.
 
+Note 2026-12-25 (public issue #169): (2) covers the domain's scope for tracing too, not only its rules for files. The
+kernel asks at the open of `/proc/<pid>/environ`, `maps` and a few more files whether the caller may trace the process,
+and the domain refuses that for every process outside the run. The supervisor continued such an open and its line said
+`allow`. It now says `refused`, rule `process-scope`, reason `landlock-topology`. A process is outside when its cgroup is
+not the run's. The files about a process's memory are not refused for a kernel thread or a process that is ending, which
+have none. Where the cgroup cannot be read, the line keeps the rules' answer and Tego's own log says so. Which files the
+kernel asks about is held to the running kernel by `TestIntegrationAPrivateFilesLineSaysWhatTheKernelDid`. Not changed:
+the line at the root tiers, where the recorder's hook runs before the kernel asks, and the line of an open through a link
+of such a process (GAPS C110).
+
 Why: [measured, 64 contracts x 12 fs actions] Tier 1 on 6.17: the seccomp line says refused for 52 of 768 actions that succeeded; last-refusal.json and drift repeat it. Tier 2 in the 6.17 guest: the kernel recorder is wrong on 66 of 768, the seccomp line on 28, and 483 actions produced 2 or 3 lines.
 [documented, code] supervisor fs.go fsVerdictIn is nearest-wins while tier 1 is Landlock's union, and fs_test.go:69 pins the wrong answer; observe/rules.go inferFS stamps verdicts; trace_proc.bpf.c's five fentry programs run before the chain and stamp TEGO_V_OBSERVED.
 [documented, security/security.c at v6.12 and v6.13, checked today] v6.12's security_file_open returns fsnotify_open_perm(file) after call_int_hook; v6.13's is call_int_hook alone.

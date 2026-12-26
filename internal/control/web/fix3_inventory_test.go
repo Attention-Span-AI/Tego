@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -88,6 +88,7 @@ func TestNumberInsideRequestCardIsFound(t *testing.T) {
 }
 
 func TestEveryNumberExclusionKeepsWalkingChildren(t *testing.T) {
+	t.Parallel()
 	for id := range numberExclusions(t) {
 		body := `<span data-number-exclude="` + id + `">identity42<span>12 refused</span></span>`
 		got := strings.Join(unmarkedNumbers(t, body), " ")

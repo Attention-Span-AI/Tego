@@ -1,5 +1,9 @@
 # Architecture
 
+> **This edition runs rules at Basic (tier `landlock`), with no root.** Plus (tier `cgroup`) and Max (tier `bpflsm`), which
+> need root, are not in this edition, and neither are `tego adopt`, `tego agents` and Adjustable mode. What this page says of them
+> describes releases up to v0.2.0-rc.7 and builds made after it.
+
 Design baseline revised 2026-09-21 after the verification pass; current tier summary and implementation boundaries reconciled 2026-10-03. Facts marked (verified) were checked against kernel sources, man
 pages, vendor documentation or this machine; the rest is design to be proven in `test/`.
 
@@ -164,6 +168,8 @@ processes are non-dumpable, so only a root supervisor can serve their asks).
   verified). `tego run` forwards `SIGTERM`/`SIGHUP`/`SIGUSR1`/`SIGUSR2` always, `SIGINT`/`SIGQUIT` only when stdin is
   not a terminal. `SIGINT`/`SIGQUIT`/`SIGTERM`/`SIGHUP` start `stop_grace` (default 10 s); a second `SIGINT` or `SIGQUIT` within 2 s
   (either key after either) or expiry writes `cgroup.kill`. `run_end reason=signal signal=<n> escalated=<bool>`; the exit code stays the agent's own.
+  A signal the agent sends to that group reaches the group's processes in the run and no other: from Landlock ABI 6 by
+  the kernel's scope, below it from the supervisor.
   A `SIGHUP` the launcher inherited as ignored (`nohup`) stays ignored, for it and the agent. An agent that stops
   itself stops the launcher with it when they share a terminal, and is resumed when the launcher is continued.
 - **Supervisor death.** `PDEATHSIG` kills the agent's main process; descendants keep the inherited filter and, with
@@ -220,7 +226,7 @@ processes are non-dumpable, so only a root supervisor can serve their asks).
   file description, verified) and performs the `connect()` itself with the sockaddr it read; it returns the real
   result (0 or `-EINPROGRESS` for non-blocking sockets). Undeclared hosts get `-EACCES` with a reason, the errno of
   a connect the supervisor refuses, in every tier (SEMANTICS §5); `ECONNREFUSED` stays what a real peer answers, which a relay returns as it
-  came. (*Amended 2026-09-23:* this said `-ECONNREFUSED`, which the supervisor never returned; and then "the errno of a
+  came, or, under `net.own_servers`, what the kernel would answer where nobody listens (ADR 0206). (*Amended 2026-09-23:* this said `-ECONNREFUSED`, which the supervisor never returned; and then "the errno of a
   network refusal in every tier", which SEMANTICS §5 does not say: at tier 2 an unconnected datagram the supervisor
   continues meets the kernel program's `-EPERM`, and Landlock's abstract-unix scope refuses with `-EPERM`. It then
   said "the errno of a refused connect in every tier", which those same two contradict for a connect the kernel
@@ -237,8 +243,9 @@ processes are non-dumpable, so only a root supervisor can serve their asks).
   refused with `-EACCES`, an admitted one `CONTINUE`d and read again by the kernel; a stated TOCTOU limit on the allow
   only, amended 2026-10-16, supervisor R13b); race-free UDP is a root-tier property (`socket_sendmsg`, `cgroup/sendmsg`).
 - `ask` entries carry no rights of their own in any tier: they compile as refused, and the approval is the
-  supervisor's `ADDFD` or connect-on-duplicate, never a `CONTINUE`. Other modifications inside an `fs.ask` directory
-  (rename, unlink, mkdir, truncate, chmod) are refused, not asked.
+  supervisor's `ADDFD` or connect-on-duplicate, never a `CONTINUE`. A rename, unlink, mkdir or link inside an `fs.ask`
+  directory is asked too, and made by the supervisor on the names it pinned (ADR 0047); a truncate by path and a chmod
+  there are refused, not asked.
 - Every read of target memory is bracketed by `SECCOMP_IOCTL_NOTIF_ID_VALID` (verified requirement).
 - **The filter.** Before matching any syscall number it verifies `seccomp_data.arch == AUDIT_ARCH_X86_64` (or the
   build's native arch) and that the x32 bit is clear in `nr`; a call from another ABI is refused with `-ENOSYS`, because
@@ -449,7 +456,7 @@ claim follows from the feature list or a diagnostic tier alone.
 `make vm-matrix` as `cgroup_mode` (TIER3-PLAN §7, test/vm/README.md), and the per-mode costs are enforce-plane §2.18
 and §10.1.
 
-*Note 2026-10-05 ([test/vm](../test/vm/README.md)):* the matrix gained three rows. Ubuntu 25.10's GA kernel (6.17, ABI 7) is the kernel the project is developed on. Fedora 7.2 is the first row with Landlock ABI 9 and 10, so the pathname unix socket and UDP port rules run against a kernel that has them. Ubuntu 22.04's GA kernel (5.15, ABI 1) is a doctor-only row: it asserts the refusal in the table's first line instead of running the kill tests, since no tier is offered there. Ubuntu 22.04 GA is not a supported platform; the table says what Tego does on it.
+*Note 2026-10-05 (the project's guest matrix):* the matrix gained three rows. Ubuntu 25.10's GA kernel (6.17, ABI 7) is the kernel the project is developed on. Fedora 7.2 is the first row with Landlock ABI 9 and 10, so the pathname unix socket and UDP port rules run against a kernel that has them. Ubuntu 22.04's GA kernel (5.15, ABI 1) is a doctor-only row: it asserts the refusal in the table's first line instead of running the kill tests, since no tier is offered there. Ubuntu 22.04 GA is not a supported platform; the table says what Tego does on it.
 
 Mechanism minimums upstream: `cgroup.kill` 5.14 · Landlock ABI 1 fs 5.13, 2 refer 5.19, 3 truncate 6.2, 4 TCP 6.7,
 5 ioctl_dev 6.10, 6 scopes 6.12, 7 audit 6.15, 8 TSYNC 7.0, 9 pathname unix 7.1, 10 UDP 7.2, 11 NO_NEW_PRIVS flag 7.3 ·

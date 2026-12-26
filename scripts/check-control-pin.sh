@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # check-control-pin.sh [--static] TEGO CONTROL: checks that TEGO pins CONTROL (ADR 0100 (1b)). `make build` runs it on
 # bin/tego and bin/tego-control, and .goreleaser.yaml's tego-control build on each target's pair.

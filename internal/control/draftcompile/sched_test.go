@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package draftcompile
 
@@ -13,10 +13,13 @@ import (
 	"github.com/attention-span-ai/tego/internal/contracts"
 )
 
-// The tests of this package never read the real scheduler: a busy machine would decide what they find. The compiler
-// child is watched through a fake whose counters follow the wall clock by a share the test names. By default the
-// child is asleep with no run-queue wait, as a child that is blocked is.
-func init() { watchChild = (&fakeChild{state: 'S'}).watch }
+// The tests of this package never read the real scheduler nor this machine's mounts: either would decide what they find.
+// The compiler child is watched through a fake whose counters follow the wall clock by a share the test names. By default
+// the child is asleep with no run-queue wait, and something that is not this computer's own storage is mounted.
+func init() {
+	watchChild = (&fakeChild{state: 'S'}).watch
+	onlyLocalMounts = func() bool { return false }
+}
 
 type fakeChild struct {
 	mu    sync.Mutex
@@ -49,6 +52,14 @@ func useChild(t *testing.T, f *fakeChild) {
 	before := watchChild
 	watchChild = f.watch
 	t.Cleanup(func() { watchChild = before })
+}
+
+// useOnlyLocalMounts says for one test that every mounted filesystem is this computer's own.
+func useOnlyLocalMounts(t *testing.T) {
+	t.Helper()
+	before := onlyLocalMounts
+	onlyLocalMounts = func() bool { return true }
+	t.Cleanup(func() { onlyLocalMounts = before })
 }
 
 // A compile that is still running when its budget ends, and was starved of a CPU for most of it, is given more time
@@ -86,8 +97,9 @@ func TestStarvedCompilePastTheCapIsTooSlow(t *testing.T) {
 	waitSlots(t, 0)
 }
 
-// A compile whose child was asleep, or blocked in D, or whose counters cannot be read, is refused at the end of
-// the budget, with no extension and in words that claim no cause: not "the machine is very busy".
+// A compile whose child was asleep, or blocked in D where a network drive may be what it waits for, or whose counters
+// cannot be read, is refused at the end of the budget, with no extension and in words that claim no cause: not "the
+// machine is very busy".
 func TestCompileThatWasNotStarvedClaimsNoCause(t *testing.T) {
 	for name, f := range map[string]*fakeChild{
 		"asleep":                  {state: 'S'},
@@ -170,4 +182,47 @@ func TestRunningCompilePastTheCapIsStillWorking(t *testing.T) {
 		t.Fatalf("the cap ended after %v, want about 300ms + 500ms", waited)
 	}
 	waitSlots(t, 0)
+}
+
+// Where nothing but this computer's own storage is mounted, a compile child that waits in the kernel waits for this
+// computer's disk, which answers in the end: it is given more time and finishes.
+func TestCompileWaitingForThisDiskIsGivenMoreTimeAndFinishes(t *testing.T) {
+	useChild(t, &fakeChild{state: 'D'})
+	useOnlyLocalMounts(t)
+	ctx := within(t, 20*time.Second*raceScale, 400*time.Millisecond)
+	if _, err := Check(ctx, Request{Text: []byte("slow-finish")}); err != nil {
+		t.Fatalf("a compile that waited for this computer's disk and finished inside the cap was refused: %v", err)
+	}
+	waitSlots(t, 0)
+}
+
+// At the cap such a compile names the disk, and a child that only sleeps is no disk wait there either.
+func TestCompileWaitingForThisDiskPastTheCapNamesTheDisk(t *testing.T) {
+	useOnlyLocalMounts(t)
+	for _, c := range []struct {
+		name     string
+		child    *fakeChild
+		words    string
+		min, max time.Duration
+	}{
+		{"waiting in the kernel", &fakeChild{state: 'D'}, contracts.CompileDisk, 750 * time.Millisecond, 3 * time.Second},
+		{"asleep", &fakeChild{state: 'S'}, contracts.CompileNoAnswer, 250 * time.Millisecond, 700 * time.Millisecond * raceScale},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			useChild(t, c.child)
+			ctx := within(t, 20*time.Second, 300*time.Millisecond)
+			ctx.Value(budgetKey{}).(*compileBudget).extra = 500 * time.Millisecond // the cap, after this request's first budget
+			begin := time.Now()
+			_, err := Check(ctx, Request{Text: []byte("stall")})
+			waited := time.Since(begin)
+			if !contracts.IsCompileUnfinished(err) || !errors.Is(err, context.DeadlineExceeded) || !strings.HasPrefix(err.Error(), c.words+": draft compilation stopped") ||
+				strings.Contains(err.Error(), "does not compile") {
+				t.Fatalf("%v, want the words %q", err, c.words)
+			}
+			if waited < c.min || waited > c.max {
+				t.Fatalf("refused after %v, want %v to %v", waited, c.min, c.max)
+			}
+			waitSlots(t, 0)
+		})
+	}
 }

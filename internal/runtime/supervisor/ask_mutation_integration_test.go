@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration && (amd64 || arm64)
 
@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,7 +24,9 @@ import (
 	"github.com/attention-span-ai/tego/internal/liveblock"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"github.com/attention-span-ai/tego/internal/runtime/ask"
+	"github.com/attention-span-ai/tego/pkg/policy/gate"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
+	"github.com/attention-span-ai/tego/pkg/spec/askproto"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
 	"github.com/attention-span-ai/tego/pkg/spec/record"
 )
@@ -180,6 +183,13 @@ func askScopePolicy(scopes ...string) *Policy {
 	return pol
 }
 
+// askReadScopePolicy is a tier-1 table whose one fs.ask_read scope is scope.
+func askReadScopePolicy(scope string) *Policy {
+	pol := testPolicy(nil, []agent.FSRule{{Path: scope, Resolved: scope, Kind: agent.FSDenyRead, AskRead: true, Raw: scope}}, nil)
+	pol.Rules.Tier = backend.TierLandlock
+	return pol
+}
+
 var mutationNRs = []uint32{unix.SYS_UNLINKAT, unix.SYS_MKDIRAT, unix.SYS_RENAMEAT, unix.SYS_RENAMEAT2, unix.SYS_SYMLINKAT, unix.SYS_LINKAT, unix.SYS_OPENAT}
 
 type mutationLine struct {
@@ -210,12 +220,10 @@ func mustWrite(t *testing.T, p, data string) {
 }
 
 // shown reports whether a listed ask's name is want as the list shows it: whole, or, for a name over the list's 128
-// bytes, its first 128 bytes with the summary marked truncated.
+// bytes, the protocol's cut of it (its start and its end) with the summary marked truncated.
 func shown(s ask.Summary, got, want string) bool {
-	if len(want) > 128 {
-		return s.TargetTruncated && got == want[:128]
-	}
-	return got == want
+	listed, cut := askproto.Cut(want, askproto.MaxSummaryTarget)
+	return got == listed && (!cut || s.TargetTruncated)
 }
 
 func readOr(p string) string {
@@ -224,6 +232,17 @@ func readOr(p string) string {
 		return "<" + err.Error() + ">"
 	}
 	return string(b)
+}
+
+func there(p string) bool { _, err := os.Lstat(p); return err == nil }
+
+// tryOpen opens p and closes what it got: the open's own result is all the caller asks.
+func tryOpen(p string, flags int) error {
+	fd, err := unix.Openat(unix.AT_FDCWD, p, flags|unix.O_CLOEXEC, 0o600)
+	if err == nil {
+		_ = unix.Close(fd)
+	}
+	return err
 }
 
 // An approved rename in an fs.ask scope is made on the directory the ask pinned: a symlink the agent swaps during the
@@ -404,6 +423,216 @@ func TestAskMutationBeneathNoScopeKeepsItsPath(t *testing.T) {
 	asked, _, err := heldMutations(t, mutationNRs, pol, func() error { return unix.Unlinkat(unix.AT_FDCWD, filepath.Join(secret, "f"), 0) }, nil, func(ask.Summary) bool { return true })
 	if err != nil || len(asked) != 0 {
 		t.Fatalf("unlink beneath no scope: %v, asks %+v", err, asked)
+	}
+}
+
+// TestHeldRequestsKeepToTheTasksOwnReach: a change or an open whose name goes through the /proc entries of a process the
+// task may not look into is not asked about and not made: the call ends as the task's own lookup does, with one refused
+// line. Through the task's own entries the same names are asked about and completed.
+func TestHeldRequestsKeepToTheTasksOwnReach(t *testing.T) {
+	askWrites := func(t *testing.T, scope string) *Policy { return askScopePolicy(scope) }
+	cases := []struct {
+		name string
+		pol  func(t *testing.T, scope string) *Policy
+		act  func(via, scope string) error
+		done func(scope string) bool // whether the call had its effect; nil for a read, which has none
+	}{
+		{"unlink", askWrites,
+			func(via, _ string) error { return unix.Unlinkat(unix.AT_FDCWD, via+"/f", 0) },
+			func(scope string) bool { return !there(scope + "/f") }},
+		{"mkdir", askWrites,
+			func(via, _ string) error { return unix.Mkdirat(unix.AT_FDCWD, via+"/new", 0o755) },
+			func(scope string) bool { return there(scope + "/new") }},
+		{"symlink", askWrites,
+			func(via, _ string) error { return unix.Symlinkat("target", unix.AT_FDCWD, via+"/new") },
+			func(scope string) bool { return there(scope + "/new") }},
+		{"link", askWrites,
+			func(via, _ string) error { return unix.Linkat(unix.AT_FDCWD, via+"/f", unix.AT_FDCWD, via+"/new", 0) },
+			func(scope string) bool { return there(scope + "/new") }},
+		{"rename from", askWrites,
+			func(via, scope string) error {
+				return unix.Renameat(unix.AT_FDCWD, via+"/f", unix.AT_FDCWD, scope+"/new")
+			},
+			func(scope string) bool { return there(scope + "/new") }},
+		{"rename to", askWrites,
+			func(via, scope string) error {
+				return unix.Renameat(unix.AT_FDCWD, scope+"/f", unix.AT_FDCWD, via+"/new")
+			},
+			func(scope string) bool { return there(scope + "/new") }},
+		{"open for writing", askWrites,
+			func(via, _ string) error { return tryOpen(via+"/f", unix.O_WRONLY|unix.O_TRUNC) },
+			func(scope string) bool { return readOr(scope+"/f") == "" }},
+		{"create", askWrites,
+			func(via, _ string) error { return tryOpen(via+"/new", unix.O_WRONLY|unix.O_CREAT) },
+			func(scope string) bool { return there(scope + "/new") }},
+		{"open for writing with a dot-dot name", askWrites,
+			func(via, _ string) error { return tryOpen(via+"/d/../f", unix.O_WRONLY|unix.O_TRUNC) },
+			func(scope string) bool { return readOr(scope+"/f") == "" }},
+		{"read under fs.ask_read", func(_ *testing.T, scope string) *Policy { return askReadScopePolicy(scope) },
+			func(via, _ string) error { return tryOpen(via+"/f", unix.O_RDONLY) }, nil},
+		{"read a gate raises to an ask", func(t *testing.T, scope string) *Policy {
+			pol := testPolicy(nil, nil, nil)
+			pol.Rules.Tier, pol.Rules.Workdir = backend.TierLandlock, scope
+			pol.Rules.Gate = testGate(t, gate.ReadMatches, "f", 70)
+			pol.Rules.AskConfig = &agent.AskConfig{Hold: agent.AskHoldConnect, Timeout: agent.Duration(3 * time.Second), MaxPending: 4}
+			return pol
+		}, func(via, _ string) error { return tryOpen(via+"/f", unix.O_RDONLY) }, nil},
+	}
+	for _, way := range []string{"cwd", "root", "fd", "own"} {
+		for _, tc := range cases {
+			t.Run(way+"/"+tc.name, func(t *testing.T) {
+				scope := filepath.Join(t.TempDir(), "scope")
+				mustWrite(t, scope+"/f", "x")
+				mustWrite(t, scope+"/d/f", "x")
+				held, err := os.Open(scope)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer held.Close() //nolint:errcheck // opened for its descriptor alone
+				other := "/proc/" + strconv.Itoa(spawnTask(t, scope, held))
+				via := map[string]string{"cwd": other + "/cwd", "root": other + "/root" + scope, "fd": other + "/fd/3",
+					"own": "/proc/self/fd/" + strconv.Itoa(int(held.Fd()))}[way]
+				var domain, stat error
+				asked, sink, err := heldMutations(t, mutationNRs, tc.pol(t, scope), func() error {
+					if domain = inOwnLandlockDomain(); domain != nil {
+						return domain
+					}
+					var st unix.Stat_t
+					stat = unix.Stat(via+"/f", &st)
+					return tc.act(via, scope)
+				}, nil, func(ask.Summary) bool { return true })
+				if domain != nil {
+					t.Fatalf("the Landlock domain: %v", domain)
+				}
+				if way == "own" {
+					if stat != nil || err != nil || len(asked) != 1 || (tc.done != nil && !tc.done(scope)) {
+						t.Fatalf("the task's own stat %v, the call %v, asks %+v: want the approved call made", stat, err, asked)
+					}
+					return
+				}
+				if !errors.Is(stat, unix.EACCES) {
+					t.Fatalf("the task's own stat says %v, want EACCES: this case proves nothing", stat)
+				}
+				if !errors.Is(err, unix.EACCES) || len(asked) != 0 || (tc.done != nil && tc.done(scope)) {
+					t.Fatalf("the call %v, asks %+v: want EACCES, nobody asked and nothing changed", err, asked)
+				}
+				if ev := sink.one(t); ev.Verdict != record.VerdictRefused {
+					t.Fatalf("line %+v", ev)
+				}
+			})
+		}
+	}
+}
+
+// TestHeldRequestsFollowLinksAsTheKernelDoes makes each call twice on a fixture of its own, by itself and held for an
+// answer that approves it. Where the kernel refuses the task's own call over a symlink it will not follow
+// (fs.protected_symlinks, a nosymfollow mount) or a sticky folder's file (fs.protected_regular), nobody is asked and
+// nothing is made; where it follows the link, the call is asked about once and made. Root only: a mount, and links and a
+// file of another owner. The task is root too, whom the kernel refuses the same.
+func TestHeldRequestsFollowLinksAsTheKernelDoes(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("root only: a nosymfollow mount, and symlinks and a file of another owner")
+	}
+	for _, name := range []string{"protected_symlinks", "protected_regular"} {
+		sysctl := "/proc/sys/fs/" + name
+		old, err := os.ReadFile(sysctl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(sysctl, []byte("1"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.WriteFile(sysctl, old, 0o644) })
+	}
+	must := func(t *testing.T, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The fixture: scope/f, and links to it ("file") and to scope ("folder"), another's, in a sticky world-writable folder
+	// of a third owner and on a nosymfollow mount; and shared/f, another's file in such a folder.
+	fixture := func(t *testing.T) string {
+		dir := t.TempDir()
+		mustWrite(t, dir+"/scope/f", "x")
+		mustWrite(t, dir+"/shared/f", "x")
+		must(t, os.Chown(dir+"/shared/f", 65534, 65534))
+		for _, d := range []string{"sticky", "nosymfollow"} {
+			must(t, os.Mkdir(dir+"/"+d, 0o755))
+		}
+		must(t, unix.Mount("tmpfs", dir+"/nosymfollow", "tmpfs", unix.MS_NOSYMFOLLOW, "mode=0755"))
+		t.Cleanup(func() { _ = unix.Unmount(dir+"/nosymfollow", unix.MNT_DETACH) })
+		for _, d := range []string{"sticky", "shared"} {
+			must(t, os.Chown(dir+"/"+d, 65533, 65533))
+			must(t, os.Chmod(dir+"/"+d, 0o777|os.ModeSticky))
+		}
+		for _, d := range []string{"sticky", "nosymfollow"} {
+			must(t, os.Symlink(dir+"/scope/f", dir+"/"+d+"/file"))
+			must(t, os.Symlink(dir+"/scope", dir+"/"+d+"/folder"))
+			must(t, os.Lchown(dir+"/"+d+"/file", 65534, 65534))
+			must(t, os.Lchown(dir+"/"+d+"/folder", 65534, 65534))
+		}
+		return dir
+	}
+	const at = unix.AT_FDCWD
+	made := func(name string) func(dir string) bool { return func(dir string) bool { return there(dir + name) } }
+	gone := func(name string) func(dir string) bool { return func(dir string) bool { return !there(dir + name) } }
+	emptied := func(name string) func(dir string) bool {
+		return func(dir string) bool { return readOr(dir+name) == "" }
+	}
+	opened := func(name string, flags int) func(dir string) error {
+		return func(dir string) error { return tryOpen(dir+name, flags) }
+	}
+	for _, tc := range []struct {
+		name string
+		act  func(dir string) error
+		done func(dir string) bool // whether the call had its effect; nil for a read, which has none
+		want error                 // the kernel's own answer to the task's own call
+	}{
+		{"open of a sticky folder's link", opened("/sticky/file", unix.O_WRONLY|unix.O_TRUNC), emptied("/scope/f"), unix.EACCES},
+		{"read of a sticky folder's link", opened("/sticky/file", unix.O_RDONLY), nil, unix.EACCES},
+		{"open through a sticky folder's link", opened("/sticky/folder/f", unix.O_WRONLY|unix.O_TRUNC), emptied("/scope/f"), nil},
+		{"create through a sticky folder's link", opened("/sticky/folder/new", unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL), made("/scope/new"), nil},
+		{"unlink through a sticky folder's link", func(dir string) error { return unix.Unlinkat(at, dir+"/sticky/folder/f", 0) }, gone("/scope/f"), nil},
+		{"mkdir through a sticky folder's link", func(dir string) error { return unix.Mkdirat(at, dir+"/sticky/folder/new", 0o755) }, made("/scope/new"), nil},
+		{"open of a link on a nosymfollow mount", opened("/nosymfollow/file", unix.O_WRONLY|unix.O_TRUNC), emptied("/scope/f"), unix.ELOOP},
+		{"read of a link on a nosymfollow mount", opened("/nosymfollow/file", unix.O_RDONLY), nil, unix.ELOOP},
+		{"open through a nosymfollow mount", opened("/nosymfollow/folder/f", unix.O_WRONLY|unix.O_TRUNC), emptied("/scope/f"), unix.ELOOP},
+		{"unlink through a nosymfollow mount", func(dir string) error { return unix.Unlinkat(at, dir+"/nosymfollow/folder/f", 0) }, gone("/scope/f"), unix.ELOOP},
+		{"mkdir through a nosymfollow mount", func(dir string) error { return unix.Mkdirat(at, dir+"/nosymfollow/folder/new", 0o755) }, made("/scope/new"), unix.ELOOP},
+		{"symlink through a nosymfollow mount", func(dir string) error { return unix.Symlinkat("target", at, dir+"/nosymfollow/folder/new") }, made("/scope/new"), unix.ELOOP},
+		{"link through a nosymfollow mount", func(dir string) error {
+			return unix.Linkat(at, dir+"/scope/f", at, dir+"/nosymfollow/folder/new", 0)
+		}, made("/scope/new"), unix.ELOOP},
+		{"rename through a nosymfollow mount", func(dir string) error {
+			return unix.Renameat(at, dir+"/nosymfollow/folder/f", at, dir+"/scope/new")
+		}, made("/scope/new"), unix.ELOOP},
+		{"O_CREAT open of another's file in a sticky folder", opened("/shared/f", unix.O_WRONLY|unix.O_TRUNC|unix.O_CREAT), emptied("/shared/f"), unix.EACCES},
+		{"open of another's file in a sticky folder", opened("/shared/f", unix.O_WRONLY|unix.O_TRUNC), emptied("/shared/f"), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.act(fixture(t)); !errors.Is(err, tc.want) {
+				t.Fatalf("the kernel answers the call itself %v, want %v: this case proves nothing", err, tc.want)
+			}
+			dir := fixture(t)
+			pol := askScopePolicy(dir+"/scope", dir+"/shared")
+			if tc.done == nil {
+				pol = askReadScopePolicy(dir + "/scope")
+			}
+			asked, sink, err := heldMutations(t, mutationNRs, pol, func() error { return tc.act(dir) }, nil, func(ask.Summary) bool { return true })
+			if tc.want == nil {
+				if err != nil || len(asked) != 1 || !tc.done(dir) {
+					t.Fatalf("the call %v, asks %+v: want it asked about once and made", err, asked)
+				}
+				return
+			}
+			if !errors.Is(err, tc.want) || len(asked) != 0 || (tc.done != nil && tc.done(dir)) {
+				t.Fatalf("the call %v, asks %+v: want the kernel's own %v, nobody asked and nothing changed", err, asked, tc.want)
+			}
+			if ev := sink.one(t); ev.Verdict != record.VerdictRefused {
+				t.Fatalf("line %+v", ev)
+			}
+		})
 	}
 }
 

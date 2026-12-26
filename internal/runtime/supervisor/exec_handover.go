@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -96,7 +96,7 @@ func (l *Loop) handOverExec(n *notif, r *reader, c *compiled, p, raw string, arg
 			AttemptMonoNS: l.mono()},
 	}
 	if !truncated && resolved {
-		e.naming.MCPName = c.mcpServerOf(p, img, argv)
+		e.naming.MCPName = l.mcpLine(c, n, p, img, argv, false, mcpGate{})
 		e.naming.MCPPath = strings.TrimSuffix(img.link, deletedSuffix)
 	}
 	l.execHanded.put(e)

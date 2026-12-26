@@ -1,10 +1,12 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
 import (
 	"errors"
 	"fmt"
+	"os/user"
+	"strings"
 	"testing"
 )
 
@@ -116,6 +118,57 @@ func TestParseID(t *testing.T) {
 		got, ok := parseID(c.in)
 		if got != c.want || ok != c.ok {
 			t.Errorf("parseID(%q) = (%d, %v), want (%d, %v)", c.in, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+// A person who ran Tego as root through doas (or any other way that sets neither SUDO_UID nor SUDO_GID) must be able to
+// act on the refusal: it names what was missing, so the doas user is not told only about sudo.
+func TestPrivilegedTargetRefusalNamesWhatWasMissing(t *testing.T) {
+	_, _, err := privilegedTarget(0, false, "", func(int) (int, error) { return 0, errors.New("no passwd entry") })
+	if !errors.Is(err, ErrPrivilegedTarget) {
+		t.Fatalf("err = %v, want ErrPrivilegedTarget", err)
+	}
+	for _, want := range []string{"started as root", "none of SUDO_UID, DOAS_USER", "names an account"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal %q lacks %q", err, want)
+		}
+	}
+}
+
+// Under doas the refusal says what is true: DOAS_USER names an account, and it is the caller's SUDO_UID that disagrees; it
+// names doas, not sudo, as the tool the person used.
+func TestPrivilegedTargetRefusalForDoasNamesTheConflict(t *testing.T) {
+	byName := func(name string) (*user.User, error) {
+		if name == "alice" {
+			return &user.User{Uid: "1002", Gid: "100"}, nil
+		}
+		return nil, user.UnknownUserError(name)
+	}
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	cases := []struct {
+		name         string
+		uid          int
+		viaSudo      bool
+		env          map[string]string
+		want, notFor []string
+	}{
+		{"conflict", 0, false, map[string]string{"DOAS_USER": "alice"}, []string{"through doas", "another account than DOAS_USER (alice)"}, []string{"none of"}},
+		{"unknown doas user", 0, false, map[string]string{"DOAS_USER": "ghost"}, []string{"DOAS_USER (ghost) names no account"}, []string{"none of"}},
+		{"neither", 0, false, nil, []string{"none of SUDO_UID, DOAS_USER names an account"}, []string{"through doas"}},
+		{"root itself", 0, true, map[string]string{"DOAS_USER": "root"}, []string{"root itself"}, []string{"none of"}},
+	}
+	for _, c := range cases {
+		got := noTargetWords(c.uid, c.viaSudo, env(c.env), byName)
+		for _, w := range c.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s: %q lacks %q", c.name, got, w)
+			}
+		}
+		for _, w := range c.notFor {
+			if strings.Contains(got, w) {
+				t.Errorf("%s: %q holds %q", c.name, got, w)
+			}
 		}
 	}
 }

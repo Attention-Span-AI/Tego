@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -110,6 +110,9 @@ func TestFileKind(t *testing.T) {
 		"/home/u/try/.claude-state/.credentials.json": "Claude Code's login",
 		"/home/u/p/.git/hooks/pre-commit":             "Runs on git commands",
 		"/home/u/p/.env.local":                        "Project secrets",
+		"/home/u/p/.tego/pi/auth.json":                "Pi's login",
+		"/home/u/p/.tego/pi/extensions/x.ts":          "Runs code later",
+		"/home/u/p/.tego/pi/sessions/1.jsonl":         "",
 		"/home/u/p/main.go":                           "",
 	} {
 		if got := fileKind(p); got != want {

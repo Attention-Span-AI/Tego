@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """A tiny MCP server for Tego's relay tests (ADR 0126): stdio by default, --http PORT for the streamable HTTP
 transport. Tools read_file, write_file and delete_file do nothing real; every tools/call the server executes is
 appended to the log file (--log, default $FAKE_MCP_LOG), so a test can prove a refused call never reached it."""

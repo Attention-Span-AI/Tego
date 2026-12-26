@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/attention-span-ai/tego/internal/agentknow"
 	"github.com/attention-span-ai/tego/internal/testutil/contracttest"
 	"github.com/attention-span-ai/tego/pkg/spec/agent"
 	"github.com/attention-span-ai/tego/pkg/spec/backend"
@@ -36,6 +37,22 @@ var tegoSecrets = []tegoSecret{
 	{agentEnvRel, "every sign-in `tego start` saved (CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY, CODEX_API_KEY)", rowProtect},
 	{".tego/dashboard.log", "the dashboard's log: its sign-in link, token included", tegoProtect},
 	{".tego/sign-in-capture.log", "what the agent's own sign-in printed (claude setup-token's token); made and unlinked at once", tegoProtect},
+	{signInSecret, "the login an agent's own sign-in saved (codex login), until Tego has moved it to the kept folder", tegoProtect},
+}
+
+// signInSecret is that file, in the folder of one sign-in.
+const signInSecret = ".tego/" + signInFolders + "1/auth.json"
+
+// The logins that Tego keeps for an agent, and the agent renews, are in the same list: a new one in agentknow's table
+// fails here until a row refuses it to every other agent.
+func init() {
+	for _, a := range agentknow.Agents {
+		for i := range a.KeptLogins {
+			rel := keptRel(&a.KeptLogins[i])
+			tegoSecrets = append(tegoSecrets, tegoSecret{rel, a.Display + "'s own login, kept by tego setup", rowProtect})
+			writtenElsewhere[rel] = true
+		}
+	}
 }
 
 // writtenElsewhere names the entries of tegoSecrets that a package outside this test's scan writes: they are held to
@@ -51,27 +68,35 @@ var tegoModeSites = map[string][2]string{
 	"internal/cli/created.go:saveCreated":                    {"-", "the list of what Tego made: paths and digests"},
 	"internal/cli/dashboard.go:restartDashboard":             {".tego/dashboard.log", ""},
 	"internal/cli/heldnote.go:heldNoteShown":                 {"-", "a marker that a notice was shown"},
-	"internal/cli/init.go:writeContractBytes":                {"-", "a contract (rules text) beside the file it replaces"},
+	"internal/cli/init.go:createTemp":                        {"-", "a rules file's temporary copy (tego init's agent.yaml, tego rules edit's save), rules text, before it is published"},
 	"internal/cli/learn.go:writeProposal":                    {"-", "a proposal of rules, at the path the person gave"},
 	"internal/cli/ownlog.go:openFileLocked":                  {"-", "~/.tego/tego.log, Tego's own log: paths and messages, never a token"},
 	"internal/cli/receipt.go:runReceiptBundleCheck":          {"-", "a temporary copy of a receipt, which is public by design"},
 	"internal/cli/retain.go:openRetentionStamp":              {"-", "a timestamp file in the ledger root"},
-	"internal/cli/rules_edit.go:atomicRulesWrite":            {"-", "a rules file (rules text), replaced beside itself"},
 	"internal/cli/rules_edit.go:cmdRulesEdit":                {"-", "the rejected edit of a rules file (rules text), beside it"},
-	"internal/cli/rules_edit.go:editCopy":                    {"-", "a temporary copy of a rules file (rules text)"},
+	"internal/cli/rules_edit.go:create":                      {"-", "a temporary copy of a rules file (rules text)"},
+	"internal/cli/rules_replace.go:replaceUnrecorded":        {"-", "a registry contract and the text it replaced (rules text)"},
+	"internal/cli/runsroom.go:runsRoom":                      {"-", "a count of bytes and runs in the ledger root"},
 	"internal/cli/runstatus.go:Write":                        {"-", "the run's status document, at the path the person gave"},
-	"internal/cli/setup_guide_maccopy.go:copyFromMac":        {"-", "a folder path typed on the Mac, handed to the Mac's tego command to copy"},
+	"internal/cli/setup_guide_maccopy.go:copyFromMac":        {"-", "the word choose or replace for the Mac's tego command, and an empty stop file"},
 	"internal/cli/setup_guide_process.go:guideSetupToken":    {".tego/sign-in-capture.log", ""},
-	"internal/cli/setup_guide_install.go:installAgent":       {"-", "~/.tego/setup-install.log: an agent installer's output"},
+	"internal/cli/setup_guide_kept.go:makeKeptFolder":        {"-", "an agent's settings file; the login beside it is a row of the built-in list (keptLoginRows)"},
+	"internal/cli/setup_guide_kept.go:keepInFile":            {"-", "the same settings file"},
+	"internal/cli/setup_guide_kept.go:openSignIn":            {signInSecret, ""},
+	"internal/cli/setup_guide_install.go:logged":             {"-", "~/.tego/setup-install.log: an agent installer's output"},
 	"internal/cli/setup_guide_dashboard.go:openDashboardLog": {".tego/dashboard.log", ""},
-	"internal/cli/setup_guide_project.go:rememberProject":    {"-", "the path of the last project"},
 	"internal/cli/setup_guide_files.go:replaceGuideSecret":   {agentEnvRel, ""},
-	"internal/cli/setup_guide_rules.go:saveGuideRules":       {"-", "a registry contract (rules text)"},
+	"internal/cli/setup_guide_project.go:rememberProject":    {"-", "the path of the last project"},
 	"internal/cli/watch.go:writeGenericContract":             {"-", "a generated contract (rules text) in a private temporary folder"},
 	"internal/control/agents/memory.go:discoveryStat":        {"-", "the mode the discoveries store is checked against"},
 	"internal/control/agents/memory.go:saveDiscoveries":      {"-", "~/.tego/agents/discoveries.json: the programs a scan found"},
 	"internal/control/ledgerview/record.go:Mode":             {"-", "reports a mode; writes nothing"},
+	"internal/control/cli/serve.go:copySeverityFile":         {"-", "the person's severity rules, copied beside the chain anchor"},
 	"internal/control/web/severity.go:writeSeverityFile":     {"-", "the person's severity rules"},
+	"internal/setup/held.go:makeHeldFile":                    {"-", "a file of an agent's own folder with the text that reads as if it were not there (agentknow.Held.Text)"},
+
+	// The line written ahead of a declared unit's start; the unit then writes its log there, the link in it.
+	"internal/cli/dashboard_declared.go:startDeclaredDashboard": {".tego/dashboard.log", ""},
 }
 
 // modeSites is the "file.go:Func" of every function in internal/cli, internal/control and internal/setup (tests left

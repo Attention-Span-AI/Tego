@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -61,8 +61,8 @@ var selfRun = func() (string, error) {
 	return runscope.GovernedBy(cg), nil
 }
 
-// refuseGoverned is the governed-agent refusal of the commands that would widen a run's governance: tego
-// unblock, pause and resume, and a tego rule write that is not a narrowing. A process inside a run is that run's agent
+// refuseGoverned is the governed-agent refusal of the commands a run may not use on its own governance or another's:
+// tego unblock, pause and resume among them, and tego rule's write (in its own words). A process inside a run is that run's agent
 // or one of its children, and an agent cannot lift what governs it, nor what governs another run, as the dashboard
 // refuses the same change from a connection made inside a run (internal/control/web governed.go) and ask.sock refuses
 // an answer from one (internal/platform/peer). It writes the refusal and reports true when the caller is inside a run.
@@ -77,6 +77,32 @@ func refuseGoverned(name string, stderr io.Writer) bool {
 	message(stderr, "", 0, 0, notOutside(name, a, "cannot change its own governance, nor another run's",
 		"the change was refused", ""), codeGoverned)
 	return true
+}
+
+// refuseInsideRun refuses a command that a run's agent could not finish anyway, since its rules keep it out of Tego's own
+// folder: it reads why, and not an error about a file. Only a caller whose own cgroup path shows a run is refused. One that
+// cannot be placed may be a person, who must be able to stop a run and clean up on any machine: it goes on, and an agent
+// among such callers still meets the run's rules.
+func refuseInsideRun(name, agentCannot string, stderr io.Writer) bool {
+	a := selfAnswer()
+	if !runscope.SaysGoverned(a) {
+		return false
+	}
+	message(stderr, "", 0, 0, notOutside(name, a, agentCannot, "", ""), codeGoverned)
+	return true
+}
+
+// blockVia is the "via" of the change `tego block` records: "cli", or "cli inside run <id>" when the caller is inside
+// the run it blocks in (the only run refuseCrossRun lets it name), so the record does not show a block an agent placed
+// on its own run as placed from a terminal.
+func blockVia() string {
+	if selfAnswer().Outside() {
+		return "cli"
+	}
+	if own, err := selfRun(); err == nil && own != "" {
+		return "cli inside run " + own
+	}
+	return "cli"
 }
 
 // refuseCrossRun is the governed-agent refusal of a narrowing aimed at another run: tego block from inside a

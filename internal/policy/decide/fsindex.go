@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -35,6 +35,10 @@ type FSIndex struct {
 	userDW          *userDenyWrite
 	// names is the table's name entries (ADR 0043), nil while no mechanism enforces them.
 	names *NameIndex
+	// heldNames is the built-in .env names a held read is refused by (RuleTable.Reads), and heldRows move's entries that
+	// none of them covers: what HeldMoveRefused asks. Both nil where no run at tier landlock holds its reads.
+	heldNames *NameIndex
+	heldRows  *targetIndex
 }
 
 // NewFSIndex indexes rt's fs entries. rt nil yields an index that decides nothing.
@@ -61,6 +65,10 @@ func NewFSIndex(rt *agent.RuleTable) *FSIndex {
 		if rt.FS[i].Kind == agent.FSDenyRead {
 			ix.x.denyUnenforced(i)
 		}
+	}
+	if rt.ReadsHeldAt(backend.TierLandlock) {
+		ix.heldNames = newNameIndex(&agent.RuleTable{NameDeny: rt.Reads.Names, NameExempt: rt.Reads.Exempt})
+		ix.heldRows = newTargetIndex(rt.FS, func(r *agent.FSRule) bool { return unenforcedDenyRead(r) && !ix.heldByName(r) })
 	}
 	return ix
 }

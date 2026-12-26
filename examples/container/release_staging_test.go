@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package container
 
@@ -368,13 +368,15 @@ func requireStaged(t *testing.T, destination, sumsName string, names []string, s
 
 // testRepositoryExtraFiles stages this checkout's own checksum.extra_files under its own .goreleaser.yaml. Every glob
 // must match a file (goreleaser accepts a wildcard glob that matches nothing, and the asset would silently drop out of
-// the signed checksums file), and every file it matches must be staged, as a snapshot and as a tag run record it.
+// the signed checksums file), and every file it matches must be staged, as a snapshot and as a tag run record it. The
+// installers are copies the before hook makes, which no checkout holds: the test makes them with the hook's own script.
 func testRepositoryExtraFiles(t *testing.T) {
 	b, err := os.ReadFile("../../.goreleaser.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var config struct {
+		Before   struct{ Hooks []string }
 		Checksum struct {
 			ExtraFiles []map[string]string `yaml:"extra_files"`
 		}
@@ -404,6 +406,15 @@ func testRepositoryExtraFiles(t *testing.T) {
 	// extra is uploaded, so a verifier can find it.
 	requireReleaseValue(t, globs(config.Release.ExtraFiles), checksummed)
 
+	const stamp, stamped = "./scripts/stamp-installers.sh", "release-stamped"
+	if !slices.Contains(config.Before.Hooks, stamp+" {{ .Tag }} "+stamped) {
+		t.Fatalf("before.hooks %q do not stamp the installers into %s", config.Before.Hooks, stamped)
+	}
+	made := t.TempDir()
+	if out, err := exec.Command(filepath.Join("../..", stamp), "v1.0.0", filepath.Join(made, stamped)).CombinedOutput(); err != nil {
+		t.Fatalf("stamping the installers failed: %v: %s", err, out)
+	}
+
 	for _, shape := range []string{"snapshot", "tag run"} {
 		t.Run(shape, func(t *testing.T) {
 			f := newStagingFixture(t)
@@ -412,7 +423,11 @@ func testRepositoryExtraFiles(t *testing.T) {
 			f.sums = []string{"tego_1.0.0_linux_amd64"}
 			sources := map[string]string{}
 			for _, glob := range checksummed {
-				matches, err := filepath.Glob(filepath.Join("../..", glob))
+				from := "../.."
+				if strings.HasPrefix(glob, "./"+stamped+"/") {
+					from = made
+				}
+				matches, err := filepath.Glob(filepath.Join(from, glob))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -423,7 +438,7 @@ func testRepositoryExtraFiles(t *testing.T) {
 						continue
 					}
 					files++
-					rel, err := filepath.Rel("../..", m)
+					rel, err := filepath.Rel(from, m)
 					if err != nil {
 						t.Fatal(err)
 					}

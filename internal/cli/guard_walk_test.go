@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -29,7 +29,7 @@ func guardWithRealBoundary(t *testing.T, f *guardConfigFixture, grant string, ow
 	// The selected layer can pass through an alias. Keep the contract outside that
 	// alias so retargeting the layer does not also retarget its boundary.
 	path := filepath.Join(filepath.Dir(f.home), "boundary.yaml")
-	body := "version: 0\nname: current-placement\ncommand: [/bin/sh]\ncapture: off\nfs:\n  write: [" + fmt.Sprintf("%q", grant) + "]\nexec:\n  allow: [/bin/sh]\n"
+	body := "version: 0\nname: current-placement\ncommand: [/bin/sh]\ncapture: off\nfs:\n  write: [" + fmt.Sprintf("%q", grant) + "]\nexec:\n  allow: [/bin/sh]\nnet: {mode: open}\n"
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}

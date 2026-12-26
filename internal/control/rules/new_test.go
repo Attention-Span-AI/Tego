@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -34,6 +34,7 @@ func (f *fixture) newProject(t *testing.T, name string) string {
 // writes nothing; Create writes it once, journals it, and the bounded set then holds it with no run, so DescribeNew
 // and a change can name it; a second Create is refused and the file is untouched.
 func TestNewPlanAndCreate(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	dir := f.newProject(t, "My Project")
 	req := NewReq{Dir: dir, Presets: []string{"no-secrets", "no-prod"}, Hosts: []string{"api.example.com:443", " "}, Command: "sh"}
@@ -51,6 +52,9 @@ func TestNewPlanAndCreate(t *testing.T) {
 		if !strings.Contains(string(p.Text), want) {
 			t.Errorf("the draft lacks %q:\n%s", want, p.Text)
 		}
+	}
+	if !strings.Contains(string(p.Text), "limits:\n  pids: 4096\n  memory: ") {
+		t.Errorf("the draft carries no limits block:\n%s", p.Text)
 	}
 	if len(p.Groups) == 0 || !slices.ContainsFunc(p.Groups, func(g NewGroup) bool { return g.ID == "network" && len(g.Rules) > 0 }) {
 		t.Errorf("no network sentences: %+v", p.Groups)
@@ -117,6 +121,7 @@ func TestNewPlanAndCreate(t *testing.T) {
 // writable by others, and not tego's own; the name must be an agent id; a preset is required; a stale base writes
 // nothing and makes no folder.
 func TestNewRefusals(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	file := filepath.Join(f.dir, "a-file")
 	writeFile(t, file, "x")
@@ -203,6 +208,7 @@ func TestNewRefusals(t *testing.T) {
 // would: a command on the dashboard's PATH compiles, Create makes the preset's folders and writes; a command that is
 // on no PATH is compile's error and nothing is written.
 func TestNewRealCompile(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.s.Compile = nil
 	m := config.Builtin()
@@ -255,22 +261,28 @@ func TestNewRealCompile(t *testing.T) {
 	}
 }
 
-// TestNewRefusesALinkWhereAFolderIsMade: a symbolic link in the project folder where Create must make a folder (a .tego
-// linked out of the project, as an agent that may write the project could leave it) refuses Create, naming the link:
-// no folder is made where it leads, the folder made before it is removed, and no agent.yaml is written.
+// TestNewRefusesALinkWhereAFolderIsMade: a symbolic link put in the project folder where Create must make a folder, after
+// Create has read its plan again (a .tego linked out of the project, as an agent that may write the project could leave
+// it), refuses Create, naming the link: no folder is made where it leads, the folder made before it is removed, and no
+// agent.yaml is written.
 func TestNewRefusesALinkWhereAFolderIsMade(t *testing.T) {
 	f := newFixture(t)
 	dir := f.newProject(t, "linked")
 	outside := f.newProject(t, "outside")
 	link := filepath.Join(dir, ".tego")
-	if err := os.Symlink(outside, link); err != nil {
-		t.Fatal(err)
-	}
 	req := NewReq{Dir: dir, Presets: []string{"repo-only-writes"}, Writes: []string{"src/"}, Command: "sh"}
 	p, err := f.s.PlanNew(context.Background(), req)
 	if err != nil || !p.OK || !slices.Equal(p.MakeDirs, []string{"src/", ".tego/tmp/"}) {
 		t.Fatalf("plan = %+v, %v", p, err)
 	}
+	newStep = func(stage string) {
+		if stage == "held" {
+			if err := os.Symlink(outside, link); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	t.Cleanup(func() { newStep = nil })
 	if _, err := f.s.CreateNew(context.Background(), req, p.Base); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), link+" is a symbolic link") {
 		t.Fatalf("CreateNew through a link = %v", err)
 	}
@@ -297,7 +309,7 @@ func (w swapThenFail) Create(context.Context, string, []byte, rulefile.Change) (
 }
 
 // TestNewRemovesNoFolderThroughALink: when agent.yaml's write fails after the plan's folders were made, CreateNew
-// removes them beneath the project folder (setup.Remove). A .tego swapped meanwhile for a link to a folder holding an
+// removes them beneath the project folder (setup.RemoveAt). A .tego swapped meanwhile for a link to a folder holding an
 // empty tmp/ leaves that tmp/ where it is, which a removal by path took, and src/, still a folder of the project,
 // goes.
 func TestNewRemovesNoFolderThroughALink(t *testing.T) {
@@ -337,6 +349,7 @@ func TestNewRemovesNoFolderThroughALink(t *testing.T) {
 // load, and the dashboard refuses a name its own form accepts. (This fixture's compiler always answers OK, so the
 // test loads the draft itself.)
 func TestNewFromRunUnderANameYAMLReadsAsAnother(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	const run = "r-aaaaaaaa-0000000000001-learnx"
 	f.writeRun(t, run, f.contract, 9)
@@ -439,6 +452,7 @@ func TestNewFromRunSaysAddressesMayChange(t *testing.T) {
 // TestNewSymlinkedProjectListedOnce: a project reached through a symlink is created at its resolved path; once a run
 // records the contract by the symlinked path, the bounded set lists it once, as run, not also as "not run yet".
 func TestNewSymlinkedProjectListedOnce(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	realDir := f.newProject(t, "real-proj")
 	link := filepath.Join(f.dir, "link-proj")
@@ -477,6 +491,7 @@ func TestNewSymlinkedProjectListedOnce(t *testing.T) {
 // Adjustable, which writes tier cgroup, the plan says these reads are blocked without asking. A draft with neither says
 // nothing.
 func TestNewAskReadSaysWhatItCosts(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	dir := f.newProject(t, "ask-proj")
 	base := NewReq{Dir: dir, Presets: []string{"no-secrets"}, Command: "sh"}
@@ -502,6 +517,7 @@ func TestNewAskReadSaysWhatItCosts(t *testing.T) {
 // TestNewAgentPolicyCompiles: a policy made on the dashboard for an interactive agent compiles with the real compiler,
 // under all three presets, on a machine that has the agent.
 func TestNewAgentPolicyCompiles(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"claude", "codex --no-daemon"} {
 		f := newFixture(t)
 		f.s.Compile = nil

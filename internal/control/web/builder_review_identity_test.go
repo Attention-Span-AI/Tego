@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -12,7 +12,8 @@ import (
 )
 
 func TestBuilderExpiredTabCannotUseEqualReview(t *testing.T) {
-	f := newChangeFix(t)
+	t.Parallel()
+	f := newReviewedFix(t)
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
 	f.svc.Now = func() time.Time { return now }
 	c := f.ref(t, f.other)

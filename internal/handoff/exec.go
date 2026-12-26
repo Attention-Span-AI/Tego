@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package handoff
 
@@ -18,8 +18,8 @@ import (
 )
 
 // Exec replaces this process with the sealed tego-control, with argv [tego-control, args...] and env (nil: this
-// process's environment). It returns only on failure. A kernel or a security module that refuses to run the memfd
-// is [memfd-noexec].
+// process's environment), in which it is told the file its copy was made from (Environ). It returns only on failure.
+// A kernel or a security module that refuses to run the memfd is [memfd-noexec].
 //
 // The exec is syscall.Exec of /proc/self/fd/<n>, n an owned close-on-exec duplicate of the memfd held under its
 // lease: the magic link names the sealed memfd's own open file, so what runs is the verified copy, as with
@@ -42,6 +42,7 @@ func Exec(b *Binary, args []string, env []string) error {
 	}
 	defer func() { _ = dup.Close() }()
 	argv := append([]string{Name}, args...)
+	env = Environ(env, b.from)
 	return execRefused(dup.ProcPath(func(path string) error { return syscall.Exec(path, argv, env) }))
 }
 
@@ -80,7 +81,11 @@ func Spawn(b *Binary, c Child) (*proc.Cmd, proc.Identity, error) {
 	defer func() { _ = img.Close() }()
 	cmd := proc.Command("/proc/self/fd/"+strconv.Itoa(3+len(c.ExtraFiles)), c.Args...)
 	cmd.Args[0] = Name
-	cmd.Env = c.Env
+	env := c.Env
+	if env == nil {
+		env = os.Environ()
+	}
+	cmd.Env = Environ(env, b.from)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Stdin, c.Stdout, c.Stderr
 	cmd.ExtraFiles = append(slices.Clip(c.ExtraFiles), img)
 	id, err := proc.Start(cmd)

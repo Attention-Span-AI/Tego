@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package doubleclose is scripts/fd-churn_test.sh's fixture, the bug class of ADR 0023 in its smallest form:
 // one goroutine closes a number twice while another opens a file, which the kernel's lowest-free-number rule

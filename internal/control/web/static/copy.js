@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Copy buttons (the line page): a <button class="copy-btn" data-copy="<id>"> copies the text of the element with that
 // id, or, when the page has a <template id="<id>-exact">, that template's text: the line exactly as written, where
 // the element shows its invisible characters as ⟦U+…⟧ (shown.go visibleHTML). The buttons are hidden until this

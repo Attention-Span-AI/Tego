@@ -40,5 +40,5 @@ scanner overlay. Permanent host tests now round-trip all 64 byte for byte throug
 the corrected dump encoder and run the existing scanner on them. The encoder
 preserves numeric translated helper offsets without resolving them as helper
 names; product loading and read-back behavior are unchanged. The corrected stock
-check still needs guest reruns on RHEL 9 and Fedora 7.2, owed in a guest. Arm64
-kernel acceptance is also owed in a guest.
+check has not been run again on RHEL 9 and Fedora's 7.2 kernel, nor on an arm64
+kernel.

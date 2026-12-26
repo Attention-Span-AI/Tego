@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 
 .t-log { table-layout: fixed; }
 .t-log td { padding-top: 5px; padding-bottom: 5px; height: var(--row-dense); vertical-align: middle; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -259,6 +259,8 @@
 }
 @media screen and (max-width: 1099px) {
   .lq-dl, .lq-ph .lq-by, .lq-keys-hint { display: none; }
+  /* With every row shown and no system line hidden the head has nothing left to show here: it keeps no band of its own. */
+  .lq-ph:has(.lq-all):not(:has(.lq-sys)) { padding: 0; border-bottom: 0; }
   .lq-ph h2 { font-size: 16px; }
   .lq-main .tw { overflow: visible; }
   .logs-filters .frow, .logs-filters .lq-top { display: grid; grid-template-columns: minmax(0,1fr); }
@@ -278,6 +280,8 @@
   .logs-filters .lq-keys, .logs-filters .lq-help { font-size: 13px; }
   .logs-filters .lq-where .input { font-size: 16px; }
   .lq-ph #h-res { font-size: 13px; }
+  .lq-sys { display: block; }
+  .lq-dot { display: none; }
 }
 @media screen and (max-width: 1099px) { .t-grp a.mono { font-size: 13px; } }
 
@@ -301,3 +305,5 @@
 .lq-nolines { margin: 0; padding: var(--space-3) var(--space-5); font-size: var(--text-sm); }
 @media (max-width: 640px) { .lq-nolines { padding: var(--space-3) var(--space-4); } }
 .lq-live-note { margin: 0; padding: var(--space-2) var(--space-4) 0; font-size: var(--text-sm); }
+.lq-live-help > summary { display: flex; align-items: center; min-height: 44px; padding: 0 var(--space-4); cursor: pointer; color: var(--c-text2); font-size: var(--text-sm); }
+

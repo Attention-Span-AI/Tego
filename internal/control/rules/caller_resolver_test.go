@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rules
 
@@ -141,6 +141,7 @@ func TestHelperCallerDateParity(t *testing.T) {
 }
 
 func TestHelperExplicitDateClock(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	// Use production transport with a real compiler and an explicit date seam.
 	home := filepath.Join(f.dir, "date-home")

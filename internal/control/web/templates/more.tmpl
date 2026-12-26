@@ -1,9 +1,9 @@
-{{/* SPDX-License-Identifier: Apache-2.0 */}}
-{{define "content"}}{{template "guide-show" $}}
+{{/* SPDX-License-Identifier: AGPL-3.0-only */}}
+{{define "content"}}
 <div class="head"><div>{{if $.Tour}}<h2>{{else}}<h1>{{end}}More{{if $.Tour}}</h2>{{else}}</h1>{{end}}</div></div>
+{{/* The guide's button stands at the end of the page, under the destinations. */}}
 <nav class="more-page phone-list" aria-label="More destinations">
-<a class="btn" href="/agents">Agents</a>
-<a class="btn" href="/overview">Overview</a>
+{{if .AgentsNav}}<a class="btn" href="/overview">Overview</a>{{else}}<a class="btn" href="/agents">Agents</a>{{end}}
 <a class="btn" href="/rules/new">New contract</a>
 <a class="btn" href="/rules">Contracts</a>
 <a class="btn" href="/detections">Detections</a>
@@ -13,4 +13,4 @@
 {{if .Preview}}{{range layerNav}}{{if .Soon}}<span class="nav-soon">{{.Label}} <span class="soon-tag">Coming soon</span></span>{{else}}<a class="btn" href="{{.Href}}">{{.Label}}</a>{{end}}{{end}}{{end}}
 </nav>
 <div class="more-tools"><h2>Colour theme</h2><p class="soft">Auto follows your device.</p><div id="phone-theme"></div><noscript><p>Your device sets the theme while scripts are off.</p></noscript></div>
-{{end}}
+{{template "guide-show" $}}{{end}}

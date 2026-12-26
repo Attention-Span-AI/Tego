@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -120,6 +120,11 @@ func TestContractHashesUnchanged(t *testing.T) {
 	for k, v := range wantMap {
 		if got[k] != v {
 			t.Errorf("%s: contract_hash %s, was %s", k, got[k], v)
+		}
+	}
+	for _, k := range keys { // only examples: a checkout may hold a person's own files
+		if _, ok := wantMap[k]; !ok && strings.HasPrefix(k, "examples/") {
+			t.Errorf("%s has no line in %s; add it with -update-hashes", k, hashGolden)
 		}
 	}
 }

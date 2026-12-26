@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -17,6 +17,7 @@ import (
 // record: full model bodies), chain.log and tego.log. The denies hold
 // whatever deny_read says, `deny_read: []` included, in every enforcing tier.
 func TestTegosOwnFilesAreReadDenied(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	other := filepath.Join(f.ledger, "r-3f9c2a1b-0dllq06ts7400-k7m2pq")
 	if err := os.MkdirAll(other, 0o700); err != nil {
@@ -48,6 +49,7 @@ func TestTegosOwnFilesAreReadDenied(t *testing.T) {
 // the adopter's (ADR 0055 Decision 5). The owner's own records in its ~/.tego (its earlier runs' events and blobs)
 // stay read-denied, as its own launched run denies them, beside the adopter's anchor directory and ledger root.
 func TestTheHomesTegoIsReadDeniedWhenTheAnchorIsElsewhere(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	adopter := filepath.Join(f.root, "root", ".tego")
 	m := *f.machine

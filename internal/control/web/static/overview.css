@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 /* Page rules loaded only with their owning page. */
 
 /* The Overview's headline when a run leaked: the run page's red verdict banner, so "1 run leaked secrets" reads as
@@ -10,6 +10,9 @@
 /* Overview interiors. Shared navigation, band and phone components live in phone.css. */
 .overview-page { display: flex; flex-direction: column; gap: 24px; }
 .overview-page .head { padding-bottom: 0; }
+/* The heading's glyphs reach below its line box (the display face on tight leading). When no line follows it, the
+   head's rule keeps clear of them. */
+.overview-page .head :is(h1, h2):last-child { padding-bottom: var(--space-3); }
 .overview-page > [data-live="r-ov-guide"] { order: 5; }
 .overview-page .ov-grid { gap: 16px; }
 .overview-summary { border: 1px solid var(--c-control); border-radius: var(--radius-lg); background: var(--c-surface); box-shadow: var(--shadow-1); overflow: clip; margin-bottom: 24px; }
@@ -18,6 +21,7 @@
 .record-copy strong { display: flex; align-items: center; gap: 8px; font-size: 16px; }
 .record-copy p { grid-column: 1; color: var(--c-text3); font-size: 13px; margin: 0; overflow-wrap: anywhere; }
 .record-copy a { grid-column: 2; grid-row: 1 / span 2; display: inline-flex; min-height: 44px; min-width: 44px; align-items: center; }
+.overview-summary > p { margin: 0; padding: 12px 20px 12px 25px; border-top: 1px solid var(--c-border); } /* 25: the seal's 5px bar and 20px padding, so the note starts where the heading does */
 .summary-counts { display: grid; grid-template-columns: 1fr 1fr; background: var(--c-raised); border-top: 1px solid var(--c-border); }
 .summary-counts a { display: flex; justify-content: center; align-items: center; min-height: 44px; padding: 8px; font-size: 13px; color: var(--c-text2); text-decoration: none; }
 .summary-counts a + a { border-left: 1px solid var(--c-border); }
@@ -44,8 +48,12 @@
 }
 @media screen and (max-width: 600px) {
  .overview-page .head h1 { font-size: 28px; }
+ /* A phone hides the lines under the heading, so here the head itself holds the rule off the heading. */
+ .overview-page .head { padding-bottom: var(--space-3); }
+ .overview-page .head :is(h1, h2):last-child { padding-bottom: 0; }
  .overview-summary { margin-bottom: 0; }
  .record-seal { padding: 12px; }
+ .overview-summary > p { padding: 12px 12px 12px 17px; }
  .record-copy { gap: 0 8px; }
  .record-copy a { font-size: 13px; }
  .overview-page .ov-phone-refusals { display: block; }
@@ -95,10 +103,14 @@
 
 .overview-page .ov-extra-step > summary { min-height: 44px; padding: 16px; cursor: pointer; }
 .overview-page .ov-extra-step > summary h2 { display: inline; font-size: 16px; }
+/* Above the phone the step is always shown, so it is no disclosure there: the summary (a control that would say
+   "collapsed" over content that is on the screen) is left out and the heading stands by itself. */
+.overview-page .ov-extra-head { display: none; margin: 0; padding: 16px; font-size: 16px; border-bottom: 1px solid var(--c-border); }
 @supports selector(::details-content) {
  @media screen and (min-width: 601px) {
   .overview-page .ov-extra-step::details-content { display: contents; content-visibility: visible; }
-  .overview-page .ov-extra-step > summary { list-style: none; border-bottom: 1px solid var(--c-border); }
+  .overview-page .ov-extra-step > summary { display: none; }
+  .overview-page .ov-extra-head { display: block; }
  }
 }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # mcp-tools-e2e.sh — per-tool MCP rules behind Tego's relay, end to end (ADR 0126 §4, package MCPTOOLS A3).
 #

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -194,6 +194,7 @@ func heldAtRootTier(t *testing.T, c *crossOwner, tier string) {
 		var p struct {
 			Path      string `json:"path"`
 			GateFacts string `json:"gate_facts"`
+			AskID     string `json:"ask_id"`
 		}
 		_ = json.Unmarshal(ev.Payload, &p)
 		switch {
@@ -202,7 +203,9 @@ func heldAtRootTier(t *testing.T, c *crossOwner, tier string) {
 			held = held || ev.Verdict == record.VerdictAllow && p.GateFacts == "held_object" && ev.Source == record.SourceSeccomp
 		case strings.HasSuffix(p.Path, "/"+sub+"asked.txt"):
 			askedLines++
-			approved = approved || ev.Verdict == record.VerdictAllow && ev.Authority == record.AuthorityHuman && p.GateFacts == "held_object"
+			// The line that records what the answer decided names the ask (record revision 43): at a root tier it is this
+			// loop's line, not the kernel recorder's, so the id the supervisor stamps is the id there is.
+			approved = approved || ev.Verdict == record.VerdictAllow && ev.Authority == record.AuthorityHuman && p.GateFacts == "held_object" && p.AskID == askID
 		}
 	}
 	if !held || benignLines != 1 || !approved || askedLines != 1 {

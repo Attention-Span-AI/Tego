@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -16,6 +16,10 @@ import (
 	"github.com/attention-span-ai/tego/internal/runtime/capture/uprobe"
 	"github.com/attention-span-ai/tego/internal/runtime/derive"
 	"github.com/attention-span-ai/tego/internal/runtime/derive/anthropic"
+	"github.com/attention-span-ai/tego/internal/runtime/derive/bedrock"
+	"github.com/attention-span-ai/tego/internal/runtime/derive/cohere"
+	"github.com/attention-span-ai/tego/internal/runtime/derive/gemini"
+	"github.com/attention-span-ai/tego/internal/runtime/derive/ollama"
 	"github.com/attention-span-ai/tego/internal/runtime/derive/openai"
 	"github.com/attention-span-ai/tego/internal/runtime/enforce"
 	"github.com/attention-span-ai/tego/internal/runtime/source"
@@ -84,6 +88,9 @@ func warnForwarderEnv(w io.Writer, rt *agent.RuleTable, compiled agent.CaptureMo
 		why = fmt.Sprintf("capture: uprobe cannot run at tier %s on this machine, whose tier reports no model capture", tier)
 		fix = "run where `tego machine check` reports capture.model_traffic at tier cgroup to keep %[1]s, or set " +
 			"capture: forwarder and remove it"
+	}
+	if !backend.RootLevelsHere() {
+		fix = "set capture: forwarder and remove %[1]s"
 	}
 	var ds []agent.Diagnostic
 	warn := func(verb, name string) {
@@ -208,11 +215,13 @@ func forwarderFactory(rt *agent.RuleTable, m *config.Machine) capture.Factory {
 // credentialsAndRelayTier).
 var credentialLayer func(rt *agent.RuleTable, m *config.Machine) forwarder.KeyLayer
 
-// hostsFor is the declared hosts of one provider, so a parser can claim them by host as well as by name.
-func hostsFor(models []agent.ModelEndpoint, provider string) []string {
+// hostsFor is the declared hosts of the entries whose provider is one of the names given, so a parser can claim them by
+// host as well as by name.
+func hostsFor(models []agent.ModelEndpoint, provider ...string) []string {
 	var out []string
 	for _, m := range models {
-		if strings.EqualFold(strings.TrimSpace(m.Provider), provider) && m.Host != "" {
+		p := strings.ToLower(strings.TrimSpace(m.Provider))
+		if slices.Contains(provider, p) && m.Host != "" {
 			out = append(out, m.Host)
 		}
 	}
@@ -228,6 +237,14 @@ func linkedParsers(models []agent.ModelEndpoint) []derive.Parser {
 		anthropic.New(hostsFor(models, anthropic.Provider)...),
 		// OpenAI-style answers are read only for a models[] entry that declares provider openai (ADR 0037).
 		openai.New(hostsFor(models, openai.Provider)...),
+		// Each of these reads the answers of the API a models[] entry names by its provider (ADR 0037, amendment of
+		// 2026-12-21). Gemini is also declared as google or google-gemini, the names the base-URL table knows it by.
+		openai.NewAzure(hostsFor(models, openai.AzureProvider)...),
+		openai.NewMistral(hostsFor(models, openai.MistralProvider)...),
+		gemini.New(hostsFor(models, append([]string{gemini.Provider}, agent.GeminiAliases...)...)...),
+		bedrock.New(hostsFor(models, bedrock.Provider)...),
+		ollama.New(hostsFor(models, ollama.Provider)...),
+		cohere.New(hostsFor(models, cohere.Provider)...),
 	}
 }
 

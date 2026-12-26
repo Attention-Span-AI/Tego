@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package record
 
@@ -109,9 +109,17 @@ const Version = 1
 //	42 an exec line's decision_lost names only a loss that could have held the attempt's own decision (it named the run's
 //	   losses at 41), a start whose decision may have been a sample the recorder could not decode carries decision_unread,
 //	   and the gap line of a loss says when, in lost_windows
+//	43 the line that records what a held operation came to carries the ask's id (ask_id), run_start names the DNS resolvers
+//	   the run was given (resolvers), the PATH directories its contract's names resolved on (exec_path, exec_path_from,
+//	   exec_path_omitted), the file each name found in a /nix/store folder on that PATH was bound to (exec_bound,
+//	   exec_bound_omitted), the class of the place each other bare name was found in (exec_bound_elsewhere,
+//	   exec_bound_elsewhere_omitted), for a run with command rules that recognised the Rust core tools' file the fact of the machine
+//	   its rule rests on (core_tools_protected_hardlinks) and, on a root_only_places item, the user who owns the folder when it is not root (owner_uid);
+//	   the ask of a removal says when a yes also covers writing the file anew (covers_create). A watched run (tier observe)
+//	   writes a net line for each bind and listen of its programs: before 43 it wrote none, and its record says nothing of them
 //
 // A revision is the next free number in the build that merges it, whatever number a plan expected. Readers support
-// revisions 1 through 35, MinorLocalRoles, MinorBaseline, MinorAppliedLimits, MinorEveryLaunch and MinorAttemptMarks. Revisions 36 and 38 belong to
+// revisions 1 through 35, MinorLocalRoles, MinorBaseline, MinorAppliedLimits, MinorEveryLaunch, MinorAttemptMarks and MinorAskResolverPath. Revisions 36 and 38 belong to
 // other branches and are unsupported here, just like revisions above Minor. A revision at or above MinorBaseline carries a baseline
 // block only where the ledger is at MinorBaseline itself or its writer had a baseline to record (BaselineRecorded).
 //
@@ -119,7 +127,24 @@ const Version = 1
 // does not enable their writers. Every launch and adoption writes MinorEveryLaunch from run_start on, since a live
 // network block can come at any time after run_start and the revision it needs must be declared there (ADR 0157); the
 // revisions 31, 39 and 40 that earlier builds chose per payload stay readable and keep their meaning.
-const Minor = MinorAttemptMarks
+const Minor = MinorAskResolverPath
+
+// MinorAskResolverPath is the revision this build writes. It adds three optional fields, each refused below it
+// [below-minor]: ask_id on the fs, net, exec, mcp, refused or ssl_request line that records what a held operation came to, so a reader
+// joins the line to its ask by id and a ledger without it is joined by the old guess; run_start.resolvers, the DNS
+// resolvers the run was given, so a refused lookup to a resolver on another machine reads as a lookup; and
+// run_start.exec_path with exec_path_from and exec_path_omitted, the directories the contract's bare program names were
+// resolved on, which `tego rules learn` reads to propose a name; and run_start.exec_bound with exec_bound_omitted, the file each
+// bare exec.allow name found in a /nix/store folder on that PATH was bound to, which the next run of the contract reads to say
+// which names now lead to another program (ADR 0174 D20); and run_start.exec_bound_elsewhere with exec_bound_elsewhere_omitted, the
+// class (system, yours, other) of the place each other bare name was found in, which the same reading uses to say that a
+// name the dev shell now supplies, or that moved into the person's own folders, was elsewhere before; and
+// run_start.core_tools_protected_hardlinks, the fact of the machine a command rule's reading of the Rust core tools' file rests
+// on (ADR 0174 D17); and root_only_places[].owner_uid,
+// the owner of a folder that is another user's whole memory file system (ADR 0174 D16's amendment); and ask.covers_create, an ask
+// whose yes also covers one write of the name anew (ADR 0047); and net.bound, the address of this computer a bind under
+// net.own_servers got (ADR 0206); and fs.absent, a read of a name no file had. Older builds refuse it as an unsupported revision.
+const MinorAskResolverPath = 43
 
 // MinorAttemptMarks is the revision this build writes. It re-means exec.decision_lost: at MinorEveryLaunch
 // (v0.2.0-rc.1 and rc.2) the list named the gaps the run had lost when the line was written, so one early loss marked every
@@ -539,10 +564,13 @@ type Event struct {
 	// harness's call it was refusing. It is never written to the ledger (no record minor carries it): it travels with
 	// the event inside the process to the reason file and names nothing else. Empty for every other source.
 	Lineage string `json:"-"`
+	// AskID is, on a line a writer makes for a call a person was asked about, the id of that ask: the writer's reminder to
+	// put it in the payload as ask_id (SetAskID) once the payload is made. It is never written as a field of its own.
+	AskID string `json:"-"`
 }
 
 // SupportsMinor reports revisions whose meanings this build understands. The
 // allocation registry reserves the intervening revisions for other features.
 func SupportsMinor(minor int) bool {
-	return minor >= 0 && (minor <= MinorStoppedBy || minor == MinorLocalRoles || minor == MinorBaseline || minor == MinorAppliedLimits || minor == MinorEveryLaunch || minor == MinorAttemptMarks)
+	return minor >= 0 && (minor <= MinorStoppedBy || minor == MinorLocalRoles || minor == MinorBaseline || minor == MinorAppliedLimits || minor == MinorEveryLaunch || minor == MinorAttemptMarks || minor == MinorAskResolverPath)
 }

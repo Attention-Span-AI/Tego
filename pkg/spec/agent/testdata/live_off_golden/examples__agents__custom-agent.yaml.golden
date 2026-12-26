@@ -71,6 +71,16 @@ table:
     "Resolved": "$HOME/.gemini/mcp-oauth-tokens.json"
    },
    {
+    "At": "$HOME/.pi",
+    "Path": "$HOME/.pi/agent/auth.json",
+    "Resolved": "$HOME/.pi/agent/auth.json"
+   },
+   {
+    "At": "$HOME/.pi",
+    "Path": "$HOME/.pi/agent/mcp-auth.json",
+    "Resolved": "$HOME/.pi/agent/mcp-auth.json"
+   },
+   {
     "At": "$HOME/.copilot",
     "Path": "$HOME/.copilot/config.json",
     "Resolved": "$HOME/.copilot/config.json"
@@ -222,8 +232,28 @@ table:
    },
    {
     "At": "$HOME/.config",
+    "Path": "$HOME/.config/sops/age",
+    "Resolved": "$HOME/.config/sops/age"
+   },
+   {
+    "At": "$HOME/.config",
+    "Path": "$HOME/.config/sops-nix/secrets",
+    "Resolved": "$HOME/.config/sops-nix/secrets"
+   },
+   {
+    "At": "$HOME/.config",
     "Path": "$HOME/.config/tego/agent.env",
     "Resolved": "$HOME/.config/tego/agent.env"
+   },
+   {
+    "At": "$HOME/.local",
+    "Path": "$HOME/.local/share/tego/codex-chatgpt",
+    "Resolved": "$HOME/.local/share/tego/codex-chatgpt"
+   },
+   {
+    "At": "$HOME/.local",
+    "Path": "$HOME/.local/share/tego/codex-api-key",
+    "Resolved": "$HOME/.local/share/tego/codex-api-key"
    },
    {
     "At": "$HOME/.mozilla",
@@ -329,6 +359,7 @@ table:
   },
   "AskDenyWrite": null,
   "AskReadRelaxes": null,
+  "BuiltInRows": null,
   "Builtins": {
    "IPCDirs": [
     "/tmp/tmux-4242",
@@ -561,6 +592,7 @@ table:
    },
    "Env": {
     "Deny": null,
+    "Keep": null,
     "Mask": null,
     "Pass": [
      "PATH",
@@ -641,9 +673,7 @@ table:
    ],
    "Name": "custom-agent",
    "Net": {
-    "Allow": [
-     "unix:/var/run/nscd/socket"
-    ],
+    "Allow": [],
     "Ask": null,
     "Assurance": "",
     "DNS": {
@@ -750,6 +780,14 @@ table:
    {
     "Pattern": "$HOME/.gemini/mcp-oauth-tokens.json",
     "Rule": "fs.deny_read[$HOME/.gemini/mcp-oauth-tokens.json]"
+   },
+   {
+    "Pattern": "$HOME/.pi/agent/auth.json",
+    "Rule": "fs.deny_read[$HOME/.pi/agent/auth.json]"
+   },
+   {
+    "Pattern": "$HOME/.pi/agent/mcp-auth.json",
+    "Rule": "fs.deny_read[$HOME/.pi/agent/mcp-auth.json]"
    },
    {
     "Pattern": "$HOME/.copilot/config.json",
@@ -876,8 +914,24 @@ table:
     "Rule": "fs.deny_read[$HOME/.oci]"
    },
    {
+    "Pattern": "$HOME/.config/sops/age",
+    "Rule": "fs.deny_read[$HOME/.config/sops/age]"
+   },
+   {
+    "Pattern": "$HOME/.config/sops-nix/secrets",
+    "Rule": "fs.deny_read[$HOME/.config/sops-nix/secrets]"
+   },
+   {
     "Pattern": "$HOME/.config/tego/agent.env",
     "Rule": "fs.deny_read[$HOME/.config/tego/agent.env]"
+   },
+   {
+    "Pattern": "$HOME/.local/share/tego/codex-chatgpt",
+    "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-chatgpt]"
+   },
+   {
+    "Pattern": "$HOME/.local/share/tego/codex-api-key",
+    "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-api-key]"
    },
    {
     "Pattern": "$HOME/.mozilla/firefox",
@@ -1468,6 +1522,8 @@ table:
    "HOME",
    "LANG"
   ],
+  "EnvKeep": null,
+  "EnvWhole": false,
   "Exec": [
    {
     "Basename": "python3",
@@ -1495,7 +1551,7 @@ table:
     "Pos": {
      "Col": 22,
      "File": "$REPO/examples/agents/custom-agent.yaml",
-     "Line": 45
+     "Line": 48
     },
     "Raw": "bash",
     "Resolved": "$BIN/bash",
@@ -1597,7 +1653,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/custom-agent.yaml",
-     "Line": 32
+     "Line": 35
     },
     "Raw": "./work/",
     "Regular": false,
@@ -1617,7 +1673,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/custom-agent.yaml",
-     "Line": 33
+     "Line": 36
     },
     "Raw": "/dev/null",
     "Regular": false,
@@ -1637,7 +1693,7 @@ table:
     "Pos": {
      "Col": 7,
      "File": "$REPO/examples/agents/custom-agent.yaml",
-     "Line": 34
+     "Line": 37
     },
     "Raw": "/dev/tty",
     "Regular": false,
@@ -1843,7 +1899,7 @@ table:
     "Pos": {
      "Col": 9,
      "File": "$REPO/examples/agents/custom-agent.yaml",
-     "Line": 38
+     "Line": 41
     },
     "Raw": "./held/",
     "Regular": false,
@@ -1860,38 +1916,38 @@ table:
   "Harness": "generic",
   "HarnessHook": null,
   "Hash": [
-   238,
-   2,
-   64,
-   195,
-   243,
-   75,
-   247,
-   185,
-   65,
-   121,
-   22,
-   158,
-   12,
-   146,
-   228,
-   103,
-   26,
-   234,
-   174,
-   231,
-   135,
-   230,
-   125,
-   140,
-   54,
-   38,
-   203,
+   47,
    163,
-   26,
-   15,
-   165,
-   199
+   36,
+   201,
+   188,
+   125,
+   12,
+   64,
+   55,
+   224,
+   192,
+   221,
+   50,
+   236,
+   160,
+   107,
+   207,
+   98,
+   207,
+   75,
+   211,
+   115,
+   210,
+   59,
+   164,
+   93,
+   8,
+   169,
+   115,
+   118,
+   255,
+   96
   ],
   "Home": "$HOME",
   "Ingress": null,
@@ -1957,33 +2013,7 @@ table:
   ],
   "NameExempt": null,
   "NameLeftOut": null,
-  "Net": [
-   {
-    "Abstract": false,
-    "CIDR": null,
-    "Denied": null,
-    "ExpiresAt": "0001-01-01T00:00:00Z",
-    "Host": "",
-    "IPs": null,
-    "MCP": "",
-    "Port": 0,
-    "Pos": {
-     "Col": 11,
-     "File": "$REPO/examples/agents/custom-agent.yaml",
-     "Line": 49
-    },
-    "Proto": "unix",
-    "PublicAnswer": false,
-    "Raw": "unix:/var/run/nscd/socket",
-    "ResolvedAt": "0001-01-01T00:00:00Z",
-    "Runtime": "",
-    "Static": true,
-    "TTL": 0,
-    "UnixPath": "/var/run/nscd/socket",
-    "UnixResolved": "/run/nscd/socket",
-    "Verdict": "allow"
-   }
-  ],
+  "Net": [],
   "NetAsk": [],
   "NetAssurance": "best-effort",
   "NetLimits": {
@@ -2131,6 +2161,14 @@ table:
      "Rule": "fs.deny_read[$HOME/.gemini/mcp-oauth-tokens.json]"
     },
     {
+     "Pattern": "$HOME/.pi/agent/auth.json",
+     "Rule": "fs.deny_read[$HOME/.pi/agent/auth.json]"
+    },
+    {
+     "Pattern": "$HOME/.pi/agent/mcp-auth.json",
+     "Rule": "fs.deny_read[$HOME/.pi/agent/mcp-auth.json]"
+    },
+    {
      "Pattern": "$HOME/.copilot/config.json",
      "Rule": "fs.deny_read[$HOME/.copilot/config.json]"
     },
@@ -2255,8 +2293,24 @@ table:
      "Rule": "fs.deny_read[$HOME/.oci]"
     },
     {
+     "Pattern": "$HOME/.config/sops/age",
+     "Rule": "fs.deny_read[$HOME/.config/sops/age]"
+    },
+    {
+     "Pattern": "$HOME/.config/sops-nix/secrets",
+     "Rule": "fs.deny_read[$HOME/.config/sops-nix/secrets]"
+    },
+    {
      "Pattern": "$HOME/.config/tego/agent.env",
      "Rule": "fs.deny_read[$HOME/.config/tego/agent.env]"
+    },
+    {
+     "Pattern": "$HOME/.local/share/tego/codex-chatgpt",
+     "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-chatgpt]"
+    },
+    {
+     "Pattern": "$HOME/.local/share/tego/codex-api-key",
+     "Rule": "fs.deny_read[$HOME/.local/share/tego/codex-api-key]"
     },
     {
      "Pattern": "$HOME/.mozilla/firefox",

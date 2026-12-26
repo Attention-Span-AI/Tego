@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package claudecode
 
@@ -47,7 +47,7 @@ func TestEachEventGolden(t *testing.T) {
 				}
 				return
 			}
-			ctx := context(t, r.stdout, event)
+			ctx := additionalContext(t, r.stdout, event)
 			golden(t, name, strings.ReplaceAll(r.stdout, f.reasonFile, "$REASON"))
 			s := f.state(t)
 			if event == EventSessionStart {
@@ -57,7 +57,7 @@ func TestEachEventGolden(t *testing.T) {
 				if !sameState(s, State{V: StateVersion, Run: testRun, Sessions: 1, Cursor: refusalAt(2).Seq, Deliveries: 1, RefusalsDelivered: 3}) {
 					t.Errorf("state after SessionStart: %+v", s)
 				}
-				if again := f.hook(t, p); context(t, again.stdout, event) != reason.HookInstructions(f.reasonFile) || f.state(t).Sessions != 2 {
+				if again := f.hook(t, p); additionalContext(t, again.stdout, event) != reason.HookInstructions(f.reasonFile) || f.state(t).Sessions != 2 {
 					t.Errorf("a second SessionStart: %q, sessions %d", again.stdout, f.state(t).Sessions)
 				}
 				return
@@ -107,7 +107,7 @@ func TestNoRefusalYet(t *testing.T) {
 		t.Errorf("state %+v, want none", s)
 	}
 	r := f.hook(t, payload(t, "session-start"))
-	if context(t, r.stdout, EventSessionStart) != reason.HookInstructions(f.reasonFile) || r.code != 0 {
+	if additionalContext(t, r.stdout, EventSessionStart) != reason.HookInstructions(f.reasonFile) || r.code != 0 {
 		t.Errorf("SessionStart: %+v", r)
 	}
 }
@@ -118,13 +118,35 @@ func TestNewRefusalsOnly(t *testing.T) {
 	f.refusals(t, 2)
 	f.hook(t, payload(t, "post-tool-use-bash"))
 	f.refusals(t, 5)
-	ctx := context(t, f.hook(t, payload(t, "post-tool-batch")).stdout, EventPostToolBatch)
+	ctx := additionalContext(t, f.hook(t, payload(t, "post-tool-batch")).stdout, EventPostToolBatch)
 	want := reason.Render([]reason.Entry{entry(t, 2), entry(t, 3), entry(t, 4)}, 0)
 	if ctx != want {
 		t.Errorf("context:\n%s\nwant\n%s", ctx, want)
 	}
 	if s := f.state(t); s.Cursor != refusalAt(4).Seq || s.RefusalsDelivered != 5 || s.Deliveries != 2 {
 		t.Errorf("state %+v", s)
+	}
+}
+
+// TestARefusalTheFileListsLateIsToldByTheNextHook is ADR 0063's R7: the reason file trails the ledger line by the ledger's
+// window, so the hook that starts right after a refused call can run before the file lists it. That hook says nothing
+// and claims nothing; the first hook that runs once the file lists the refusal tells it, once, and no later one repeats
+// it. A run whose last hook is the one that ran too early has nobody to tell it (a print-mode run has no Stop hook).
+func TestARefusalTheFileListsLateIsToldByTheNextHook(t *testing.T) {
+	f := newFixture(t)
+	if out := f.hook(t, payload(t, "post-tool-use-bash")).stdout; out != "" {
+		t.Fatalf("a hook that ran before the file listed the refusal printed %q", out)
+	}
+	if s := f.state(t); s.Cursor != 0 || s.Deliveries != 0 {
+		t.Fatalf("that hook claimed: %+v", s)
+	}
+	f.refusals(t, 1) // the file's write lands after the hook's read
+	ctx := additionalContext(t, f.hook(t, payload(t, "post-tool-batch")).stdout, EventPostToolBatch)
+	if want := reason.Render([]reason.Entry{entry(t, 0)}, 0); ctx != want {
+		t.Errorf("the next hook told:\n%s\nwant\n%s", ctx, want)
+	}
+	if out := f.hook(t, payload(t, "stop")).stdout; out != "" {
+		t.Errorf("a later hook told it again: %q", out)
 	}
 }
 
@@ -145,7 +167,7 @@ func TestCursorOlderThanTheRing(t *testing.T) {
 	f.refusals(t, 5)
 	f.hook(t, payload(t, "post-tool-use-bash"))
 	f.refusals(t, 50) // refusals 6..50; the ring lists 19..50, so 13 (6..18) are not listed
-	ctx := context(t, f.hook(t, payload(t, "stop")).stdout, EventStop)
+	ctx := additionalContext(t, f.hook(t, payload(t, "stop")).stdout, EventStop)
 	if !strings.HasPrefix(ctx, "Tego, this run's access control, refused 45 actions:\n") {
 		t.Errorf("header: %q", ctx)
 	}
@@ -207,7 +229,7 @@ func TestStopHookActiveClaimsNothing(t *testing.T) {
 			r := f.hook(t, payload(t, "post-tool-use-bash"), "--mode", mode)
 			got := r.stderr
 			if mode == ModeJSON {
-				got = context(t, r.stdout, EventPostToolUse)
+				got = additionalContext(t, r.stdout, EventPostToolUse)
 			}
 			if got != want {
 				t.Errorf("the next PostToolUse told %q, want the refusals left unclaimed, %q", got, want)
@@ -451,7 +473,7 @@ func TestOutputBound(t *testing.T) {
 		r := f.hook(t, payload(t, "post-tool-use-write"), "--mode", mode)
 		text := r.stderr
 		if mode == ModeJSON {
-			text = context(t, r.stdout, EventPostToolUse)
+			text = additionalContext(t, r.stdout, EventPostToolUse)
 		}
 		if n := utf8.RuneCountInString(text); n > MaxContextChars || n == 0 {
 			t.Errorf("%s: %d characters, want 1..%d", mode, n, MaxContextChars)
@@ -464,7 +486,7 @@ func TestOutputBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := &fixture{xdg: xdg, dir: dir, reasonFile: filepath.Join(dir, reason.FileName)}
-	if n := utf8.RuneCountInString(context(t, g.hook(t, payload(t, "session-start")).stdout, EventSessionStart)); n > MaxContextChars {
+	if n := utf8.RuneCountInString(additionalContext(t, g.hook(t, payload(t, "session-start")).stdout, EventSessionStart)); n > MaxContextChars {
 		t.Errorf("SessionStart: %d characters", n)
 	}
 }

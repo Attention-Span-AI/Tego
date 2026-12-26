@@ -541,3 +541,49 @@ this ADR's marks; else a host) may replace. In a container the cause is not a li
 run the command instead), and the sentence says a container runs agents with `tego run` in the setup of `examples/container`. No
 function of the rule reads the words, so no verdict, cause or exit code changed; a host and WSL print the sentence they printed. The
 refusals of `tego rules undo` and of the peer sockets still print the table's sentence.
+
+### Amendment, 2026-12-17: the draft-compile helper links the pure decision core
+
+**Status.** Accepted 2026-12-17, with the three conditions below.
+
+**What is allowed.** The draft-compile helper (`internal/control/draftcompile`, a child of `tego-control`) links
+`internal/policy/entryfact`, which links `internal/policy/decide`, to read what a compiled table decides at one place: the
+verdict of each list entry of a contract before and after a change, which the dashboard's "Change rules" preview shows. The
+helper's one file `internal/control/draftcompile/compile.go` imports `entryfact`; no other file of the control plane
+imports it. Inside `tego-control`'s closure `decide` is imported by `entryfact` alone and `entryfact` by `draftcompile` alone
+(`TestControlPolicyHasOneReaderEach`), and `tego-control` may link `internal/policy/decide` and `internal/policy/entryfact`
+and nothing else of `internal/policy`, nor `pkg/policy/evaluate`, the public bridge over the core
+(`TestControlLinksNoEngine`).
+
+**The side effect, and its gate.** Linking `decide` runs its `init`, which registers the core in `pkg/spec/agent`
+(`agent.RegisterDecider`): from then on the deprecated methods `RuleTable.Evaluate`, `FSDecider`, `ListenerOpenRefused`,
+`ExecReadGrant` and `TestTable.Run` answer anywhere in `tego-control`, where they panicked before. The control plane's own
+non-test code never calls them (forbidigo, `.golangci.yml`).
+
+**Why.** One implementation instead of a second copy that tests could not hold. (1a)'s ban is a layer rule (the control
+plane never imports the engine), not a safety need for this package: `decide` is a pure function of a compiled table, an
+action and a tier, and imports only what depguard `decide-is-pure` lists (a strict allow list: the standard library's pure
+packages, `pkg/policy/{execmatch,fsplan,httppolicy,socketpolicy}` and `pkg/spec/{agent,backend,record}`);
+`entryfact-is-pure` holds the facts package to the same kind of list.
+
+**What is still forbidden.** `internal/runtime/**` (the supervisor, the launcher, the enforcement backends),
+`internal/bpf/**`, the engine's command line and doctor, cilium/ebpf and go-landlock stay out of `tego-control` exactly as
+before, and so does every other package under `internal/policy`, and any file of the control plane but
+`draftcompile/compile.go` importing `entryfact` (depguard `draftcompile-reads-verdicts`; the ban rule
+`control-links-no-engine` frees that one file only, and bans `pkg/policy/evaluate` for every file).
+
+**What it costs.** `tego-control` (stripped, `-trimpath`) is 24,527,111 bytes before and 24,695,047 after (+167,936,
++0.7%). Its link closure gains three packages: `internal/policy/decide`, `internal/policy/entryfact` and
+`pkg/policy/socketpolicy` (the rest of what `decide` imports `tego-control` already linked). Nothing it links acquires I/O.
+
+**Conditions.**
+
+- **C1.** A fact may add a refusal, a live block or a warning; it never takes one away. Where a side is `unknown`, or reads a
+  fence entry (a refusal until the operator lifts it) or a level the run may not have, the editor offers the block as it
+  does today.
+- **C2.** The gates are as narrow as this text says: `pkg/policy/evaluate` is banned in the control plane, the closure test
+  names the one importer of each package, the registered core's methods are barred in its code, and `decide` and
+  `entryfact` import from strict allow lists.
+- **C3.** A verdict is given at the run's tier only: a fact is read at the tier of the table it is about, and only when that
+  is the tier the next run will have (a recorded run's tier, or a tier the text pins and the machine gives); otherwise it
+  is `unknown`: "the level of the next run is not known".

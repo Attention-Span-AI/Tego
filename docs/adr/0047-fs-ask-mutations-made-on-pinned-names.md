@@ -51,7 +51,7 @@ that cannot happen.
 
 The approved mutation is made by the supervisor's identity-adopting thread (ADR 0008's: the task's fsuid, fsgid,
 groups and, for `mkdir`, its umask in a private `fs_struct`), with `unlinkat`, `mkdirat`, `renameat2`, `symlinkat` or
-`linkat` on directories pinned `O_PATH` by a walk made as the task (`walkExec`: the task's root, its cwd or dirfd,
+`linkat` on directories pinned `O_PATH` by a walk made as the task (`walkOwn`: the task's root, its cwd or dirfd,
 every symlink of the directory part followed as `filename_parentat` follows it), each with one final name that is
 never followed. The syscall's result is returned to the task (`syscall_ret`); the syscall is never continued.
 
@@ -193,3 +193,106 @@ the plane neither decide nor record it: the supervisor's line is the action's on
 - **The gate's facts** for a rename or a link whose gate scores beneath a moved directory (`srcNotDir`, `dstNotDir`)
   are read from what each pinned name held, as `settleFS` reads them from its own walk.
 - **record_minor 28**, not 13: revision numbers are taken in order (`TestRecordMinorsHaveNoGap`).
+
+## Amendment 2026-12-23: a held change is looked up with the task's own reach
+
+**Before.** The walk that pins a held name ((2)) was the task's by its credentials, root and working folder. R16b's walk of an exec
+and the look a refused `mkdir` gets (ADR 0041) know steps that credentials alone do not decide, and call them unsure.
+
+**Now.** The held walk knows them too (`walkOwn`), for every held mutation and for every open held by `fs.ask`, `fs.ask_read` or a
+gate that raises an open to an ask without the open deputy. A name for which this process cannot say that the task's own lookup
+gets there is not asked about and not completed. The call keeps the answer and the lines it has without the ask rule: at tier
+landlock it is refused with the supervisor's one line; at the root tiers, where the kernel recorder writes a continued call's
+line (R7a), a lookup that the kernel itself refuses reaches none of the recorder's hooks and leaves no line, as before for every
+such lookup. An open a gate raised to an ask, one whose name itself lies in the scope, or one whose name has a `..` that leads
+into it, is refused `ask-unreadable`, as every open that cannot be pinned is.
+
+Two more answers of the kernel hold for a held request, as ADR 0041 has them for the open deputy. The walk follows a symlink only
+where the kernel follows it for the task (`followFacts`): not one that ends the name of an open where `fs.protected_symlinks`
+refuses it, and none on a `nosymfollow` mount. An `O_CREAT` open of another user's existing file in a sticky folder, which
+`fs.protected_regular` refuses, is not asked about either. Both sysctls are read when the request is held.
+
+**What a user must change.** Nothing in a contract. A file of a scope named by way of another process, one of the same run
+included, is not asked about: name it by its path (GAPS C106).
+
+**Not changed.** The names and links the walk follows otherwise, the person's card, the completion, which acts on the pins alone,
+and the task's own `/proc/self` entries. The walks that only decide where a name lands (`FSTarget`) complete nothing: the call is refused,
+or the kernel makes the task's own lookup. The open deputy is a process of the run, so its walk has the run's reach already.
+
+**As built.** `internal/runtime/supervisor` (`walkOwn`, used by `PrepareAskOpen` and `pinMutationEnd`). Tests:
+`TestHeldPinsStopAtAnotherProcess`, `TestHeldRequestsKeepToTheTasksOwnReach`; for symlinks and sticky folders
+`TestHeldPinsFollowLinksAsTheKernelDoes` and, as root beside the kernel's own answers, `TestHeldRequestsFollowLinksAsTheKernelDoes`;
+with the real binary the cases "beyond the agent's reach" and "by way of the agent's child" of `TestIntegrationAskMutationRename`
+and `TestRootAskMutation`.
+
+## Amendment 2026-12-25: a live block takes a held change back
+
+**Old behaviour.** A block that landed while a person decided a held change left the request listed and answerable.
+The answer was waited for, the change was then refused under the block's rule, and the agent waited as long as the
+person did.
+
+**New behaviour.** The request is taken back, as a held open's is: it is answered `ask-unavailable` by `cancelled`,
+`tego ask` and the dashboard no longer list it, the agent gets the refusal at once and the line names the block's rule.
+Nothing that was refused is allowed. Under `ask.hold: first_write`, the `first_write` line of a connect's request that
+a block took back names the block's rule too, not the ask's.
+
+**Why.** A question whose answer cannot matter should not be asked of anyone, and the record should name the rule that
+decided.
+
+**What a user must change.** Nothing.
+
+**As built.** `askMutation` holds with `askHeldUnless`, and the watcher runs the same `liveMutation` check as the two
+checks around the answer. Tests: `TestAHeldChangeAndALiveBlockInEveryOrder`,
+`TestAHeldChangeTakenBackByABlockLeavesApprovals`, `TestFirstWriteLiveBlockRecordsTheBlock`.
+
+## Amendment 2026-12-25: one yes covers a file's replacement
+
+**Old behaviour.** `git`, `cp`, `mv` and `install` replace a file by removing it and creating it again, and some editors move it
+aside first. Each step was a question of its own ((5)). A person who allowed the first and did not answer the second was
+left with no file: `git apply`, `git checkout -- FILE`, `git stash pop`, `mv` from another folder, `cp --remove-destination`
+and `install` all lost it on one yes, and `tar -x` on two.
+
+**New behaviour.** The question about the removal of a regular file, or about its move to another name, says that a yes also
+lets the program write that name anew, and the yes covers it: the next open that would create the name, by the process
+that made the change, is completed as an approved open is, with no second question. The sentence comes from one function
+(`record.CoversCreateWords`) and stands wherever the question is shown. This amends (5) for one name: an approval still
+licenses only what its question named.
+
+The permit is narrow. It holds for the process that made the change (its thread group and start time), not for its children;
+for the folder the person was shown, by path, device and inode; and for one open, which must find the name free. Any open of
+the name that would be asked uses it up, whoever makes it. It ends when the process ends, when the name is made or taken by
+another held change, and when the rules or the live blocks of the run change. A run keeps 64; the oldest goes first, and its
+create is asked. After the permit, a covered create passes every check an approved open passes, in the same code: the live
+blocks, the scope's pin, the protected targets, the name rules. What refuses it there refuses it with its ordinary reason.
+
+A standing answer carries what its own question said (`covers_create` beside it), each time it answers. Its key is unchanged.
+
+**Not said, and not covered.** A folder, a link, a socket, a device, a named pipe; an exchange of two files; a finished
+temporary file put in its place (`f.tmp.12` to `f`, `.f.Ab1` to `f`, `f.lock` to `f`), since nobody writes the temporary name
+again; a question the gate scored, whose score is of the one act; and a name whose write a person has already refused with
+`always`, where the question is about the removal alone. A create that a gate scores is asked with its score.
+
+**What still asks twice.** A temporary file renamed over its target ((5)): nothing is lost when the second question goes
+unanswered. A tool that moves the old file aside and renames a new one in place (`sed -i.bak`, `patch -b`, `mv -b`): the
+rename takes another name away, and the old content is at the backup. Two programs, as in `rm f; echo x > f` in a shell.
+
+**The record.** `covers_create` is on the ask line and on a standing entry that is passed on (record revision 43, which is in no
+release, so a ledger of 43 without it is a valid one). The create's fs line is an approved open's: authority `human`, and the
+`ask_id` of the question about the removal. It has no ask or answer line of its own. Under `record: off` it leaves no line, as
+every approved open.
+
+**What a user must change.** Nothing. A yes to a removal now allows one thing more, which the question says.
+
+**Rejected.**
+- Keeping the removed file and putting it back when the create is not allowed: an unlinked inode cannot be linked again, a copy
+  loses links, owner and attributes, and a crash in between loses the file as before.
+- Telling the program that the file was removed when it was not: the program then acts on a state that is not there.
+- One yes for every later write of the name: the person was asked about one replacement.
+- Covering a rename or a link onto the freed name: it takes another name away, which nobody was shown.
+- Covering children of the process: a shell's children are any program at all.
+- Asking about the pair before the removal is made: the supervisor cannot know that a create will follow.
+
+**As built.** `internal/runtime/supervisor/ask_replace.go`, `Request.CoversCreate` and `Decision.CoversCreate` in the broker.
+Tests: `TestAYesToARemovalCoversOneCreate`, `TestACoveredCreateIsCheckedLikeAnApprovedOne`, `TestWhatAHeldChangeCovers`,
+`TestOnlyAYesCoversTheCreate`; with the real tools and the real binary `TestIntegrationAskReplaceNeverLosesTheFile` and, at the
+root tiers, `TestRootAskReplaceNeverLosesTheFile`.

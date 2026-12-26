@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -28,4 +28,16 @@ func AbsentRead(rt *agent.RuleTable, tier backend.Tier, p string) (string, bool)
 		return "", false
 	}
 	return a.RuleName(), true
+}
+
+// AbsentListing reports whether a read-open of the directory at p goes through where AbsentRead refuses every read of a
+// file: the folder above the row's name holds READ_DIR, which Landlock inherits, so a folder made there during the run can
+// be listed (record.DirNamesSuffix). dir says that p is a directory; of anything else the answer is no. The open deputy
+// of a run that holds its reads refuses the open.
+func AbsentListing(rt *agent.RuleTable, tier backend.Tier, p string, dir bool) bool {
+	if !dir || rt == nil || rt.ReadsHeldAt(tier) {
+		return false
+	}
+	_, absent := AbsentRead(rt, tier, p)
+	return absent
 }

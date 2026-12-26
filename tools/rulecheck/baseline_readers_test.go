@@ -1,9 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
 import (
-	"bufio"
+	"errors"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -30,68 +30,87 @@ var updateReaders = flag.Bool("update-readers", false, "rewrite baseline_readers
 // like isocheck, so an inactive platform cannot hide a new ingress. Counts catch
 // added sites within an already inventoried function as well as new functions.
 func TestBaselineReaderInventory(t *testing.T) {
+	hintRegen(t)
 	root := "../.."
 	sites, tests, err := baselineReaderSites(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.Open("baseline_readers.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := file.Close(); err != nil {
-			t.Error(err)
-		}
-	}()
 	if *updateReaders {
 		updateReaderInventory(t, root, sites)
 		return
 	}
-	inventory := map[string]bool{}
-	sc := bufio.NewScanner(file)
-	for sc.Scan() {
-		row := strings.TrimSpace(sc.Text())
-		if row == "" || strings.HasPrefix(row, "#") {
-			continue
-		}
-		fields := strings.Split(row, "\t")
-		if len(fields) != 3 {
-			t.Fatalf("invalid inventory row: %s", row)
-		}
-		site, count, route := fields[0], fields[1], fields[2]
-		if inventory[site] {
-			t.Errorf("duplicate inventory entry %s", site)
-		}
-		inventory[site] = true
-		n, err := strconv.Atoi(count)
-		if err != nil || n < 1 {
-			t.Fatalf("bad count: %s", row)
-		}
-		if !tests[route] {
-			t.Errorf("inventory route test does not exist: %s", route)
-		}
-		if found, ok := sites[site]; ok {
-			if found != n {
-				t.Errorf("reader sites changed: %s count=%d want=%d; exercise the new route and update baseline_readers.txt", site, found, n)
-			}
-		} else {
-			// Private source files are absent from the public export. An existing file
-			// losing its sites is stale inventory and must still fail.
-			source := strings.Split(site, ":")[0]
-			if _, err := os.Stat(filepath.Join(root, source)); err == nil || !os.IsNotExist(err) {
-				t.Errorf("stale reader inventory: %s", site)
-			}
-		}
-	}
-	if err := sc.Err(); err != nil {
+	data, err := os.ReadFile("baseline_readers.txt")
+	if err != nil {
 		t.Fatal(err)
+	}
+	_, rows, err := parseReaderRows(string(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventory := map[string]bool{}
+	for _, row := range rows {
+		if inventory[row.site] {
+			t.Errorf("duplicate inventory entry %s", row.site)
+		}
+		inventory[row.site] = true
+		if !tests[row.route] {
+			t.Errorf("inventory route test does not exist: %s", row.route)
+		}
+		if found, ok := sites[row.site]; ok {
+			if found != row.count {
+				t.Errorf("reader sites changed: %s count=%d want=%d; exercise the new route and update baseline_readers.txt", row.site, found, row.count)
+			}
+		} else if readerRowStale(root, row.site) {
+			t.Errorf("stale reader inventory: %s", row.site)
+		}
 	}
 	for site, n := range sites {
 		if !inventory[site] {
 			t.Errorf("unregistered reader: %s\t%d; add an exercised route test and its mapping to tools/rulecheck/baseline_readers.txt", site, n)
 		}
 	}
+}
+
+// readerRow is one row of baseline_readers.txt: a site, how many reads it has and the test that reaches it.
+type readerRow struct {
+	site  string
+	count int
+	route string
+}
+
+// parseReaderRows reads baseline_readers.txt: the comments and blank lines, and the rows. The check and the rewrite
+// both read the file through it, so a damaged row (a lost tab, a conflict marker) is refused by both, every one with
+// its line number: the rewrite once took it for a comment, kept it above the rows and ended well.
+func parseReaderRows(data string) (comments []string, rows []readerRow, err error) {
+	var bad []error
+	for i, line := range strings.Split(strings.TrimSuffix(data, "\n"), "\n") {
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
+			comments = append(comments, line)
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		if len(fields) != 3 || slices.Contains(fields, "") {
+			bad = append(bad, fmt.Errorf("baseline_readers.txt:%d: a row is a site, a count and a route test with one tab between them: %q", i+1, line))
+			continue
+		}
+		n, err := strconv.Atoi(fields[1])
+		if err != nil || n < 1 {
+			bad = append(bad, fmt.Errorf("baseline_readers.txt:%d: the count %q is not a number of reads: %q", i+1, fields[1], line))
+			continue
+		}
+		rows = append(rows, readerRow{fields[0], n, fields[2]})
+	}
+	return comments, rows, errors.Join(bad...)
+}
+
+// readerRowStale says whether the row of a site the tree does not have is stale. It always is in the private tree,
+// where a missing source file was renamed or deleted. The public export leaves private source files out, so there
+// (it has no tools/oss/manifest.txt) a row whose file is missing is not stale.
+func readerRowStale(root, site string) bool {
+	_, manifestErr := os.Stat(filepath.Join(root, "tools/oss/manifest.txt"))
+	_, sourceErr := os.Stat(filepath.Join(root, strings.Split(site, ":")[0]))
+	return !os.IsNotExist(manifestErr) || !os.IsNotExist(sourceErr)
 }
 
 func receiverName(e ast.Expr) string {
@@ -822,14 +841,34 @@ func missed(raw []byte, dst map[string]json.RawMessage) error { return unpack(ra
 
 // updateReaderInventory is updateReaders' rewrite; every change is a "REGEN:" log line. A new site takes the route
 // of the other rows of its function; failing that, in a tool or a test tree (code that is no product reader), the
-// route of the other rows of its file or directory; in the product, none: a person names the route.
+// route of the other rows of its file or directory; in the product, none: a person names the route. The rows are
+// written sorted by site, one per line. A site listed twice with one route (what a union merge of two edits leaves)
+// keeps one row; listed with two routes, it keeps both, for a person to choose.
 func updateReaderInventory(t *testing.T, root string, sites map[string]int) {
 	t.Helper()
 	data, err := os.ReadFile("baseline_readers.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.Split(string(data), "\n")
+	text, err := rewriteReaderInventory(t, root, string(data), sites)
+	if err != nil {
+		t.Fatalf("the file is left as it is: %v", err)
+	}
+	if text != string(data) {
+		if err := os.WriteFile("baseline_readers.txt", []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// rewriteReaderInventory is the file's new text for the sites the tree has now (see updateReaderInventory), or
+// parseReaderRows' refusal of the file.
+func rewriteReaderInventory(t *testing.T, root, data string, sites map[string]int) (string, error) {
+	t.Helper()
+	header, listed, err := parseReaderRows(data)
+	if err != nil {
+		return "", err
+	}
 	scope := func(site string) (function, file, dir string) {
 		function = site[:strings.LastIndex(site, ":")+1] // "file:function:"
 		file = strings.Split(site, ":")[0]
@@ -843,52 +882,56 @@ func updateReaderInventory(t *testing.T, root string, sites map[string]int) {
 		}
 		return false
 	}
-	have := map[string]bool{}
-	type last struct {
-		at    int
-		route string
-	}
-	byFunction, byFile, byDir := map[string]last{}, map[string]last{}, map[string]last{}
-	var out []string
-	for _, line := range lines {
-		row := strings.TrimSpace(line)
-		fields := strings.Split(row, "\t")
-		if row == "" || strings.HasPrefix(row, "#") || len(fields) != 3 {
-			out = append(out, line)
-			continue
+	rows := map[string][]string{} // site to its count and its routes, one route per row the file holds
+	for _, row := range listed {
+		site, route := row.site, row.route
+		have, dup := rows[site]
+		switch {
+		case !dup:
+			rows[site] = []string{strconv.Itoa(row.count), route}
+		case slices.Contains(have[1:], route):
+			t.Logf("REGEN: reader row listed twice, one dropped: %s", site) // what a union merge leaves of two edits
+		default:
+			// Two branches named different routes for one site. The route is a reviewed claim, so regen does not
+			// choose: both rows stay and TestBaselineReaderInventory fails on the doubled site until a person does.
+			rows[site] = append(have, route)
 		}
-		site, route := fields[0], fields[2]
-		have[site] = true
+	}
+	byFunction, byFile, byDir := map[string]string{}, map[string]string{}, map[string]string{}
+	for _, site := range slices.Sorted(maps.Keys(rows)) {
+		routes := rows[site][1:]
 		found, ok := sites[site]
 		if !ok {
-			if _, err := os.Stat(filepath.Join(root, strings.Split(site, ":")[0])); err == nil || !os.IsNotExist(err) {
+			if readerRowStale(root, site) {
 				t.Logf("REGEN: reader row removed: %s", site)
+				delete(rows, site)
 				continue
 			}
-			// a file this tree does not carry (the public export): the row stays as it is
-		} else if n, _ := strconv.Atoi(fields[1]); n != found {
+		} else if n, _ := strconv.Atoi(rows[site][0]); n != found {
 			t.Logf("REGEN: reader count %d -> %d: %s", n, found, site)
-			line = fmt.Sprintf("%s\t%d\t%s", site, found, route)
+			rows[site][0] = strconv.Itoa(found)
 		}
-		out = append(out, line)
+		if len(routes) > 1 {
+			slices.Sort(routes)
+			t.Logf("REGEN: NEEDS A PERSON: reader site listed with %d different routes, both rows kept: %s (%s)",
+				len(routes), site, strings.Join(routes, ", "))
+			continue // a route in question is no route for a new site beside it
+		}
 		function, file, dir := scope(site)
-		byFunction[function] = last{len(out) - 1, route}
-		byFile[file] = last{len(out) - 1, route}
-		byDir[dir] = last{len(out) - 1, route}
+		byFunction[function], byFile[file], byDir[dir] = routes[0], routes[0], routes[0]
 	}
-	after := map[int][]string{}
 	for _, site := range slices.Sorted(maps.Keys(sites)) {
-		if have[site] {
+		if _, have := rows[site]; have {
 			continue
 		}
 		function, file, dir := scope(site)
-		where, ok := byFunction[function]
+		route, ok := byFunction[function]
 		how := "its function's other rows"
 		if !ok && toolTree(file) {
-			where, ok = byFile[file]
+			route, ok = byFile[file]
 			how = "its file's other rows"
 			if !ok {
-				where, ok = byDir[dir]
+				route, ok = byDir[dir]
 				how = "its directory's other rows"
 			}
 		}
@@ -897,16 +940,132 @@ func updateReaderInventory(t *testing.T, root string, sites map[string]int) {
 			continue
 		}
 		t.Logf("REGEN: reader row added with the route of %s: %s (%d)", how, site, sites[site])
-		after[where.at] = append(after[where.at], fmt.Sprintf("%s\t%d\t%s", site, sites[site], where.route))
+		rows[site] = []string{strconv.Itoa(sites[site]), route}
 	}
-	var final []string
-	for i, line := range out {
-		final = append(final, line)
-		final = append(final, after[i]...)
-	}
-	if text := strings.Join(final, "\n"); text != string(data) {
-		if err := os.WriteFile("baseline_readers.txt", []byte(text), 0o644); err != nil {
-			t.Fatal(err)
+	// The rows are written sorted by site, so a row's place does not depend on which rows its neighbours are.
+	final := header
+	for _, site := range slices.Sorted(maps.Keys(rows)) {
+		for _, route := range rows[site][1:] {
+			final = append(final, site+"\t"+rows[site][0]+"\t"+route)
 		}
+	}
+	return strings.Join(final, "\n") + "\n", nil
+}
+
+// A damaged row stops the check and the rewrite with its line number: neither passes over it, and the rewrite, which
+// scripts/regen.sh runs, writes nothing.
+func TestADamagedReaderRowIsRefusedWithItsLine(t *testing.T) {
+	const good = "a.go:f:evidence-call\t1\tr_test.go:TestA\n"
+	sites := map[string]int{"a.go:f:evidence-call": 1, "b.go:g:evidence-call": 2}
+	for _, row := range []struct{ name, line string }{
+		{"no tab before the count", "b.go:g:evidence-call 2\tr_test.go:TestB"},
+		{"no tab before the route", "b.go:g:evidence-call\t2 r_test.go:TestB"},
+		{"no tab at all", "b.go:g:evidence-call 2 r_test.go:TestB"},
+		{"a tab too many", "b.go:g:evidence-call\t2\tr_test.go:TestB\tx"},
+		{"an empty route", "b.go:g:evidence-call\t2\t"},
+		{"a count that is no number", "b.go:g:evidence-call\ttwo\tr_test.go:TestB"},
+		{"a count of none", "b.go:g:evidence-call\t0\tr_test.go:TestB"},
+		{"a conflict marker", "<<<<<<< HEAD"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, err := rewriteReaderInventory(t, t.TempDir(), "# header\n"+good+"\n"+row.line+"\n"+row.line+"\n", sites)
+			if err == nil {
+				t.Fatalf("the rewrite took the row; it wrote\n%s", text)
+			}
+			for _, at := range []string{"baseline_readers.txt:4: ", "baseline_readers.txt:5: "} {
+				if !strings.Contains(err.Error(), at) {
+					t.Errorf("the refusal does not name %s\n%v", at, err)
+				}
+			}
+			if strings.Contains(err.Error(), "txt:2:") || strings.Contains(err.Error(), "txt:3:") {
+				t.Errorf("the refusal names a good row or a blank line:\n%v", err)
+			}
+		})
+	}
+}
+
+// The reader baseline is rewritten as a person merging two branches needs it: rows sorted by site wherever they
+// stood, a site listed twice with one route (what a union merge of two edits leaves) once, a count brought to the
+// tree's, a row whose site is gone dropped (kept in the public export when its file is not there), and a new site
+// given the route of its function's rows, or left for a person when the function has none. A site listed with two
+// different routes keeps both rows, so the check stays red until a person chooses the route.
+func TestReaderInventoryRewriteSortsAndSettlesAMerge(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "kept.go"), []byte("package x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	data := "# header\n" +
+		"b.go:f:evidence-call\t2\tr_test.go:TestB\n" +
+		"a.go:g:evidence-call\t1\tr_test.go:TestA\n" +
+		"a.go:g:evidence-call\t4\tr_test.go:TestA\n" +
+		"d.go:m:evidence-call\t1\tr_test.go:TestOther\n" +
+		"d.go:m:evidence-call\t2\tr_test.go:TestD\n" +
+		"gone.go:h:evidence-call\t1\tr_test.go:TestA\n" +
+		"kept.go:k:evidence-call\t1\tr_test.go:TestK\n"
+	sites := map[string]int{
+		"a.go:g:evidence-call":   3,
+		"a.go:g:untyped-context": 1,
+		"b.go:f:evidence-call":   2,
+		"c.go:new:evidence-call": 1,
+		"d.go:m:evidence-call":   5,
+		"d.go:m:untyped-context": 1,
+	}
+	got, err := rewriteReaderInventory(t, root, data, sites)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "# header\n" +
+		"a.go:g:evidence-call\t3\tr_test.go:TestA\n" +
+		"a.go:g:untyped-context\t1\tr_test.go:TestA\n" +
+		"b.go:f:evidence-call\t2\tr_test.go:TestB\n" +
+		"d.go:m:evidence-call\t5\tr_test.go:TestD\n" +
+		"d.go:m:evidence-call\t5\tr_test.go:TestOther\n" +
+		"gone.go:h:evidence-call\t1\tr_test.go:TestA\n"
+	if got != want {
+		t.Errorf("rewrite is\n%s\nwant\n%s", got, want)
+	}
+	if again, err := rewriteReaderInventory(t, root, got, sites); err != nil || again != got {
+		t.Errorf("a second rewrite moved the file: %v\n%s", err, again)
+	}
+}
+
+// A union merge brings back the rows of a file one branch renamed. In the private tree the check fails on such a row
+// and the rewrite drops it; in the public export, which has no tools/oss/manifest.txt, the row may be a private
+// file's and both leave it alone. A row whose file is there without the site is stale in both.
+func TestReaderRowOfAnAbsentFileIsStaleInThePrivateTree(t *testing.T) {
+	const absent, siteGone = "old.go:f:evidence-call", "new.go:gone:evidence-call"
+	sites := map[string]int{"new.go:f:evidence-call": 1}
+	const current = "new.go:f:evidence-call\t1\tr_test.go:TestA\n"
+	const data = current + siteGone + "\t1\tr_test.go:TestA\n" + absent + "\t1\tr_test.go:TestA\n"
+	for _, tree := range []struct {
+		name        string
+		files       []string
+		absentStale bool
+		rewritten   string
+	}{
+		{"private", []string{"new.go", "tools/oss/manifest.txt"}, true, current},
+		{"public", []string{"new.go"}, false, current + absent + "\t1\tr_test.go:TestA\n"},
+	} {
+		t.Run(tree.name, func(t *testing.T) {
+			root := t.TempDir()
+			for _, name := range tree.files {
+				path := filepath.Join(root, name)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("x\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := readerRowStale(root, absent); got != tree.absentStale {
+				t.Errorf("a row whose file is absent: stale %v, want %v", got, tree.absentStale)
+			}
+			if !readerRowStale(root, siteGone) {
+				t.Error("a row whose file is there and whose site is gone is not stale")
+			}
+			if got, err := rewriteReaderInventory(t, root, data, sites); err != nil || got != tree.rewritten {
+				t.Errorf("rewrite is (%v)\n%s\nwant\n%s", err, got, tree.rewritten)
+			}
+		})
 	}
 }

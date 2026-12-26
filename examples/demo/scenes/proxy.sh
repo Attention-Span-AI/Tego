@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # The "proxy" scene, sourced by demo.sh. NOT DONE YET: it prints what it will show.
 cmd_proxy() {
   say "Proxy (capture): not built yet in the demo kit"

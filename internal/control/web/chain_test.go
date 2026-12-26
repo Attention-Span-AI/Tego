@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -134,6 +134,7 @@ func wantIn(t *testing.T, what, body string, want, not []string) {
 // TestChainVerifiedRun: a run the ledger's Writer wrote and anchored shows "Chain verified" with its line count on
 // its page, and the overview's Ledger tile says the ended runs it checked verify.
 func TestChainVerifiedRun(t *testing.T) {
+	t.Parallel()
 	s := fixtureServer(t, false)
 	wantIn(t, "good run page", getPage(t, s, "/runs/"+goodRun), []string{"b b-verified", "Verified · 5 lines"},
 		[]string{"Broken at", "Not verified"})
@@ -144,6 +145,7 @@ func TestChainVerifiedRun(t *testing.T) {
 // TestChainVerifiedOrphanSaysLinesMayBeMissing: a run that lost its supervisor verifies over whatever survived, so the
 // Verified pill must not stand alone on its page: the run's end and its gap both say the last lines may be missing.
 func TestChainVerifiedOrphanSaysLinesMayBeMissing(t *testing.T) {
+	t.Parallel()
 	root, anchor := chainFixture(t, false)
 	writeRun(t, root, anchor, openRun, false)
 	w, err := ledger.Open(filepath.Join(root, openRun), record.RunRef{ID: openRun, Agent: "demo-verify"},
@@ -162,6 +164,7 @@ func TestChainVerifiedOrphanSaysLinesMayBeMissing(t *testing.T) {
 // colour on its page, with an alert that says why in plain view and names the check to run, and the overview's tile
 // names that run and links to it.
 func TestChainTamperedRun(t *testing.T) {
+	t.Parallel()
 	s := fixtureServer(t, true)
 	over := getPage(t, s, "/")
 	wantIn(t, "overview", over, []string{`Broken · <span class="mono">` + shortRun(tamperRun), `href="/runs/` + tamperRun + `"`,
@@ -181,6 +184,7 @@ func TestChainTamperedRun(t *testing.T) {
 // head for the run in chain.log) names that last line on the overview's tile, the run's pill and its banner: #4 of the
 // five-line run, not #5, which it does not have. A broken chain with no line read (its ledger gone) names no line.
 func TestChainAnchorBreakNamesTheLastLine(t *testing.T) {
+	t.Parallel()
 	root, anchor := chainFixture(t, false)
 	f, err := os.OpenFile(anchor, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
@@ -213,6 +217,7 @@ func TestChainAnchorBreakNamesTheLastLine(t *testing.T) {
 // is rendered with such a verdict (a ledger emptied or removed between the overview's read of the runs and its
 // check), and says "No lines read".
 func TestChainBrokenWithNoLineReadNamesNone(t *testing.T) {
+	t.Parallel()
 	root, anchor := chainFixture(t, false)
 	if err := os.Truncate(filepath.Join(root, goodRun, ledger.EventsFile), 0); err != nil {
 		t.Fatal(err)
@@ -238,6 +243,7 @@ func TestChainBrokenWithNoLineReadNamesNone(t *testing.T) {
 // TestChainUnanchoredRun: a run that did not end has no anchor line, so lines cut from its end would not show. Its chain
 // checks line by line, but its pill does not read as a fully verified run's, in words or in colour.
 func TestChainUnanchoredRun(t *testing.T) {
+	t.Parallel()
 	root, anchor := chainFixture(t, false)
 	writeRun(t, root, anchor, openRun, false)
 	s := chainServer(t, root, anchor)
@@ -249,6 +255,7 @@ func TestChainUnanchoredRun(t *testing.T) {
 // TestChainLiveRun: a run still being written is not checked, and says when it will be, in a calm grey pill (the
 // demo video's live run headers), not as "Chain not checked".
 func TestChainLiveRun(t *testing.T) {
+	t.Parallel()
 	s := fixtureServer(t, false)
 	wantIn(t, "live run page", getPage(t, s, "/runs/"+liveRun),
 		[]string{"b b-neutral", "Verify at end"}, []string{"Verified ·", "Broken at", "Not verified"})
@@ -256,6 +263,7 @@ func TestChainLiveRun(t *testing.T) {
 
 // TestChainNoAnchor: a dashboard that does not know the anchor checks nothing and says so, never "verified".
 func TestChainNoAnchor(t *testing.T) {
+	t.Parallel()
 	root, _ := chainFixture(t, true)
 	s := chainServer(t, root, "")
 	wantIn(t, "good run page", getPage(t, s, "/runs/"+goodRun), []string{"Not verified", "anchor"}, []string{"Verified ·"})

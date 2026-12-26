@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -813,6 +813,30 @@ func TestCoverage(t *testing.T) {
 	}
 	if p := uncoveredProblems(m.uncovered); len(p) != 2 || !strings.Contains(p[0], "never.go") || !strings.Contains(p[0], "F6") {
 		t.Errorf("the problem for an uncovered file: %v", p)
+	}
+}
+
+// TestEachWorldKeepsTheListedOrder: configurations checked side by side are used in the order they are listed, and the
+// first that does not type-check ends it: no world listed after it is used, whichever was ready first.
+func TestEachWorldKeepsTheListedOrder(t *testing.T) {
+	ov := overlay{
+		"internal/zzfdcheck/ord/a.go": []byte("package ord\n\nvar A = 1\n"),
+		"internal/zzfdcheck/ord/b.go": []byte("//go:build zzbad\n\npackage ord\n\nvar b int = \"no number\"\n"),
+	}
+	config := func(name, tags string) buildConfig { return buildConfig{name, "linux", "amd64", tags, false} }
+	run := func(cs ...buildConfig) (string, error) {
+		var used []string
+		err := eachWorld(root, cs, ov, testProducers(t), []string{"./internal/zzfdcheck/ord"}, func(w *typedWorld, _ []Finding) {
+			used = append(used, w.cfg.name)
+		})
+		return strings.Join(used, " "), err
+	}
+	if used, err := run(config("one", ""), config("two", ""), config("three", ""), config("four", ""), config("five", "")); err != nil || used != "one two three four five" {
+		t.Errorf("used %q (%v), want all five in their order", used, err)
+	}
+	if used, err := run(config("one", ""), config("two", "zzbad"), config("three", ""), config("four", "zzbad"), config("five", "")); err == nil ||
+		!strings.Contains(err.Error(), "does not type-check (two)") || used != "one" {
+		t.Errorf("used %q (%v), want one alone and the error of two", used, err)
 	}
 }
 

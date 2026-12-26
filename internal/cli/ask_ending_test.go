@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -102,7 +102,7 @@ func TestAskListNamesTheRunsItSkippedAndWhy(t *testing.T) {
 	// A broker that closes the connection under the list: said in words, the exit code is the one it was.
 	root = gcRoot(t)
 	dir := newCLIRunServing(t, root, endingHolder, true)
-	resettingBroker(t, dir, false, nil)
+	resettingBroker(t, dir, false)
 	code, out, errs = run(t, "ask")
 	if code != identity.ExitError || out != "no pending approvals: no running run under "+root+" takes approvals\n" {
 		t.Errorf("a broker that went away: exit %d stdout %q stderr %q, want exit %d and the list as before", code, out, errs, identity.ExitError)

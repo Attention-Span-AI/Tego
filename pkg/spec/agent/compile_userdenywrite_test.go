@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -81,11 +81,10 @@ func TestUserDenyWriteRefusesEveryModification(t *testing.T) {
 				t.Errorf("%s %s %s: rule %q, want %q", tier, a.Kind, a.Path, got.Rule, rule)
 			}
 		}
-		// A chmod, chown or xattr change is refused only where a decision plane decides (SEMANTICS §1), as beneath a
-		// built-in target: the model's tier landlock and tier cgroup (its listener) allow it.
-		attr := rt.Evaluate(Action{Kind: ActionFSAttr, Path: filepath.Join(deploy, "a")}, tier)
-		if want := tier == backend.TierBPFLSM; (attr.Verdict == VerdictRefused) != want || (want && attr.Rule != rule) {
-			t.Errorf("%s: chmod beneath the entry: %+v, want refused only where the plane decides", tier, attr)
+		// A chmod, chown or xattr change beneath the entry is refused at every enforcing tier (SEMANTICS §1), as
+		// beneath a built-in target: by the supervisor below the plane, and by the plane's hooks where one decides.
+		if attr := rt.Evaluate(Action{Kind: ActionFSAttr, Path: filepath.Join(deploy, "a")}, tier); attr.Verdict != VerdictRefused || attr.Rule != rule {
+			t.Errorf("%s: chmod beneath the entry: %+v, want refused under %s", tier, attr, rule)
 		}
 		if got := rt.Evaluate(Action{Kind: ActionFSWrite, Path: filepath.Join(work, "ok.txt")}, tier); got.Verdict != VerdictAllow {
 			t.Errorf("%s: a write beside the entry: %+v, want allowed", tier, got)
@@ -153,21 +152,23 @@ func TestUserDenyWriteNearestWins(t *testing.T) {
 
 // TestUserDenyWriteReopenSpellings holds the nearest-wins predicate to every spelling the supervisor matches: the
 // entry declared through a symlink, the nested write entry declared through another, and a path spelled through
-// either reach the same answer as the resolved spelling.
+// either reach the same answer as the resolved spelling. The second lies where the agent may not write: one it could
+// change would reopen nothing (ADR 0207).
 func TestUserDenyWriteReopenSpellings(t *testing.T) {
 	f := newFixture(t)
 	work, deploy := userDenyWriteProject(t, f)
 	if err := os.Symlink("deploy", filepath.Join(work, "dl")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join("deploy", "tmp"), filepath.Join(work, "tl")); err != nil {
+	tl := filepath.Join(filepath.Dir(work), "tl")
+	if err := os.Symlink(filepath.Join(deploy, "tmp"), tl); err != nil {
 		t.Fatal(err)
 	}
-	rt, _ := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"work/\", \"work/tl/\"]\n  deny_write: [\"work/dl/\"]\n"))
+	rt, _ := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"work/\", \"tl/\"]\n  deny_write: [\"work/dl/\"]\n"))
 	if len(userDenyWriteRules(rt)) != 1 {
 		t.Fatalf("want the entry compiled: %+v", rt.DenyWrite)
 	}
-	for _, p := range []string{filepath.Join(deploy, "tmp", "x"), filepath.Join(work, "dl", "tmp", "x"), filepath.Join(work, "tl", "x")} {
+	for _, p := range []string{filepath.Join(deploy, "tmp", "x"), filepath.Join(work, "dl", "tmp", "x"), filepath.Join(tl, "x")} {
 		if r, ok := rt.DenyWriteTarget(p, false); ok {
 			t.Errorf("%s: reached %s, want the nested write entry to reopen it at every spelling", p, r.RuleName())
 		}
@@ -181,8 +182,8 @@ func TestUserDenyWriteReopenSpellings(t *testing.T) {
 
 // TestUserDenyWriteContradictionAndRedundancy is ADR 0071 (1)'s placement rules: an entry at a write entry's own path is
 // a contradiction error from any file; an entry outside every write entry, or beneath another fs.deny_write entry with
-// no write entry between, is redundant-rule from the top-level file and silent from a profile; a missing entry is
-// path-missing from the top-level file and an unenforced warning from a profile.
+// no write entry between, is redundant-rule from the top-level file and silent from a profile; a missing entry beneath a
+// write entry keeps its row (TestAnEntryNotThereIsHeld).
 func TestUserDenyWriteContradictionAndRedundancy(t *testing.T) {
 	f := newFixture(t)
 	userDenyWriteProject(t, f)
@@ -205,22 +206,13 @@ func TestUserDenyWriteContradictionAndRedundancy(t *testing.T) {
 	}) {
 		t.Errorf("an entry beneath another: want one rule and a redundant-rule warning:\n%s", render(ds))
 	}
-	if _, ds, err := f.compileErr(f.load(head + "fs:\n  write: [\"work/\"]\n  deny_write: [\"work/nothing\"]\n")); err == nil ||
-		!slices.ContainsFunc(ds, func(d Diagnostic) bool { return d.Code == CodePathMissing && d.IsError() && d.Fix != "" }) {
-		t.Errorf("a missing top-level entry: want path-missing (err %v):\n%s", err, render(ds))
-	}
 	writeProfile(t, f, "dw", "version: 0\nname: dw\nfs:\n  deny_write: [\"config/\", \"work/nothing\", \"work/deploy/\"]\n")
 	rt, ds = f.compile(f.load(head + "extends: dw\nfs:\n  write: [\"work/\"]\n"))
-	if got := userDenyWriteRules(rt); len(got) != 1 || got[0].Raw != "work/deploy/" {
-		t.Errorf("profile entries %+v: want work/deploy/ alone", got)
+	if got := userDenyWriteRules(rt); len(got) != 2 || got[0].Raw != "work/nothing" || got[1].Raw != "work/deploy/" {
+		t.Errorf("profile entries %+v: want the two beneath the write entry, there or not", got)
 	}
 	if hasCode(ds, CodeRedundantRule) || hasCode(ds, CodePathMissing) {
-		t.Errorf("a profile's entry outside every write entry is silent, and its missing one only warns:\n%s", render(ds))
-	}
-	if !slices.ContainsFunc(ds, func(d Diagnostic) bool {
-		return d.Code == CodeUnenforced && !d.IsError() && strings.Contains(d.Message, "work/nothing") && strings.Contains(d.Message, "does not exist")
-	}) {
-		t.Errorf("a profile's missing entry beneath a write entry: want an unenforced warning:\n%s", render(ds))
+		t.Errorf("a profile's entry outside every write entry is silent, and its missing one is held:\n%s", render(ds))
 	}
 }
 
@@ -307,8 +299,12 @@ func TestUserDenyWriteAssurance(t *testing.T) {
 		t.Errorf("pinned bpflsm: nothing to warn:\n%s", render(ds))
 	}
 	rt, _ := f.compile(f.load(fmt.Sprintf(c, "", "")))
-	if cells := rt.BestEffortCellsAt(backend.TierLandlock, ""); !slices.Contains(cells, BestEffortUserDenyWrite) || slices.Contains(cells, BestEffortDenyWrite) {
-		t.Errorf("tier landlock cells %v: want %s alone (no built-in target)", cells, BestEffortUserDenyWrite)
+	// The built-in cell is there too, for the harness folders not made at work/'s root, which the set holds by name (ADR
+	// 0177); the entry's own cell is listed apart from it.
+	if cells := rt.BestEffortCellsAt(backend.TierLandlock, ""); !slices.Contains(cells, BestEffortUserDenyWrite) ||
+		slices.Contains(cells, BestEffortDenyWrite) != (len(missingPaths(rt)) > 0) {
+		t.Errorf("tier landlock cells %v: want %s, and %s only for the places held by name %v", cells, BestEffortUserDenyWrite,
+			BestEffortDenyWrite, missingPaths(rt))
 	}
 	if cells := rt.BestEffortCellsAt(backend.TierCgroup, record.DecisionPlaneFanotify); !slices.Contains(cells, BestEffortUserDenyWrite) {
 		t.Errorf("tier cgroup on the listener %v: want %s", cells, BestEffortUserDenyWrite)

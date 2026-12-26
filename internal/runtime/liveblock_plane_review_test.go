@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // The confirmation review of A35-L: the reviewer's tests, adopted as written, with N4's close test.
 

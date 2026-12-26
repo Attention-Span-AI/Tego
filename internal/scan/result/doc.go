@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package result reads and renders untrusted, bounded scan snapshots. Saved
 // observations never establish enforcement or supply executable command text.

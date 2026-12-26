@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package mcprelay
 
@@ -26,10 +26,10 @@ func changeEvent(c mcptools.Change) *record.Event {
 }
 
 // oversizeEvent is the gap line of one message the relay dropped for its size: what=record, the why of the side
-// that lost it, and the server, size and limit as record.OversizeNote writes them.
-func oversizeEvent(why, server string, size, limit int64) *record.Event {
+// that lost it, and note, the server, size and limit as record.OversizeNote writes them.
+func oversizeEvent(why, note string) *record.Event {
 	ev := &record.Event{Kind: record.KindGap, Source: record.SourceProxy}
-	if err := ev.SetPayload(record.GapPayload{What: record.GapRecord, Why: why, Binary: record.OversizeNote(server, size, limit)}); err != nil {
+	if err := ev.SetPayload(record.GapPayload{What: record.GapRecord, Why: why, Binary: note}); err != nil {
 		return nil
 	}
 	return ev

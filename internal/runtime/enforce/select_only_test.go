@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package enforce
 
@@ -75,6 +75,7 @@ func TestOnlyNamesTheTierItWasAskedFor(t *testing.T) {
 // reasons, and a reader acted on the first ones. The build sentence is not repeated where doctor's account carried it
 // too.
 func TestPinnedRefusalLeadsWithTheBuild(t *testing.T) {
+	setRebuildAdvice(t, "use build-bpf")
 	withObjects(t, false)
 	build := "build: tier cgroup " + notBuiltWhy(backend.TierCgroup)
 	doctorWhy := func(t backend.Tier) string {
@@ -152,6 +153,7 @@ func TestExplainCarriesTheReasonOfTheRefusedTier(t *testing.T) {
 // offered, or not built into this binary), the refusal must carry doctor's reason for it and must not offer
 // "run without --tier", which meets the same refusal for the pin.
 func TestTierConflictNamesBothTiers(t *testing.T) {
+	setRebuildAdvice(t, "use build-bpf")
 	both := backend.Probe{backend.TierLandlock: true, backend.TierCgroup: true}
 	landlockOnly := backend.Probe{backend.TierLandlock: true}
 	cases := []struct {

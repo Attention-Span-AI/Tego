@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -366,7 +366,7 @@ func TestExtendsMergeCostIsLinear(t *testing.T) {
 	}
 	// The least CPU time of five merges of each size (processCPU), the sizes interleaved, so a change in the machine's
 	// load lands on both.
-	small, large := bestInterleaved(5, merged(500), merged(4_000))
+	small, large := bestInterleaved(t, 5, merged(500), merged(4_000))
 	t.Logf("merge: %v of CPU at 500 entries, %v at 4,000", small, large)
 	if large > 24*small+20*time.Millisecond {
 		t.Errorf("merge costs %v at 4,000 entries against %v at 500: it grows faster than the entries", large, small)

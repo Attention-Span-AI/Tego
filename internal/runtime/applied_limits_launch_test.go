@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package runtime
 
@@ -76,7 +76,7 @@ func TestLaunchRecordsTheLimitsItsScopeHolds(t *testing.T) {
 	if err := e.DecodePayload(&p0); err != nil {
 		t.Fatal(err)
 	}
-	if p0.RecordMinor != record.MinorAttemptMarks || p0.AppliedLimits == nil || p0.AppliedLimits.MemoryMax == nil || *p0.AppliedLimits.MemoryMax != n64 ||
+	if p0.RecordMinor != record.MinorAskResolverPath || p0.AppliedLimits == nil || p0.AppliedLimits.MemoryMax == nil || *p0.AppliedLimits.MemoryMax != n64 ||
 		p0.AppliedLimits.CPUMax != "200000 100000" {
 		t.Fatalf("run_start applied_limits = %+v at revision %d", p0.AppliedLimits, p0.RecordMinor)
 	}

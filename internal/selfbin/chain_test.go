@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package selfbin
 
@@ -612,4 +612,32 @@ func TestOneRefusalNamesEveryFolderAndOneChmodCuresThem(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The installer puts tego in the user's own ~/.local/bin. A process that is root (sudo tego doctor) refuses that chain at
+// the owner check, before any group is asked about: a file owned by the user is not "root or you" when you is root. The
+// words it then prints must not tell a person who used the installer to install somewhere else.
+func TestARootProcessRefusesAUserOwnedInstallByOwnerNotByGroups(t *testing.T) {
+	const user = 1002
+	dir := func(p string, u uint32, m os.FileMode) chainNode { return chainNode{p, u, 100, m | os.ModeDir} }
+	nodes := map[string]os.FileInfo{}
+	for _, n := range []chainNode{dir("/", 0, 0755), dir("/home", 0, 0755), dir("/home/u", user, 0700), dir("/home/u/.local", user, 0755),
+		dir("/home/u/.local/bin", user, 0755), {"/home/u/.local/bin/tego", user, 100, 0755}} {
+		nodes[n.path] = chainInfo{n}
+	}
+	stat := func(p string) (os.FileInfo, error) { return nodes[p], nil }
+	asked := false
+	membership := func() groupTrust { asked = true; return groupTrust{} }
+	if got := chainRefusal("/home/u/.local/bin/tego", 0, stat, membership, func(string) bool { return true }); got != Untrusted {
+		t.Errorf("root over a user's install: %q, want the plain refusal", got)
+	}
+	if asked {
+		t.Error("the owner check is first: no account file is read for a chain with no group-writable folder")
+	}
+	if got := chainRefusal("/home/u/.local/bin/tego", user, stat, membership, func(string) bool { return true }); got != "" {
+		t.Errorf("the user's own process over the user's install: %q, want it trusted", got)
+	}
+	if strings.Contains(Untrusted, "install Tego in a folder") || !strings.Contains(Untrusted, "sudo") || !strings.Contains(Untrusted, "command -v tego") {
+		t.Errorf("the words send an installer user elsewhere, or say not what to type: %s", Untrusted)
+	}
 }

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # A Python agent on the system interpreter and the Anthropic Python SDK, with its model traffic read by
 # uprobes on the system OpenSSL: the contract kill test 7 (b) runs, unchanged except for the model
@@ -9,8 +9,8 @@
 # libssl, so tego reads each request and response where OpenSSL encrypts and decrypts it
 # and nothing is proxied. The agent therefore connects to the model host
 # itself, and `net.allow` has to name it; compile warns `model-direct-bypass` about exactly that entry,
-# which is the point of this capture mode rather than a mistake. Uprobes need tier cgroup or above:
-# `sudo tego run`. Where the tier is landlock, choose `capture: forwarder` and drop the net.allow entry.
+# which is the point of this capture mode rather than a mistake. Uprobes need a tier
+# this edition does not have: choose `capture: forwarder` and drop the net.allow entry.
 #
 # Before the first compile (examples/agents/README.md has the commands):
 #   1. it extends base/python-dev, which tego reads from the machine config's profiles: directory (~/.tego/profiles

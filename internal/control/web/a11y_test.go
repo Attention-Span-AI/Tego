@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -269,25 +269,19 @@ func checkPage(t *testing.T, label, body string) {
 			t.Errorf("%s: new asks are not polite", label)
 		}
 		// The shared band is before the page's own content in the tab order, so a waiting ask is the first thing
-		// reached. Approvals' own band (ap-compact) is the page's content: its answers come before the queue's.
-		if class, _ := attr(b, "class"); strings.Contains(class, "ap-compact") {
-			if !bandPrecedesQueue(doc) {
-				t.Errorf("%s: both band answers must precede the first queue link in document/tab order", label)
+		// reached. Approvals has no band: its queue's rows carry the answers (TestRowAnswersFollowTheirLink).
+		var first *html.Node
+		walk(byID["main"], func(n *html.Node) {
+			if first == nil && focusable(n) {
+				first = n
 			}
-		} else {
-			var first *html.Node
-			walk(byID["main"], func(n *html.Node) {
-				if first == nil && focusable(n) {
-					first = n
-				}
-			})
-			inBanner := false
-			for p := first; p != nil; p = p.Parent {
-				inBanner = inBanner || p == b
-			}
-			if !inBanner {
-				t.Errorf("%s: the approvals banner is not first in main's tab order", label)
-			}
+		})
+		inBanner := false
+		for p := first; p != nil; p = p.Parent {
+			inBanner = inBanner || p == b
+		}
+		if !inBanner {
+			t.Errorf("%s: the ask banner is not first in main's tab order", label)
 		}
 	}
 }
@@ -324,6 +318,7 @@ func before(t *testing.T, label, body, a, b string) {
 
 // TestJourneyPagesAreKeyboardAndReaderUsable renders every page of the main journey and checks the attributes above.
 func TestJourneyPagesAreKeyboardAndReaderUsable(t *testing.T) {
+	t.Parallel()
 	s := newServer(t, fixture(t))
 	c := login(t, s)
 	for _, p := range []string{"/", "/runs", "/runs/" + harmRun, "/runs/" + harmRun + "/refusals", "/runs/" + harmRun + "/receipt",
@@ -348,6 +343,7 @@ func TestJourneyPagesAreKeyboardAndReaderUsable(t *testing.T) {
 // says why), then the Saved panel's Undo with its acknowledgement and "Also lift". Each page meets the floor above,
 // and each box comes before the button that sends it in the tab order.
 func TestActPanelLiveControlsAreKeyboardAndReaderUsable(t *testing.T) {
+	t.Parallel()
 	s, c, _, _ := askServer(t)
 	holdLock(t, filepath.Join(s.cfg.Ledger, actRun))
 	git, token := "/runs/"+actRun+"/lines/4", "/runs/"+actRun+"/lines/3"

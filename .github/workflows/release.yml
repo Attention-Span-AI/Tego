@@ -1,10 +1,11 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # The tag-triggered release (docs/VERSIONING.md §5, §7.2). `scripts/release.sh push vX.Y.Z` pushes the tag;
 # this workflow builds from it and publishes. Tego runs as root, so what a user installs has to be provably
 # what this repository built from that tag, not merely what the download server holds:
 #
-#   - gate refuses a tag whose name is not vX.Y.Z or vX.Y.Z-pre, or that is not annotated, not on main, or whose
+#   - gate refuses a release older than the newest one, a tag whose name is not vX.Y.Z or vX.Y.Z-pre, and one that
+#     is not annotated, is not on main, or whose
 #     commit has no green ci run;
 #   - goreleaser builds the static binaries (.goreleaser.yaml), one SPDX SBOM per binary, and the sha256
 #     checksums file, and creates the GitHub release as a draft, described by the tag's docs/CHANGELOG.md section;
@@ -30,7 +31,7 @@ permissions:
 
 env:
   # Pin the binary build and signing tools. The Debian image is not claimed reproducible (VERSIONING.md §5).
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
   GORELEASER_VERSION: v2.18.2
   COSIGN_VERSION: v3.1.3
   SYFT_VERSION: v1.52.0
@@ -42,8 +43,7 @@ jobs:
     # comes first, so a name with shell syntax in it stops here, before any step passes it on. release.sh checks
     # the same before it pushes, but a tag pushed by hand skips release.sh; this job does not depend on who
     # pushed. It guards against a maintainer's mistake, not against a pusher who can edit this file in the
-    # tagged commit: a tag protection ruleset on v* is what limits who may tag. vm-matrix is run by hand and
-    # cannot be waited for here; whoever tags reads its result first (§7.1).
+    # tagged commit: a tag protection ruleset on v* is what limits who may tag.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -66,6 +66,12 @@ jobs:
             identical | behind) : ;;
             *) echo "::error::$SHA is not on main's history ($rel)"; exit 1 ;;
           esac
+          # A release becomes the latest one when it is published, whatever its number (release.sh, not_older).
+          if [[ "$TAG" != *-* ]]; then
+            tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref')
+            highest=$(sed -n 's|^refs/tags/\(v[0-9.]*\)$|\1|p' <<<"$tags" | sort -V | tail -n 1)
+            [ "$highest" = "$TAG" ] || { echo "::error::$TAG is older than $highest, and publishing it would make it the latest release"; exit 1; }
+          fi
           ok=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&status=success" --jq .total_count)
           [ "$ok" -gt 0 ] || { echo "::error::ci has no successful run on $SHA"; exit 1; }
 
@@ -101,8 +107,8 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: VERSION="$TAG" make preset-freeze
-      # The release's description is the tag's section of docs/CHANGELOG.md, the text release.sh tag also puts in the
-      # tag's message (.goreleaser.yaml writes no changelog of its own). A tag with no section stops here. The file is
+      # The release's description is docs/releases/<tag>.md, else the tag's section of docs/CHANGELOG.md: the text release.sh tag
+      # also puts in the tag's message (.goreleaser.yaml writes no changelog of its own). A tag with no section stops here. The file is
       # written outside the checkout, which goreleaser requires to be clean.
       - name: the release notes are the tag's changelog section
         env:
@@ -153,6 +159,10 @@ jobs:
           for arch in amd64 arm64; do
             scripts/check-control-pin.sh --static dist/tego_linux_"$arch"*/tego dist/tego-control_linux_"$arch"*/tego-control
           done
+      # A GOFLAGS in this environment would add its tags to the builds that pass no -tags of their own (tego-control,
+      # tego-windows); a binary built with tegotesthooks has the test seams compiled in.
+      - name: no shipped binary was built with the test hooks
+        run: scripts/check-release-tags.sh dist/tego_linux_*/tego dist/tego-control_linux_*/tego-control dist/tego-windows_windows_*/tego.exe
       - name: licensing material is present and checksummed
         run: scripts/check-licenses.sh dist
       - name: locate the checksums file
@@ -254,19 +264,31 @@ jobs:
           [ "${#sums[@]}" -eq 1 ] && [ -f "${sums[0]}" ] || { echo "::error::expected one checksums file from the release job"; exit 1; }
           version="${TAG#v}"
           status=0
-          for bin in tego tego-control; do
-            for arch in amd64 arm64; do
-              name="${bin}_${version}_linux_${arch}"
-              want=$(awk -v f="$name" '$2==f {print $1}' "${sums[0]}")
-              got=$(sha256sum dist/"${bin}"_linux_"${arch}"*/"${bin}" | awk '{print $1}')
-              if [ -z "$want" ] || [ "$want" != "$got" ]; then
-                echo "::error::$name: released ${want:-nothing}, rebuilt $got"
-                status=1
-              else
-                echo "$name: $got reproduced"
-              fi
+          compared=" "
+          compare() { # RELEASED-NAME REBUILT-FILE
+            local want got
+            want=$(awk -v f="$1" '$2==f {print $1}' "${sums[0]}")
+            got=$(sha256sum "${@:2}" | awk '{print $1}')
+            compared+="$1 "
+            if [ -z "$want" ] || [ "$want" != "$got" ]; then
+              echo "::error::$1: released ${want:-nothing}, rebuilt $got"
+              status=1
+            else
+              echo "$1: $got reproduced"
+            fi
+          }
+          for arch in amd64 arm64; do
+            for bin in tego tego-control; do
+              compare "${bin}_${version}_linux_${arch}" dist/"${bin}"_linux_"${arch}"*/"${bin}"
             done
+            compare "tego_${version}_windows_${arch}.exe" dist/tego-windows_windows_"${arch}"*/tego.exe
           done
+          # A program the release lists and this step does not rebuild is an error, not a gap. The EXPERIMENTAL verifier
+          # has a job of its own.
+          while read -r _ name; do
+            [[ "$name" =~ _(linux|windows|darwin)_(amd64|arm64)(\.exe)?$ && "$name" != tego-verify_EXPERIMENTAL_* ]] || continue
+            [[ "$compared" = *" $name "* ]] || { echo "::error::$name is released and was not rebuilt here"; status=1; }
+          done < "${sums[0]}"
           exit "$status"
       # govulncheck runs with a read-only token and no signing identity. These rebuilt binaries are byte-identical
       # to the released ones (the comparison fails otherwise); a vulnerable build leaves the release a draft.
@@ -274,7 +296,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for bin in dist/tego_linux_*/tego dist/tego-control_linux_*/tego-control; do
+          for bin in dist/tego_linux_*/tego dist/tego-control_linux_*/tego-control dist/tego-windows_windows_*/tego.exe; do
             echo "== $bin"
             go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 -mode=binary "$bin"
           done
@@ -363,13 +385,13 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
-            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.licenses=AGPL-3.0-only
             org.opencontainers.image.description=Tego runs AI agents under kernel-enforced rules
           annotations: |
             index:org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             index:org.opencontainers.image.revision=${{ github.sha }}
             index:org.opencontainers.image.version=${{ steps.meta.outputs.version }}
-            index:org.opencontainers.image.licenses=Apache-2.0
+            index:org.opencontainers.image.licenses=AGPL-3.0-only
             index:org.opencontainers.image.description=Tego runs AI agents under kernel-enforced rules
       - name: hand the pushed image digest to signing
         env:
@@ -445,7 +467,7 @@ jobs:
             .annotations["org.opencontainers.image.source"] == $source and
             .annotations["org.opencontainers.image.revision"] == $revision and
             .annotations["org.opencontainers.image.version"] == $version and
-            .annotations["org.opencontainers.image.licenses"] == "Apache-2.0" and
+            .annotations["org.opencontainers.image.licenses"] == "AGPL-3.0-only" and
             ([.manifests[].platform | .os + "/" + .architecture] | sort) == ["linux/amd64", "linux/arm64"]
           ' "$RUNNER_TEMP/image-index.json"
           echo "sums=$RUNNER_TEMP/release-assets/$sums" >> "$GITHUB_OUTPUT"

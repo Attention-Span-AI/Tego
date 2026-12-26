@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -198,6 +198,8 @@ var tokenStoreRows = []struct {
 	{".gemini/oauth_creds.json", "", false},
 	{".gemini/.env", "", false},
 	{".gemini/mcp-oauth-tokens.json", "", false},
+	{".pi/agent/auth.json", "", false},
+	{".pi/agent/mcp-auth.json", "", false},
 	{".copilot/config.json", "", false},
 	{".copilot/mcp-oauth-config", "server.tokens.json", true},
 	{".copilot/mcp-secrets", "index.json", true},
@@ -246,9 +248,9 @@ func TestBuiltInDenyReadCoversAgentTokenStores(t *testing.T) {
 			}
 		}
 	}
-	// A file row names the file, not its directory: the rest of ~/.claude, ~/.codex and ~/.gemini (the settings
-	// and sessions a harness keeps) stays readable.
-	for _, keep := range []string{".claude/settings.json", ".codex/config.toml", ".gemini/settings.json"} {
+	// A file row names the file, not its directory: the rest of ~/.claude, ~/.codex, ~/.gemini and ~/.pi/agent (the
+	// settings and sessions a harness keeps, and for Pi its own installed program) stays readable.
+	for _, keep := range []string{".claude/settings.json", ".codex/config.toml", ".gemini/settings.json", ".pi/agent/settings.json"} {
 		p := filepath.Join(f.home, keep)
 		if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
 			t.Fatal(err)

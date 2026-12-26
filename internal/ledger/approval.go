@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package ledger
 
@@ -50,7 +50,10 @@ func (w *Writer) syncRequired() error {
 		return w.torn
 	}
 	// References in the chain may name earlier blobs. Persist those first.
-	err := w.blobs.Sync()
+	err := w.syncErr // a fsync a rotation saw fail: a retry of it may say 0, and this answer must not
+	if err == nil {
+		err = w.blobs.Sync()
+	}
 	if err == nil {
 		err = syncApprovalFile(w.events)
 	}

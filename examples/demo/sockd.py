@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Stand-in local daemons for the demo's sockets scene: a docker.sock and an ssh-agent socket.
 
 Each is a unix socket in the demo's stage (never the real /var/run/docker.sock or your real ssh-agent) that

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -89,6 +89,7 @@ func wire(t *testing.T, method, target string, form url.Values, c *http.Cookie, 
 }
 
 func TestSeveralLongEntriesPreviewByPost(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	ref := f.ref(t, f.source)
 	before := readText(t, f.source)
@@ -123,6 +124,7 @@ func TestSeveralLongEntriesPreviewByPost(t *testing.T) {
 // A Save refused because the file moved sends the person back to the preview of the same edits; with edits too long for
 // an address the preview is the answer itself, with the same line above it.
 func TestRefusedLongSavePlansAgainHere(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	ref := f.ref(t, f.source)
 	base, c, s := f.onTheWire(t)
@@ -172,6 +174,7 @@ func problems(body string) string {
 // A preview writes nothing, so the post of the Several form is open where the GET always was: to a peer inside a run,
 // which sees the change without a Save, and while the machine baseline is unknown.
 func TestSeveralPreviewPostKeepsTheGetsReach(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	ref := f.ref(t, f.source)
 	q := func() url.Values {
@@ -194,5 +197,40 @@ func TestSeveralPreviewPostKeepsTheGetsReach(t *testing.T) {
 	}
 	if code, _ := f.post(t, "/rules/change", url.Values{"c": {ref.Ref}, "op": {"add"}, "key": {"fs.write"}, "v": {"./more/"}}); code != http.StatusServiceUnavailable {
 		t.Errorf("a save with the baseline unknown: %d, want 503", code)
+	}
+}
+
+// A page answered in place to a POST sits at the post's address, where a live refresh of its regions asks a GET that
+// carries none of the edits (the preview's own address would answer 400, the retry would back off): live.js leaves a
+// page without a signature alone, so a post's answers carry none, and the preview a GET asks for keeps its own.
+func TestInPlaceAnswersToAPostFollowNothing(t *testing.T) {
+	t.Parallel()
+	f := newChangeFix(t)
+	ref := f.ref(t, f.source)
+	base, c, s := f.onTheWire(t)
+	// The control: a preview asked by address is a live page.
+	_, page, _ := wire(t, "GET", base+"/rules/change/preview?"+severalQuery(ref, [][3]string{{"add", "fs.write", "./more/"}}).Encode(), nil, c, base)
+	if !strings.Contains(page, `data-sig="`) || !strings.Contains(page, "Check the change") {
+		t.Fatalf("a preview by address is not a live page\n%.400s", page)
+	}
+	// The Several form's preview post, and the refused Save of long edits that plans again in the same answer.
+	q := severalQuery(ref, longRows(t, f.proj, 3500))
+	q.Set("csrf", s.csrf)
+	code, body, _ := wire(t, "POST", base+"/rules/change/preview", q, c, base)
+	if code != http.StatusOK || !strings.Contains(body, "Check the change") || strings.Contains(body, `data-sig="`) {
+		t.Errorf("the preview post: %d, follows its address %v", code, strings.Contains(body, `data-sig="`))
+	}
+	form := url.Values{"csrf": {s.csrf}, "c": {ref.Ref}, "base": {ref.Base}, "ack": {ackIn(t, body)}}
+	for _, r := range longRows(t, f.proj, 3500) {
+		form.Add("op", r[0])
+		form.Add("key", r[1])
+		form.Add("v", r[2])
+	}
+	if err := os.WriteFile(f.source, []byte(readText(t, f.source)+"\n# edited elsewhere\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, body, h := wire(t, "POST", base+"/rules/change", form, c, base)
+	if code != http.StatusOK || h.Get("Location") != "" || !strings.Contains(body, "contract changed since you looked") || strings.Contains(body, `data-sig="`) {
+		t.Errorf("the refused long Save: %d, follows its address %v", code, strings.Contains(body, `data-sig="`))
 	}
 }

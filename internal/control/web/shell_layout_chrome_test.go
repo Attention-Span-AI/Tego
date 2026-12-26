@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build chrome
 
@@ -97,7 +97,7 @@ func TestShellProblemWrapsInChrome(t *testing.T) {
 	c := placeChrome(t)
 	for _, width := range []int{320, 390, 768, 860, 861, 1280} {
 		for _, theme := range []string{"light", "dark"} {
-			for _, path := range []string{"/mcp", "/routes"} {
+			for _, path := range presentPages("/mcp", "/routes") {
 				t.Run(fmt.Sprintf("%d/%s/%s", width, theme, path), func(t *testing.T) {
 					tb := sweepTab(t, c, t.Name(), width, 800, theme)
 					c.call(t, tb.session, "Page.navigate", map[string]any{"url": "http://" + addr + path + "?run=" + harmRun + "&t=tok123"})

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package gate evaluates bounded, deterministic policy escalations. It does
 // no filesystem, resolver or process access, and never lowers an input floor.

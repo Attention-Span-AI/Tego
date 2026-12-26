@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package cli
 
@@ -28,9 +28,9 @@ func commonGroups(all bool) []helpGroup {
 		session = append(session, "session pause", "session resume")
 	}
 	return []helpGroup{
-		{"get started", []string{"setup", "dashboard"}},
+		{"get started", []string{"claude", "codex", "pi", "setup", "dashboard"}},
 		{"supervise an agent", session},
-		{"write the rules (see also: tego help rules)", []string{"rules create", "rules edit", "rules check", "rules learn"}},
+		{"write the rules (see also: tego help rules)", []string{"allow", "rules create", "rules edit", "rules check", "rules learn"}},
 		{"check this machine", []string{"machine check", "machine test"}},
 	}
 }
@@ -50,13 +50,14 @@ var advancedGroups = []helpGroup{
 var commonSummaries = map[string]string{
 	"dashboard":       "Print its link (Mac: open in browser)",
 	"run":             "Run an agent under its rules",
+	"allow":           "Let this folder's agent reach one more host",
 	"ask":             "List the actions waiting for an answer",
 	"approve":         "Allow a waiting action",
 	"deny":            "Refuse a waiting action",
 	"alternate":       "Answer a waiting file open with another file",
 	"block":           "Block a program, host or path in a running session",
 	"unblock":         "Remove a block from a running session",
-	"grant":           "Give an adjustable session more access, within its limits",
+	"grant":           "Grant access to an adjustable session, within its limits",
 	"lift":            "Allow one of an adjustable session's refusals, within its limits",
 	"restore":         "Refuse a granted or lifted entry again",
 	"rule":            "Turn what a session did into a rule: block, ask or allow",
@@ -128,7 +129,8 @@ func writeHelp(w io.Writer, cmds []Command, all bool) {
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, g.title)
 		for _, name := range g.names {
-			if c, ok := find(cmds, name); ok && c.Hidden || !ok && !strings.Contains(name, " ") && commonSummaries[name] == "" {
+			c, ok := find(cmds, name)
+			if ok && c.Hidden || !ok && !strings.Contains(name, " ") && (commonSummaries[name] == "" || absentCommands[name] != "") {
 				continue // hidden, or not in this table
 			}
 			helpLine(w, name, summaryOf(name, cmds))
@@ -163,9 +165,14 @@ func runHelp(ctx context.Context, args []string, stdout, stderr io.Writer, cmds 
 		code, _ := dispatch(ctx, []string{"tego", args[0], args[1], "-h"}, stdout, stderr, cmds)
 		return code
 	}
-	if _, ok := find(cmds, args[0]); !ok {
-		message(stderr, "", 0, 0, fmt.Sprintf("tego help: no command %q; run tego help -a for the list", args[0]), codeUsage)
+	c, ok := find(cmds, args[0])
+	if !ok {
+		message(stderr, "", 0, 0, fmt.Sprintf("tego help: no command %q; %s", args[0], strings.Replace(insteadOf(args[0], cmds), "tego help ", "tego help -a ", 1)), codeUsage)
 		return identity.ExitUsage
+	}
+	if c.Help != nil {
+		c.Help(stdout)
+		return identity.ExitOK
 	}
 	code, _ := dispatch(ctx, []string{"tego", args[0], "-h"}, stdout, stderr, cmds)
 	return code

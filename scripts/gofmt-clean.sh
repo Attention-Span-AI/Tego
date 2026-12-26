@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # gofmt-clean.sh — fails, naming the files, when gofmt would reformat one. Shared by `make lint` and
 # scripts/precommit.sh so neither swallows the list (a bare `test -z "$(gofmt -l .)"` prints nothing).

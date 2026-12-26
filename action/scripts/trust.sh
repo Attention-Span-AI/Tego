@@ -1,5 +1,5 @@
 #!/bin/bash -p
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # shellcheck shell=bash
 # Sourced only by the cleaned collector. No inherited configuration is authority.
 TRUST_MIRROR=https://tuf-repo-cdn.sigstore.dev

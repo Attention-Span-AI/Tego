@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package tego is the module's root, and holds the licensing material the shipped binaries carry (docs/GAPS.md B12):
 // LICENSE, NOTICE, THIRD_PARTY_NOTICES.txt and the licence texts under LICENSES/, the licence files of the release's

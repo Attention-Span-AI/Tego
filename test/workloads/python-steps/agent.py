@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """A 20-step agent on system Python and the OpenSSL it links, for the uprobe half of kill test 2
 (docs/FEATURES.md "R8 / kill test 2": "on a 20-step run at least 95% of model request/response pairs are
 ssl_request/ssl_response events whose response parsed").

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package main
 
@@ -10,7 +10,7 @@ import (
 )
 
 // reachTags are the tag sets every product binary is built with (ADR 0023 A7, F11).
-var reachTags = []string{"", "tegobpf", "tegotesthooks", "tegobpf,tegotesthooks"}
+var reachTags = []string{"", "tegotesthooks"}
 
 // ExemptPackage is whether an import path is exempt code that no product binary may link: internal/testutil,
 // tools, test, or a fixture under a testdata directory.

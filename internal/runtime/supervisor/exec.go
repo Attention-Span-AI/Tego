@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build amd64 || arm64
 
@@ -212,6 +212,7 @@ func (l *Loop) recordExec(n *notif, dirfd int32, pathAddr, argvAddr uint64, flag
 	// dropped is read only by a line; the rules leave its verdict as the floor gave it, so quiet is already known.
 	var cmd execCommand
 	stageGranted := false
+	coreEntry := false // a constrained GNU file started under one of its entries, named by coreFileRule
 	floorAllows := d.verdict == record.VerdictAllow
 	lineless := !floorAllows && !c.pol.Rules.Gate.Has(gate.Exec) && !c.recording() && d.verdict != record.VerdictRefused
 	// A pinned run walks every exec it may continue, line or not: the pin holds the kernel to the form that walk reads.
@@ -233,6 +234,9 @@ func (l *Loop) recordExec(n *notif, dirfd int32, pathAddr, argvAddr uint64, flag
 				d.rule, stageGranted = rule, true
 			}
 		}
+		if floorAllows && !stageGranted && !cmd.refuses() && cmd.walked {
+			d.rule, coreEntry = c.coreFileRule(d.rule, img, cmd.argv)
+		}
 		if floorAllows && !stageGranted && cmd.refuses() {
 			d, listener = commandDecision(cmd), false
 			// An observe run enforces nothing: the would-be refusal runs (respond CONTINUEs, the line is stamped
@@ -252,11 +256,13 @@ func (l *Loop) recordExec(n *notif, dirfd int32, pathAddr, argvAddr uint64, flag
 	// A live block on a command's words (liveWords) is the command rules' own matcher asked of the blocks' texts, on the
 	// facts the run's own rules read when they read the whole vector. It comes with the program blocks, before the gate
 	// and the pin.
+	var held heldRead // the longest read a live block or the relay gate decided on, which the pin holds too
 	if ierr == nil && c.blocks().HasWords() {
-		nd, alive := l.liveWords(c, n, r, q, raw, img, argvAddr, d, cmd)
+		nd, read, alive := l.liveWords(c, n, r, q, raw, img, argvAddr, d, cmd)
 		if !alive {
 			return
 		}
+		held = held.longer(read)
 		if nd.rule != d.rule || nd.verdict != d.verdict {
 			d, listener = nd, false
 		}
@@ -267,8 +273,15 @@ func (l *Loop) recordExec(n *notif, dirfd int32, pathAddr, argvAddr uint64, flag
 		d, listener = live, false
 	}
 	// A relayed MCP server starts only under the shim its relay admitted (ADR 0126 §4 "The gate").
-	if relay, refused := l.mcpRelayGate(c, n, r, d, name, img, argvAddr); refused {
+	relay, mcp := l.mcpRelayGate(c, n, r, d, name, img, argvAddr)
+	held = held.longer(mcp.read)
+	if mcp.refused {
 		d, listener = relay, false
+	}
+	if mcp.relayed {
+		// The relay's stage runs the server through a descriptor of its own, so the pathname is /proc/self/fd/<n>, which
+		// names no program. The line names the file the decision was made on.
+		p, name = img.link, img.link
 	}
 	if fr := c.fenceReadExec(d, []string{name, p, img.link}, img, ierr == nil && !unreadable, unmatched); fr.rule != d.rule || fr.verdict != d.verdict {
 		d, listener = fr, false
@@ -328,6 +341,19 @@ func (l *Loop) recordExec(n *notif, dirfd int32, pathAddr, argvAddr uint64, flag
 	if d.gate != nil && d.gate.Verdict != gate.Allow {
 		listener = false
 	}
+	// One decision rests on one vector (ADR 0048 (3)): the command rules, the live blocks, the MCP checks, the gate and
+	// the line each read argv, and an exec whose vector differed between two of those reads is refused, whatever they
+	// decided. Continued, its line, its pin or a check would hold one read while another decided.
+	if r.argvRaced && (d.answer.cont || cmd.refuses()) {
+		d, listener = argsRaced(&cmd), false
+		if quiet {
+			quiet = false
+			pid, execID, parentID = l.execIdentity(c, n)
+			if !l.valid(n) {
+				return
+			}
+		}
+	}
 	// In a pinned run every exec this loop continues carries its pin, written last before the answer (ADR 0048 (3)
 	// P2); an exec whose pin cannot be written is refused, since the kernel would refuse or kill it.
 	var (
@@ -345,15 +371,20 @@ func (l *Loop) recordExec(n *notif, dirfd int32, pathAddr, argvAddr uint64, flag
 			// would stand for an exec the plane killed, so the exec is refused instead (fail closed).
 			err = errPinNoKernelLine
 		} else {
-			seq, err = l.pinExec(c, n, r, dirfd, raw, img, cmd, argv, argvAddr)
+			seq, err = l.pinExec(c, n, r, dirfd, raw, img, cmd, argv, argvAddr, held)
 		}
 		if n.gone {
 			return
 		}
 		if err != nil {
 			l.log.Debug("exec pin", "tid", n.pid, "err", err)
-			d, listener, pinRefused = pinRefusal(), false, true
-			l.metrics.pinRefused.Add(1)
+			if r.argvRaced {
+				// The pin's own read of a script's whole vector found it changed.
+				d, listener = argsRaced(&cmd), false
+			} else {
+				d, listener, pinRefused = pinRefusal(), false, true
+				l.metrics.pinRefused.Add(1)
+			}
 			if quiet {
 				// A refusal always has its line, under record: off too.
 				quiet = false
@@ -375,6 +406,12 @@ func (l *Loop) recordExec(n *notif, dirfd int32, pathAddr, argvAddr uint64, flag
 		// Kept before the answer lets the kernel open the image, for the listener to find (ExecLine).
 		l.execLines.put(n.pid, img.id)
 	}
+	server := "" // the declared MCP server whose start this is
+	if d.verdict == record.VerdictAllow && (kernelOwned || !quiet) {
+		if server = l.mcpLine(c, n, name, img, argv, truncated, mcp); n.gone {
+			return
+		}
+	}
 	if l.kernelExecHandoff != nil {
 		// If a live recorder fails, the supervisor resumes ownership. Keep an
 		// attempt marker so a later final ring drain cannot duplicate this line.
@@ -394,18 +431,19 @@ func (l *Loop) recordExec(n *notif, dirfd int32, pathAddr, argvAddr uint64, flag
 			if !l.valid(n) {
 				return
 			}
-			naming = ExecNaming{CwdDev: cwd.dev, CwdIno: cwd.ino, Path: name, RawPath: raw, Argv: argv, ExecID: execID, ParentExecID: parentID, ArgvTruncated: truncated, Fileless: fileless, Dropped: dropped, AttemptMonoNS: l.mono(), GateFields: gatePayload(d.gate, false)}
+			naming = ExecNaming{CwdDev: cwd.dev, CwdIno: cwd.ino, Path: name, RawPath: raw, Argv: argv, ExecID: execID, ParentExecID: parentID, ArgvTruncated: truncated, Fileless: fileless, Dropped: dropped, AttemptMonoNS: l.mono(), GateFields: gatePayload(d.gate, false), RelayedServer: mcp.relayed}
 			if !truncated && ierr == nil {
-				naming.MCPName = c.mcpServerOf(name, img, argv)
+				naming.MCPName = server
 				naming.MCPPath = strings.TrimSuffix(img.link, deletedSuffix)
 			}
 			if cmd.decided || stageGranted {
 				naming.CommandRule, naming.CommandList, naming.CommandMatch, naming.CommandVia, naming.ClosureOf = commandFields(cmd)
 				naming.ArgvFacts, naming.ArgvRead = record.ArgvFactsCopied, cmd.res.K
 			}
-			if stageGranted {
-				// Keep the kernel's actual exec outcome (including pin refusal/kill), with runtime provenance only
-				// after it confirms the successful vector. A predicted seccomp allow must not hide a later kill.
+			if stageGranted || coreEntry {
+				// Keep the kernel's actual exec outcome (including pin refusal/kill), with runtime provenance or the
+				// program's own entry only after it confirms the successful vector. A predicted seccomp allow must not
+				// hide a later kill.
 				naming.RuntimeRule = d.rule
 			}
 			naming.PinSeq = pinSeq
@@ -427,7 +465,7 @@ func (l *Loop) recordExec(n *notif, dirfd int32, pathAddr, argvAddr uint64, flag
 		if !terminalOwned {
 			// A terminal handoff's naming carries the MCP server (MCPName), and the recorder writes its start line
 			// after the exec's own (and, in a pinned run, only once the plane held the exec, ADR 0048 (8)).
-			if server := c.mcpServerOf(name, img, argv); server != "" {
+			if server != "" {
 				l.emitMCP(n, pid, server, argv)
 			}
 		}
@@ -457,12 +495,8 @@ func (l *Loop) recordExec(n *notif, dirfd int32, pathAddr, argvAddr uint64, flag
 		ep.ArgvFacts, ep.ArgvRead = record.ArgvFactsCopied, len(cmd.argv)
 	}
 	l.emitFor(n, ev, payload)
-	if d.verdict == record.VerdictAllow {
-		if !hasGate {
-			if server := c.mcpServerOf(name, img, argv); server != "" {
-				l.emitMCP(n, pid, server, argv)
-			}
-		}
+	if d.verdict == record.VerdictAllow && !hasGate && server != "" {
+		l.emitMCP(n, pid, server, argv)
 	}
 }
 
@@ -588,6 +622,7 @@ func (l *Loop) resolveExecEntries(c *compiled) *compiled {
 			c.execPinned[e.Path] = true
 		}
 	}
+	l.resolveMCPStarts(c)
 	return c
 }
 
@@ -744,6 +779,20 @@ func (c *compiled) decideExec(p, raw string, img execImage, err error, unmatched
 			return refused(ruleHookStateExec, record.ReasonExecNotAllowed)
 		}
 		return allowed(ruleUnmatched)
+	}
+	// A file compile left out of a derived or package: grant because a deny or ask entry names it (ADR 0174) is refused
+	// under that entry's rule, not unmatched: matched by the spelling decided on and by where the walk landed, never
+	// resolved again here. Round eighteen measured unmatched for exec.deny [cc1] beside package:gcc at every tier, since
+	// this loop decides the image floor itself and never asked decide.execVerdict.
+	if unmatched == ruleUnmatched {
+		if rt := c.ruleTable(); rt != nil {
+			if r := rt.KeptOutRule(p); r != "" {
+				return refused(r, record.ReasonExecNotAllowed)
+			}
+			if r := rt.KeptOutRule(imageWhere(p, img, resolved)); r != "" {
+				return refused(r, record.ReasonExecNotAllowed)
+			}
+		}
 	}
 	return refused(unmatched, record.ReasonExecNotAllowed)
 }

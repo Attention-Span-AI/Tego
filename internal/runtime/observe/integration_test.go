@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -31,7 +31,7 @@ import (
 // recorder a sample naming that pid, and requires the exec id it stamps to be the one /proc implies.
 // This is the half of the cache that the unit tests can only fake.
 func TestIntegrationProcCacheAgainstARealProcess(t *testing.T) {
-	child := exec.Command("/bin/sh", "-c", "sleep 30")
+	child := exec.Command("/bin/sh", "-c", "exec sleep 30") // one process, so the kill below leaves none
 	if err := child.Start(); err != nil {
 		t.Skipf("no /bin/sh to start: %v", err)
 	}

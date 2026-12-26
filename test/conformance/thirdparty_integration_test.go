@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //go:build integration
 
@@ -35,7 +35,7 @@ var (
 func buildPermListener(t *testing.T) string {
 	t.Helper()
 	permOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "tego-permlistener-")
+		dir, err := os.MkdirTemp(binaryDir, "permlistener-")
 		if err != nil {
 			permErr = err
 			return

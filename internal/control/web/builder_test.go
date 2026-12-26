@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -25,6 +25,7 @@ import (
 )
 
 func TestBuilderFormsRetainFullDraft(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	f.withSetup(t)
 	dir := filepath.Join(filepath.Dir(f.proj), "builder")
@@ -49,6 +50,7 @@ func TestBuilderFormsRetainFullDraft(t *testing.T) {
 }
 
 func TestBuilderSecurityBoundaries(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	reg := f.withRegistry(t)
 	dir := filepath.Join(filepath.Dir(f.proj), "builder-sec")
@@ -126,6 +128,7 @@ func TestBuilderSecurityBoundaries(t *testing.T) {
 }
 
 func TestBuilderUsesCompilerAndRefusesConcurrentEdit(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	c := f.ref(t, f.source)
 	cur, _ := f.svc.Current(c.Ref)
@@ -170,6 +173,7 @@ func TestBuilderUsesCompilerAndRefusesConcurrentEdit(t *testing.T) {
 }
 
 func TestBuilderRealRunHasDecisions(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	f.svc.Machine.Registry.Value = filepath.Join(f.home, ".config", "tego")
 	appendLine(t, f.root, rulesRunA, line(rulesRunA, "rules-demo", 4, time.Now(), "fs", `"verdict":"allow","op":"open","path":"`+f.proj+`/out/file.txt","flags":65`))
@@ -180,6 +184,7 @@ func TestBuilderRealRunHasDecisions(t *testing.T) {
 }
 
 func TestBuilderCannotNameAnUnloadedContract(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	for _, ref := range []string{f.other, "../agent.yaml", "..%2fagent.yaml", strings.Repeat("f", 16)} {
 		form := url.Values{"csrf": {f.s.csrf}, "mode": {"raw"}, "step": {"save"}, "c": {ref}, "base": {strings.Repeat("0", 64)}, "text": {"version: 0\nname: hostile\ncommand: [sh]\n"}}
@@ -191,6 +196,7 @@ func TestBuilderCannotNameAnUnloadedContract(t *testing.T) {
 }
 
 func TestBuilderFieldErrorsAndViewerPreference(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	c := f.ref(t, f.source)
 	w := do(f.s, "GET", "/rules/change/preview?"+url.Values{"c": {c.Ref}, "op": {"add"}, "key": {"net.allow"}, "v": {"bad host/443"}}.Encode(), "127.0.0.1:8484", f.c)
@@ -213,6 +219,7 @@ func TestBuilderFieldErrorsAndViewerPreference(t *testing.T) {
 }
 
 func TestBuilderSaveFromGovernedPeerIsRefused(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	f.withRegistry(t)
 	f.s.governed = func(*http.Request) error { return fmt.Errorf("request came from inside governed run %s", rulesRunA) }
@@ -224,6 +231,7 @@ func TestBuilderSaveFromGovernedPeerIsRefused(t *testing.T) {
 }
 
 func TestBuilderConfirmationBindsCompiledProfiles(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	c := f.ref(t, f.other)
 	profileDir := filepath.Join(f.home, "profiles")
@@ -254,6 +262,7 @@ func TestBuilderConfirmationBindsCompiledProfiles(t *testing.T) {
 }
 
 func TestBuilderSwitchesSetOnlyExplicitRules(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	f.svc.Machine.Registry.Value = filepath.Join(f.home, ".config", "tego")
 	req := rules.NewReq{Dir: f.proj, Name: "explicit", Registry: true, PrepareDirectories: true, Blank: true, Command: "/bin/sh", Switches: true, Wall: "2h", WantAsk: true, AskHosts: []string{"api.example.com:443"}}
@@ -261,7 +270,7 @@ func TestBuilderSwitchesSetOnlyExplicitRules(t *testing.T) {
 	if err != nil || !p.OK {
 		t.Fatalf("switches do not compile: %+v %v", p, err)
 	}
-	if !strings.Contains(string(p.Text), "wall: 2h") || !strings.Contains(string(p.Text), "api.example.com:443") || strings.Contains(string(p.Text), "reads: on") {
+	if !strings.Contains(string(p.Text), "wall: 2h") || !strings.Contains(string(p.Text), "- tcp://api.example.com:443\n") || strings.Contains(string(p.Text), "reads: on") {
 		t.Fatalf("unexpected defaults: %s", p.Text)
 	}
 	req.Text = p.Text
@@ -277,9 +286,16 @@ func TestBuilderSwitchesSetOnlyExplicitRules(t *testing.T) {
 }
 
 func TestBuilderDoesNotCallARestrictionANewPermission(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
+	// The file allows every destination (net: {mode: open}); with no net: section it would allow none (ADR 0179), and
+	// naming one host would be the widening.
+	text := readText(t, f.other)
+	if err := os.WriteFile(f.other, []byte(text+"net: {mode: open}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	c := f.ref(t, f.other)
-	req := rules.RawReq{Ref: c.Ref, Base: c.Base, Text: []byte(readText(t, c.Path) + "\nnet:\n  allow: ['203.0.113.24:443']\n")}
+	req := rules.RawReq{Ref: c.Ref, Base: c.Base, Text: []byte(text + "\nnet:\n  allow: ['203.0.113.24:443']\n")}
 	p, err := f.svc.PlanRaw(t.Context(), req)
 	if err != nil || p.Err != "" {
 		t.Fatalf("restriction: %+v %v", p, err)
@@ -290,6 +306,7 @@ func TestBuilderDoesNotCallARestrictionANewPermission(t *testing.T) {
 }
 
 func TestBuilderCanRepairAContractThatNoLongerCompiles(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	c := f.ref(t, f.other)
 	good := readText(t, c.Path)
@@ -360,6 +377,7 @@ func TestBuilderFieldGuideCoversContract(t *testing.T) {
 }
 
 func TestBuilderSimpleErrorsPointToTheirFields(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	f.svc.Machine.Registry.Value = filepath.Join(f.home, ".config", "tego")
 	f.s.cfg.Setup = f.svc
@@ -380,6 +398,7 @@ func TestBuilderSimpleErrorsPointToTheirFields(t *testing.T) {
 }
 
 func TestBuilderPreferenceSurvivesBrowserRestart(t *testing.T) {
+	t.Parallel()
 	f := newRulesFix(t)
 	w := do(f.s, "GET", "/rules/new?view=full", "127.0.0.1:8484", f.c)
 	for _, c := range w.Result().Cookies() {
@@ -394,6 +413,7 @@ func TestBuilderPreferenceSurvivesBrowserRestart(t *testing.T) {
 }
 
 func TestBuilderRejectedSaveKeepsEditedDraft(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	f.svc.Machine.Registry.Value = filepath.Join(f.home, ".config", "tego")
 	f.s.cfg.Setup = f.svc
@@ -452,6 +472,7 @@ func TestBuilderRunSourceErrorsStayWithTheRunChoice(t *testing.T) {
 }
 
 func TestBuilderPresetProblemBelongsToPresetChoices(t *testing.T) {
+	t.Parallel()
 	f := newChangeFix(t)
 	f.svc.Machine.Registry.Value = filepath.Join(f.home, ".config", "tego")
 	f.s.cfg.Setup = f.svc
@@ -486,4 +507,19 @@ func builderDestinationFiles(t *testing.T, roots ...string) map[string][sha256.S
 		}
 	}
 	return out
+}
+
+// TestBuilderFaultIsSaidOnce: a compile diagnostic is worded for the person at the form (accessibility review A16):
+// the fault first and once, without the diagnostic's "error:" marks, and its place by the file's name and line,
+// without the machine's folders.
+func TestBuilderFaultIsSaidOnce(t *testing.T) {
+	for in, want := range map[string]string{
+		`error: error: /home/someone/my agents/agents/source-host-error.yaml:11:7: net.allow.0: invalid endpoint: "bad host/443": want host:port`: `net.allow.0: invalid endpoint: "bad host/443": want host:port (source-host-error.yaml, line 11)`,
+		`error: limits.wall: not a duration`:                       `limits.wall: not a duration`,
+		`error: contract.yaml:3:1: fs.write: path is not absolute`: `fs.write: path is not absolute (contract.yaml, line 3)`,
+	} {
+		if got := builderFault(in); got != want {
+			t.Errorf("builderFault(%q) = %q, want %q", in, got, want)
+		}
+	}
 }

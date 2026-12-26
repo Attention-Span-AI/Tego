@@ -1,7 +1,9 @@
 usage: tego machine check [--json]
    or: tego machine test [--json]
+   or: tego machine warm
 
    check            Check what this machine can enforce
    test             Run Tego's self-check
+   warm             (root) Do the first root run's kernel check ahead, once per boot
 
 See 'tego help machine <command>' to read about a specific command.

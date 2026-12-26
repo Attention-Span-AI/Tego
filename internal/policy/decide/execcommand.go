@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package decide
 
@@ -17,9 +17,11 @@ type CommandResult = execmatch.Result
 
 // ExecCommand decides an exec's facts against the table's command rules (ADR 0048 (4)): the one decision both the
 // supervisor and compile --test ask (ADR 0028). Normalization runs once per exec per row, never once per rule, and
-// an exec whose tool no pattern names costs an index lookup. A table without command rules decides nothing.
+// an exec whose tool no pattern names costs an index lookup. A table without command rules (ExecCommands.HasRules)
+// decides nothing: the supervisor asks only a table that has some, and this must show the refusals a run makes and no
+// others.
 func ExecCommand(rt *agent.RuleTable, f *execmatch.Facts) CommandResult {
-	if rt == nil || rt.ExecCommands == nil {
+	if rt == nil || !rt.ExecCommands.HasRules() {
 		return CommandResult{Final: true, K: len(f.Argv)}
 	}
 	return rt.ExecCommands.Index.Decide(f)
@@ -28,20 +30,21 @@ func ExecCommand(rt *agent.RuleTable, f *execmatch.Facts) CommandResult {
 // CommandFacts are the facts a compile --test exec row gives (ADR 0048 (4)): the requested name is the row's path or
 // argv[0], the image the file the floor's rule resolved to, argv the row's (argv[0] the path when the row gives
 // none), and a #! chain of one stage when the row names a script interpreter. A row has no file identity: compile
-// --test makes no stat of a row's own file.
+// --test makes no stat of a row's own file. A core tools file the rules grant is the exception, as the image or as the
+// #! interpreter: it is decided by its identity and by the names as the row spells them, as the run decides it.
 func CommandFacts(rt *agent.RuleTable, a agent.Action, floor agent.EvalResult) execmatch.Facts {
-	argv := a.Argv
-	if len(argv) == 0 && a.Path != "" {
-		argv = []string{a.Path}
+	stage, coreStage := scriptStage(rt, a)
+	path, argv := a.Path, a.Argv
+	image := filepath.Base(path)
+	if path == "" && len(argv) > 0 {
+		image = filepath.Base(argv[0])
 	}
-	requested := a.Path
-	if requested == "" && len(argv) > 0 {
-		requested = argv[0]
-	}
-	image := filepath.Base(requested)
+	var core *agent.CoreFile
+	// A script's floor is its interpreter's rule (evalExec), and with a core tools file for the interpreter that rule's
+	// file must not stand for the script.
 	for i := range rt.Exec {
 		r := &rt.Exec[i]
-		if r.RuleName() == floor.Rule && r.Path != "" {
+		if !coreStage && r.RuleName() == floor.Rule && r.Path != "" {
 			// A directory entry grants any file under it, so the image is the requested file's basename, not the
 			// directory's: `<dir>/mytool` run from an allowed <dir>/ is mytool, never the dir's last component. Only a file
 			// entry names the image the grant resolves to.
@@ -52,16 +55,33 @@ func CommandFacts(rt *agent.RuleTable, a agent.Action, floor agent.EvalResult) e
 			if r.Resolved != "" {
 				image = filepath.Base(r.Resolved)
 			}
+			core = coreFileAt(rt, r)
 			break
 		}
 	}
+	if (core != nil || coreStage) && a.Spelled != "" {
+		path = a.Spelled
+	}
+	if len(argv) == 0 && path != "" {
+		argv = []string{path}
+	}
+	requested := path
+	if requested == "" && len(argv) > 0 {
+		requested = argv[0]
+	}
 	f := execmatch.Facts{Requested: filepath.Base(requested), Path: requested, Image: image, Argv: argv, ArgvComplete: true}
+	if core != nil {
+		// A core tools file the table constrains is decided by the identity the run reads (ADR 0174 D18 and D23). The
+		// row's walked name is the entry's own link, one root made, so what the host says of hard links, which a run
+		// reads for a walked name root did not make, does not change the row.
+		f.ID, f.HasID, f.Links = core.ID, true, 1
+	}
 	if len(argv) > 0 {
 		f.Argv0 = argv[0]
 	}
 	if a.Script != "" {
 		f.Form = execmatch.FormScript
-		f.Interp = []execmatch.Stage{{Path: a.Script, Arg: a.ScriptArg}}
+		f.Interp = []execmatch.Stage{stage}
 	}
 	// A dynamic loader run as a command (the image, or the #! interpreter) runs its program in-process, which is read
 	// as the exec's image (ADR 0048 (3)). Compile reads the program by its operand's name; the
@@ -78,6 +98,40 @@ func CommandFacts(rt *agent.RuleTable, a agent.Action, floor agent.EvalResult) e
 		}
 	}
 	return f
+}
+
+// scriptStage is the #! stage of a's interpreter, and whether that is a core tools file the rules grant, which is then
+// read by its identity and by the interpreter's name as the line spells it. An interpreter no walk landed is placed by
+// the file rule that grants it under that path.
+func scriptStage(rt *agent.RuleTable, a agent.Action) (st execmatch.Stage, core bool) {
+	if a.Script == "" {
+		return execmatch.Stage{}, false
+	}
+	spelled, places := a.Script, []string{a.Script}
+	if a.ScriptSpelled != "" {
+		spelled = a.ScriptSpelled
+	}
+	for i := range rt.Exec {
+		if r := &rt.Exec[i]; !r.IsDir && r.Path == a.Script && r.Resolved != "" {
+			places = append(places, r.Resolved)
+		}
+	}
+	for _, p := range places {
+		if st, ok := rt.CoreStage(spelled, p, a.ScriptArg); ok {
+			return st, true
+		}
+	}
+	return execmatch.Stage{Path: a.Script, Arg: a.ScriptArg}, false
+}
+
+// coreFileAt is the table's core tools file (GNU's, or the Rust one) a file entry's grant resolves to, nil for none.
+func coreFileAt(rt *agent.RuleTable, r *agent.ExecRule) *agent.CoreFile {
+	for i := range rt.CoreFiles {
+		if c := &rt.CoreFiles[i]; c.At(r.Resolved) || c.At(r.Path) {
+			return c
+		}
+	}
+	return nil
 }
 
 // ExecCommandRow applies the command rules to an exec row after the image floor (ADR 0048 (1) precedence, (4)): a

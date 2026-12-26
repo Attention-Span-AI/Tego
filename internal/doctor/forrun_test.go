@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -406,4 +406,30 @@ func TestAutoTiers(t *testing.T) {
 	}
 	// A normal user's set never reads the LSM list: no precondition it holds can give that user tier bpflsm.
 	autoTiers(false, "", func() bool { t.Error("the LSM list was read for a process that is not root"); return true }, all)
+}
+
+// TestAutoTiersAreOnlyTiersWhoseProbePassed: root on a machine whose tier-cgroup checks fail was compiled at tier cgroup
+// or bpflsm, which refused an auto contract's fs.ask_read at compile though its run lands at landlock. A root tier that
+// passes every precondition stays in the set only when the run's own probe offers it, and the others are named.
+func TestAutoTiersAreOnlyTiersWhoseProbePassed(t *testing.T) {
+	L, C, B := backend.TierLandlock, backend.TierCgroup, backend.TierBPFLSM
+	pre := AutoSet{Tiers: []backend.Tier{L, C, B}}
+	for _, c := range []struct {
+		name        string
+		probe       backend.Probe
+		tiers, fail []backend.Tier
+	}{
+		{"every probe passes", backend.Probe{L: true, C: true, B: true}, []backend.Tier{L, C, B}, nil},
+		{"tier cgroup's probe fails, so tier bpflsm's does", backend.Probe{L: true}, []backend.Tier{L}, []backend.Tier{C, B}},
+		{"only the plane's LSM mode fails", backend.Probe{L: true, C: true}, []backend.Tier{L, C}, []backend.Tier{B}},
+		{"no probe answer changes nothing", nil, []backend.Tier{L, C, B}, nil},
+	} {
+		got := pre.WithProbe(c.probe)
+		if !slices.Equal(got.Tiers, c.tiers) || !slices.Equal(got.ProbeFailed, c.fail) {
+			t.Errorf("%s: Tiers %v, ProbeFailed %v; want %v and %v", c.name, got.Tiers, got.ProbeFailed, c.tiers, c.fail)
+		}
+	}
+	if len(pre.Tiers) != 3 {
+		t.Errorf("WithProbe changed the set it was called on: %v", pre.Tiers)
+	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package rows
 
@@ -336,7 +336,10 @@ owner tag team unplug patch patch-commit constraints dedupe explain set plugin r
 }
 
 // kubectl is the kubectl row (and oc's, which shares its grammar), documented from kubectl 1.33: pflag globals
-// anywhere, the cobra command tree three levels deep, kubectl-<plugin> dashed names.
+// anywhere, the cobra command tree three levels deep, kubectl-<plugin> dashed names. The globals also hold every
+// option the 1.37 reference gives the root command, each with that page's arity (a value option takes the next
+// word, so a wrong arity would read another word as the command): the reference lists --version and cadvisor's
+// --storage-driver-* there too, whether or not a given kubectl accepts them. The command tree is 1.33's.
 // Terminator evidence: kubectl v0.33.0 pkg/cmd/cmd.go and oc release-4.19
 // pkg/cli/cli.go use cobra Find at the built-in root. Cobra v1.9.1 command.go
 // stripFlags stops command search at --: the root does not select the next word.
@@ -349,6 +352,10 @@ func kubectl(tool string) *execmatch.Row {
 		val("tls-server-name", ""), val("v", "v"), val("vmodule", ""), val("password", ""), val("username", ""), val("profile", ""),
 		val("profile-output", ""), val("log-flush-frequency", ""), flag("insecure-skip-tls-verify", ""),
 		flag("match-server-version", ""), flag("warnings-as-errors", ""), flag("help", "h"), val("kuberc", ""),
+		flag("disable-compression", ""), val("as-user-extra", ""), val("proxy-url", ""), opt("version", ""),
+		val("storage-driver-buffer-duration", ""), val("storage-driver-db", ""), val("storage-driver-host", ""),
+		val("storage-driver-password", ""), flag("storage-driver-secure", ""), val("storage-driver-table", ""),
+		val("storage-driver-user", ""),
 		flag("all-namespaces", "A"), val("filename", "f"), val("selector", "l"), val("output", "o"), flag("all", ""),
 		flag("force", ""), val("grace-period", ""), flag("now", ""), opt("cascade", ""), flag("recursive", "R"), opt("dry-run", ""),
 		flag("wait", ""), val("container", "c"), flag("stdin", "i"), flag("tty", "t"), val("field-selector", ""))

@@ -1,8 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package record
 
 import (
+	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"unicode"
@@ -88,6 +90,55 @@ func AskOpWord(op, rule string) string {
 		return "read"
 	case strings.HasPrefix(rule, "fs.ask["):
 		return "write"
+	}
+	return op
+}
+
+// AskTargetWords is the target of a held connection or datagram as a person reads it: the host the rule that asked names,
+// the port, and the address the program chose, "www.example.com:443 (192.0.2.1)", with ", UDP" after the address of a
+// datagram's destination. A yes covers the address: names can share one, so the host is the rule's and need not be the
+// one the program looked up. Any other request, and one whose rule names an address, is its target as recorded.
+func AskTargetWords(rule, target string) string {
+	entry, ok := strings.CutPrefix(rule, "net[")
+	if !ok || !strings.HasSuffix(entry, "]") {
+		return target
+	}
+	entry = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSuffix(entry, "]"), "tcp://"), "udp://")
+	addr, udp := strings.CutPrefix(target, "udp://")
+	to, err := netip.ParseAddrPort(addr)
+	host, _, herr := net.SplitHostPort(entry)
+	if err != nil || herr != nil || host == "" {
+		return target
+	}
+	if _, err := netip.ParseAddr(host); err == nil || strings.ContainsAny(host, "/:") {
+		return target
+	}
+	words := host + ":" + strconv.Itoa(int(to.Port())) + " (" + to.Addr().String()
+	if udp {
+		words += ", UDP"
+	}
+	return words + ")"
+}
+
+// CoversCreateWords is the sentence a held removal or move adds when a yes to it also covers writing that name anew
+// (AskPayload.CoversCreate), "" when it does not. Every surface that shows such a question prints it.
+func CoversCreateWords(op string, covers bool) string {
+	switch {
+	case !covers:
+		return ""
+	case op == FSRename:
+		return "A yes also lets this program write the file anew under its old name: editors and other tools replace a file by moving it away first."
+	}
+	return "A yes also lets this program write the file anew: git and other tools replace a file by deleting it first."
+}
+
+// RefusedOpWord is the operation of a refused line as the pages and the receipt word it. The record names a refused
+// file watch by its system call: inotify_add_watch, fanotify_mark, and fcntl for a dnotify watch, which is the only
+// fcntl refused under another rule than the signal's (signal-scope). Any other op is returned as it is.
+func RefusedOpWord(op, rule string) string {
+	switch {
+	case op == "inotify_add_watch", op == "fanotify_mark", op == "fcntl" && rule != "signal-scope":
+		return "watch"
 	}
 	return op
 }

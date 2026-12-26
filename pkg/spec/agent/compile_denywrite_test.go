@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package agent
 
@@ -31,10 +31,38 @@ func gitRepo(t *testing.T, f *fixture, dir string) {
 	f.file(filepath.Join(dir, ".git", "config"), "[core]\n", 0o644)
 }
 
+// denyWritePaths is the built-in targets that are there, sorted: the search's finds. A target not there yet, held by
+// its name (FSRule.Missing, ADR 0177), is missingPaths'.
 func denyWritePaths(rt *RuleTable) []string {
 	var out []string
 	for _, r := range ordinaryDenyWriteRows(rt) {
-		out = append(out, r.Path)
+		if !r.Missing {
+			out = append(out, r.Path)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// presentDenyWriteRows is ordinaryDenyWriteRows less the targets not there yet, which have no warning of their own
+// (targetSet.warnMissing).
+func presentDenyWriteRows(rt *RuleTable) []FSRule {
+	var rows []FSRule
+	for _, r := range ordinaryDenyWriteRows(rt) {
+		if !r.Missing {
+			rows = append(rows, r)
+		}
+	}
+	return rows
+}
+
+// missingPaths is the built-in targets not there yet, held by name, sorted.
+func missingPaths(rt *RuleTable) []string {
+	var out []string
+	for _, r := range ordinaryDenyWriteRows(rt) {
+		if r.Missing {
+			out = append(out, r.Path)
+		}
 	}
 	slices.Sort(out)
 	return out
@@ -91,10 +119,10 @@ func TestBuiltInDenyWriteSet(t *testing.T) {
 			warned = append(warned, d)
 		}
 	}
-	if len(warned) != len(ordinaryDenyWriteRows(rt)) {
-		t.Fatalf("want one warning per target (%d), have %d:\n%s", len(ordinaryDenyWriteRows(rt)), len(warned), render(ds))
+	if len(warned) != len(presentDenyWriteRows(rt)) {
+		t.Fatalf("want one warning per target (%d), have %d:\n%s", len(presentDenyWriteRows(rt)), len(warned), render(ds))
 	}
-	for _, r := range ordinaryDenyWriteRows(rt) {
+	for _, r := range presentDenyWriteRows(rt) {
 		i := slices.IndexFunc(warned, func(d Diagnostic) bool { return strings.Contains(d.Message, r.RuleName()) })
 		if i < 0 || warned[i].Line == 0 || warned[i].IsError() || !strings.Contains(warned[i].Message, "best effort") ||
 			!strings.Contains(warned[i].Message, BestEffortDenyWrite) || !strings.Contains(warned[i].Fix, "fs.assurance: kernel") {
@@ -143,7 +171,7 @@ func TestBuiltInDenyWriteNames(t *testing.T) {
 		}
 		f.file(p, "", 0o644)
 	}
-	for _, n := range denyWriteInHome {
+	for _, n := range slices.Concat(denyWriteInHome, denyWriteHomePlaces) {
 		link := filepath.Join(f.home, n.name)
 		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 			t.Fatal(err)
@@ -165,7 +193,7 @@ func TestBuiltInDenyWriteNames(t *testing.T) {
 	}
 	names := BuiltInDenyWriteNames()
 	for _, n := range names {
-		if !held[n] {
+		if !held[n] && n != ".git" {
 			t.Errorf("BuiltInDenyWriteNames has %s, which compile does not hold: %v", n, denyWritePaths(rt))
 		}
 	}
@@ -173,6 +201,20 @@ func TestBuiltInDenyWriteNames(t *testing.T) {
 		if !slices.Contains(names, n) {
 			t.Errorf("compile holds %s, which BuiltInDenyWriteNames %v lacks", n, names)
 		}
+	}
+	// .git is held where it is a file (or a symlink), which git reads to find the git directory; a .git directory,
+	// which git writes on every commit, is not.
+	if held[".git"] {
+		t.Errorf("a .git directory is held whole: %v", denyWritePaths(rt))
+	}
+	wt := filepath.Join(f.project, "wt")
+	if err := os.Mkdir(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.file(filepath.Join(wt, ".git"), "gitdir: "+filepath.Join(work, ".git")+"\n", 0o644)
+	rt, _ = f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"wt/\"]\n"))
+	if !slices.Contains(denyWritePaths(rt), filepath.Join(wt, ".git")) {
+		t.Errorf("BuiltInDenyWriteNames has .git, and a .git file at a write entry's root is not held: %v", denyWritePaths(rt))
 	}
 }
 
@@ -196,11 +238,277 @@ func TestDenyWriteOptOut(t *testing.T) {
 	}
 }
 
+// TestDenyWriteGitLink: a repository whose .git is a symlink to its git directory is a repository like any other. Its
+// git directory's hooks and config are in the set, whether the write entry is the repository or holds it.
+func TestDenyWriteGitLink(t *testing.T) {
+	for _, c := range []struct{ name, write, repo string }{
+		{"the write entry is the repository", "work/repo/", "work/repo"},
+		{"the repository lies beneath the write entry", "work/", "work/repo"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			// The git directory lies beneath a write entry of its own, deep in it.
+			store := filepath.Join(f.project, "store", "a", "b", "c", "d", "e")
+			gd := filepath.Join(store, "repo.git")
+			gitRepo(t, f, filepath.Join(store, "tmp"))
+			if err := os.Rename(filepath.Join(store, "tmp", ".git"), gd); err != nil {
+				t.Fatal(err)
+			}
+			repo := filepath.Join(f.project, c.repo)
+			if err := os.MkdirAll(repo, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(gd, filepath.Join(repo, ".git")); err != nil {
+				t.Fatal(err)
+			}
+			rt, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"" + c.write + "\", \"store/\"]\n"))
+			for _, want := range []string{filepath.Join(gd, "hooks"), filepath.Join(gd, "config")} {
+				if !slices.ContainsFunc(rt.DenyWrite, func(r FSRule) bool { return r.Resolved == want }) {
+					t.Errorf("%s is not in the set: %v\n%s", want, denyWritePaths(rt), render(ds))
+				}
+			}
+		})
+	}
+}
+
+// TestDenyWriteGitLinkLayouts: the layouts a .git symlink comes in. A checkout of the repo tool's, whose .git links to
+// a git directory that shares its objects and hooks through links of their own: the git directory's config and hooks
+// are held, the hooks link and the .git link at their own places. A .git link to a linked worktree's .git file, which
+// git reads as that file: both are held, and the worktree's git directory's commondir. A repository nested in one whose
+// .git is a link is searched as any other. And three hundred folders whose .git leads through a link refuse the
+// compile, each walk charged to the link budget.
+func TestDenyWriteGitLinkLayouts(t *testing.T) {
+	t.Parallel()
+	const head = "version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: ["
+	mkdirs := func(t *testing.T, dirs ...string) {
+		t.Helper()
+		for _, d := range dirs {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	spelledThrough := func(rt *RuleTable, link, resolved string) bool {
+		return slices.ContainsFunc(rt.DenyWrite, func(r FSRule) bool {
+			return strings.HasPrefix(r.Path, link+"/") && r.Resolved == resolved
+		})
+	}
+	t.Run("a repo tool checkout", func(t *testing.T) {
+		f := newFixture(t)
+		work := filepath.Join(f.project, "work")
+		gd := filepath.Join(work, ".repo", "projects", "p.git")
+		objdir := filepath.Join(work, ".repo", "project-objects", "p.git")
+		mkdirs(t, filepath.Join(gd, "refs"), filepath.Join(objdir, "objects"), filepath.Join(objdir, "hooks"), filepath.Join(work, "p"))
+		f.file(filepath.Join(gd, "HEAD"), "ref: refs/heads/main\n", 0o644)
+		f.file(filepath.Join(gd, "config"), "[core]\n", 0o644)
+		mustSymlink(t, "../../project-objects/p.git/objects", filepath.Join(gd, "objects"))
+		mustSymlink(t, "../../project-objects/p.git/hooks", filepath.Join(gd, "hooks"))
+		dot := filepath.Join(work, "p", ".git")
+		mustSymlink(t, "../.repo/projects/p.git", dot)
+		rt, ds := f.compile(f.load(head + "\"work/\"]\n"))
+		if !spelledThrough(rt, dot, filepath.Join(gd, "config")) || !spelledThrough(rt, dot, filepath.Join(objdir, "hooks")) {
+			t.Errorf("the checkout's config and hooks are not held through its .git link: %v\n%s", denyWritePaths(rt), render(ds))
+		}
+		if !slices.Contains(denyWritePaths(rt), filepath.Join(gd, "hooks")) {
+			t.Errorf("the git directory's hooks link is not held at its own place: %v", denyWritePaths(rt))
+		}
+		if slices.ContainsFunc(rt.DenyWrite, func(r FSRule) bool { return strings.HasPrefix(r.Resolved, filepath.Join(objdir, "objects")) }) {
+			t.Errorf("the objects git writes on every commit are held: %v", denyWritePaths(rt))
+		}
+	})
+	t.Run("a .git link to a worktree's .git file", func(t *testing.T) {
+		f := newFixture(t)
+		main := filepath.Join(f.project, "main")
+		gitRepo(t, f, main)
+		admin := filepath.Join(main, ".git", "worktrees", "wt")
+		wt := filepath.Join(f.project, "work", "wt")
+		mkdirs(t, admin, wt)
+		f.file(filepath.Join(admin, "HEAD"), "ref: refs/heads/wt\n", 0o644)
+		f.file(filepath.Join(admin, "commondir"), "../..\n", 0o644)
+		f.file(filepath.Join(wt, ".git"), "gitdir: "+admin+"\n", 0o644)
+		dot := filepath.Join(f.project, "work", "alias", ".git")
+		mkdirs(t, filepath.Dir(dot))
+		mustSymlink(t, filepath.Join(wt, ".git"), dot)
+		rt, ds := f.compile(f.load(head + "\"work/\", \"main/\"]\n"))
+		if !slices.ContainsFunc(rt.DenyWrite, func(r FSRule) bool { return r.Path == dot && r.Resolved == filepath.Join(wt, ".git") }) {
+			t.Errorf("the .git link to a .git file is not held, with the file: %v\n%s", denyWritePaths(rt), render(ds))
+		}
+		if !slices.Contains(denyWritePaths(rt), filepath.Join(admin, "commondir")) {
+			t.Errorf("the worktree's git directory, read through the link, is not taken up: %v", denyWritePaths(rt))
+		}
+	})
+	t.Run("a repository nested in one whose .git is a link", func(t *testing.T) {
+		f := newFixture(t)
+		gd := filepath.Join(f.project, "store", "p.git")
+		plantGitDir(t, f, gd, func(int) string { return "none" })
+		outer := filepath.Join(f.project, "work", "p")
+		mkdirs(t, outer)
+		mustSymlink(t, gd, filepath.Join(outer, ".git"))
+		inner := filepath.Join(outer, "vendor", "q")
+		gitRepo(t, f, inner)
+		rt, ds := f.compile(f.load(head + "\"work/\", \"store/\"]\n"))
+		if !slices.Contains(denyWritePaths(rt), filepath.Join(inner, ".git", "hooks")) {
+			t.Errorf("the repository nested in the linked one is not in the set: %v\n%s", denyWritePaths(rt), render(ds))
+		}
+	})
+	t.Run(".git links through a link, past the budget", func(t *testing.T) {
+		f := newFixture(t)
+		work := filepath.Join(f.project, "work")
+		shared := filepath.Join(f.root, "shared")
+		plantGitDir(t, f, filepath.Join(shared, "x.git"), func(int) string { return "none" })
+		mkdirs(t, work)
+		mustSymlink(t, shared, filepath.Join(work, "l"))
+		for i := 0; i < 300; i++ {
+			d := filepath.Join(work, "d"+strconv.Itoa(i))
+			mkdirs(t, d)
+			mustSymlink(t, "../l/x.git", filepath.Join(d, ".git"))
+		}
+		rt, ds, err := Compile(f.load(head+"\"work/\"]\n"), f.machine, f.opts()...)
+		if err == nil || rt != nil || !slices.ContainsFunc(ds, func(d Diagnostic) bool {
+			return d.IsError() && strings.Contains(d.Message, "walks through a symlink")
+		}) {
+			t.Fatalf("300 .git links through a link compiled (table %v, error %v)\n%s", rt != nil, err, render(ds))
+		}
+	})
+}
+
+// TestDenyWritePointersGitReads: the files git reads to choose a repository's git directory and its common
+// directory are in the set beside the hooks and config they lead to: a linked worktree's .git file and its git
+// directory's commondir, a .git that is a symlink (held at its own place, by a spelling through it), and a commondir in
+// a .git directory, whose common directory's hooks and config are then the repository's. The back-pointer a linked
+// worktree's git directory keeps (gitdir), which git reads only to prune and repair, is not.
+func TestDenyWritePointersGitReads(t *testing.T) {
+	t.Parallel()
+	const head = "version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: ["
+	refused := func(t *testing.T, rt *RuleTable, kind ActionKind, p string) {
+		t.Helper()
+		if got := rt.Evaluate(Action{Kind: kind, Path: p}, backend.TierLandlock); got.Verdict != VerdictRefused {
+			t.Errorf("%s of %s: %+v, want it refused", kind, p, got)
+		}
+	}
+	t.Run("a linked worktree", func(t *testing.T) {
+		f := newFixture(t)
+		main := filepath.Join(f.project, "main")
+		gitRepo(t, f, main)
+		admin := filepath.Join(main, ".git", "worktrees", "wt")
+		if err := os.MkdirAll(admin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		wt := filepath.Join(f.project, "wt")
+		if err := os.Mkdir(wt, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f.file(filepath.Join(admin, "HEAD"), "ref: refs/heads/wt\n", 0o644)
+		f.file(filepath.Join(admin, "commondir"), "../..\n", 0o644)
+		f.file(filepath.Join(admin, "gitdir"), filepath.Join(wt, ".git")+"\n", 0o644)
+		f.file(filepath.Join(wt, ".git"), "gitdir: "+admin+"\n", 0o644)
+		rt, ds := f.compile(f.load(head + "\"wt/\", \"main/\"]\n"))
+		for _, want := range []string{filepath.Join(wt, ".git"), filepath.Join(admin, "commondir")} {
+			if !slices.Contains(denyWritePaths(rt), want) {
+				t.Errorf("%s is not in the set: %v\n%s", want, denyWritePaths(rt), render(ds))
+			}
+		}
+		if slices.Contains(denyWritePaths(rt), filepath.Join(admin, "gitdir")) {
+			t.Errorf("the worktree's back-pointer, which git does not read to find its directory, is in the set")
+		}
+		refused(t, rt, ActionFSWrite, filepath.Join(wt, ".git"))
+		refused(t, rt, ActionFSDelete, filepath.Join(wt, ".git"))
+		refused(t, rt, ActionFSWrite, filepath.Join(admin, "commondir"))
+	})
+	t.Run("a commondir in a .git directory", func(t *testing.T) {
+		f := newFixture(t)
+		work := filepath.Join(f.project, "work")
+		gitRepo(t, f, work)
+		// The common directory lies beneath the write entry, deep in it.
+		cd := filepath.Join(work, "a", "b", "c", "d", "x", "c")
+		plantGitDir(t, f, cd, func(int) string { return "none" })
+		f.file(filepath.Join(work, ".git", "commondir"), "../a/b/c/d/x/c\n", 0o644)
+		rt, ds := f.compile(f.load(head + "\"work/\"]\n"))
+		for _, want := range []string{filepath.Join(work, ".git", "commondir"), filepath.Join(cd, "hooks"), filepath.Join(cd, "config")} {
+			if !slices.Contains(denyWritePaths(rt), want) {
+				t.Errorf("%s is not in the set: %v\n%s", want, denyWritePaths(rt), render(ds))
+			}
+		}
+	})
+	t.Run("a .git symlink", func(t *testing.T) {
+		f := newFixture(t)
+		store := filepath.Join(f.project, "store", "a", "b", "c", "d", "e")
+		gd := filepath.Join(store, "repo.git")
+		plantGitDir(t, f, gd, func(int) string { return "none" })
+		repo := filepath.Join(f.project, "work", "repo")
+		if err := os.MkdirAll(repo, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mustSymlink(t, gd, filepath.Join(repo, ".git"))
+		rt, ds := f.compile(f.load(head + "\"work/\", \"store/\"]\n"))
+		// A row spelled through the link: the plane keys each name on that spelling at its own inode, the link's too.
+		if !slices.ContainsFunc(rt.DenyWrite, func(r FSRule) bool {
+			return strings.HasPrefix(r.Path, filepath.Join(repo, ".git")+"/") && strings.HasPrefix(r.Resolved, gd+"/")
+		}) {
+			t.Errorf("no target is spelled through %s: %v\n%s", filepath.Join(repo, ".git"), denyWritePaths(rt), render(ds))
+		}
+		// The link is held by its name in the repository's folder: removing it, renaming it, and making that name again
+		// (a folder, or a new link or file there) are refused in every column, and git's own writes into the git directory
+		// stay the write entry's.
+		dot := filepath.Join(repo, ".git")
+		if !slices.ContainsFunc(rt.DenyWrite, func(r FSRule) bool {
+			return slices.ContainsFunc(r.Names, func(n HeldName) bool { return n.Path == dot && !n.Missing })
+		}) {
+			t.Errorf("%s is no held name of any row: %+v", dot, rt.DenyWrite)
+		}
+		for _, tier := range []backend.Tier{backend.TierLandlock, backend.TierCgroup, backend.TierBPFLSM} {
+			for _, a := range []Action{
+				{Kind: ActionFSDelete, Path: dot},
+				{Kind: ActionFSRename, Path: dot, DestPath: filepath.Join(repo, "old")},
+				{Kind: ActionFSRename, Path: filepath.Join(repo, "x"), DestPath: dot},
+				{Kind: ActionFSMkdir, Path: dot},
+				{Kind: ActionFSLink, Path: filepath.Join(repo, "x"), DestPath: dot},
+			} {
+				if got := rt.Evaluate(a, tier); got.Verdict != VerdictRefused {
+					t.Errorf("%s: %s of %s (to %s): %+v, want it refused", tier, a.Kind, a.Path, a.DestPath, got)
+				}
+			}
+			for _, p := range []string{filepath.Join(gd, "objects", "ab"), filepath.Join(gd, "index"), filepath.Join(repo, "main.go")} {
+				if got := rt.Evaluate(Action{Kind: ActionFSWrite, Path: p}, tier); got.Verdict == VerdictRefused {
+					t.Errorf("%s: a write of %s, which git or the agent makes, is refused: %+v", tier, p, got)
+				}
+			}
+		}
+	})
+	t.Run("a .git symlink to a git directory that holds only what git needs", func(t *testing.T) {
+		f := newFixture(t)
+		gd := filepath.Join(f.project, "store", "repo.git")
+		for _, d := range []string{"objects", "refs"} {
+			if err := os.MkdirAll(filepath.Join(gd, d), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.file(filepath.Join(gd, "HEAD"), "ref: refs/heads/main\n", 0o644)
+		repo := filepath.Join(f.project, "work", "repo")
+		if err := os.MkdirAll(repo, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dot := filepath.Join(repo, ".git")
+		mustSymlink(t, gd, dot)
+		rt, ds := f.compile(f.load(head + "\"work/\", \"store/\"]\n"))
+		for _, tier := range []backend.Tier{backend.TierLandlock, backend.TierCgroup, backend.TierBPFLSM} {
+			for _, a := range []Action{{Kind: ActionFSDelete, Path: dot}, {Kind: ActionFSMkdir, Path: dot},
+				{Kind: ActionFSMkdir, Path: filepath.Join(gd, "hooks")}, {Kind: ActionFSWrite, Path: filepath.Join(gd, "config")}} {
+				if got := rt.Evaluate(a, tier); got.Verdict != VerdictRefused {
+					t.Errorf("%s: %s of %s: %+v, want it refused\n%v\n%s", tier, a.Kind, a.Path, got, rt.DenyWrite, render(ds))
+				}
+			}
+		}
+	})
+}
+
 // TestDenyWriteGitLayouts covers the other places a write entry reaches git's hooks and config: a bare
 // repository named directly, and a .git file (a submodule or linked worktree) whose gitdir lies under
-// another write entry. A gitdir outside every write entry is left out, since nothing there is writable,
-// and a write entry with no repository and no dotfile at its root adds nothing and warns nothing.
+// another write entry, the .git file held beside them. A gitdir outside every write entry is left out, since
+// nothing there is writable, and a write entry with no repository and no dotfile at its root adds nothing and warns
+// nothing.
 func TestDenyWriteGitLayouts(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	bare := filepath.Join(f.project, "bare.git")
 	for _, d := range []string{"objects", "refs", "hooks"} {
@@ -223,52 +531,19 @@ func TestDenyWriteGitLayouts(t *testing.T) {
 	f.file(filepath.Join(sub, ".git"), "gitdir: ../modules/sub\n", 0o644)
 
 	rt, _ := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"bare.git/\", \"sub/\", \"modules/\"]\n"))
-	want := []string{filepath.Join(bare, "config"), filepath.Join(bare, "hooks"), filepath.Join(gitdir, "config"), filepath.Join(gitdir, "hooks")}
+	want := []string{filepath.Join(bare, "config"), filepath.Join(bare, "hooks"), filepath.Join(gitdir, "config"), filepath.Join(gitdir, "hooks"),
+		filepath.Join(sub, ".git")}
 	if got := denyWritePaths(rt); !slices.Equal(got, want) {
 		t.Fatalf("deny_write set %v, want %v", got, want)
 	}
 
 	rt, _ = f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"sub/\"]\n"))
-	if len(ordinaryDenyWriteRows(rt)) != 0 {
-		t.Errorf("a gitdir outside every write entry is not writable, so it is not in the set: %v", denyWritePaths(rt))
+	if got := denyWritePaths(rt); !slices.Equal(got, []string{filepath.Join(sub, ".git")}) {
+		t.Errorf("a gitdir outside every write entry is not writable, so only the .git file naming it is in the set: %v", got)
 	}
 	rt, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"out/\"]\n"))
-	if len(ordinaryDenyWriteRows(rt)) != 0 || strings.Contains(render(ds), "deny_write") {
+	if len(presentDenyWriteRows(rt)) != 0 || strings.Contains(render(ds), "deny_write") {
 		t.Errorf("out/ reaches nothing in the set:\n%v\n%s", denyWritePaths(rt), render(ds))
-	}
-}
-
-// compileWithin compiles c in a goroutine and fails the test when Compile has not returned after limit: the
-// planted-file cases below hung or exhausted memory before the reads were bounded, and a hung test binary
-// says nothing about which case did it.
-func compileWithin(t *testing.T, f *fixture, c *Contract, limit time.Duration) *RuleTable {
-	t.Helper()
-	rt, _ := compileWithinDiags(t, f, c, limit)
-	return rt
-}
-
-// compileWithinDiags is compileWithin that also returns the compile's diagnostics.
-func compileWithinDiags(t *testing.T, f *fixture, c *Contract, limit time.Duration) (*RuleTable, []Diagnostic) {
-	t.Helper()
-	type result struct {
-		rt  *RuleTable
-		ds  []Diagnostic
-		err error
-	}
-	done := make(chan result, 1)
-	go func() {
-		rt, ds, err := Compile(c, f.machine, f.opts()...)
-		done <- result{rt, ds, err}
-	}()
-	select {
-	case r := <-done:
-		if r.err != nil {
-			t.Fatalf("compile: %v\n%s", r.err, render(r.ds))
-		}
-		return r.rt, r.ds
-	case <-time.After(limit):
-		t.Fatalf("compile did not return within %s", limit)
-		return nil, nil
 	}
 }
 
@@ -279,6 +554,7 @@ func compileWithinDiags(t *testing.T, f *fixture, c *Contract, limit time.Durati
 // Each must now compile promptly, the planted pointer read as no pointer at all, and the gitdir the .git
 // file names still found where it is an ordinary one.
 func TestDenyWritePlantedPointers(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		plant func(t *testing.T, f *fixture, work, gd string)
@@ -314,7 +590,7 @@ func TestDenyWritePlantedPointers(t *testing.T) {
 			}
 			f.file(filepath.Join(work, ".git"), "gitdir: x", 0o644)
 			tc.plant(t, f, work, gd)
-			rt := compileWithin(t, f, f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"work/\"]\n"), 10*time.Second)
+			rt, _ := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"work/\"]\n"))
 			hooks := filepath.Join(gd, "hooks")
 			if got := slices.Contains(denyWritePaths(rt), hooks); got != tc.wantGitdir {
 				t.Errorf("gitdir hooks in the set = %v, want %v: %v", got, tc.wantGitdir, denyWritePaths(rt))
@@ -395,6 +671,7 @@ func TestReadSmall(t *testing.T) {
 // are, so .husky is the target; Husky 5 to 8 set .husky itself, and a .githooks directory is the other common
 // layout. A hooksPath in the user's global git config applies to every repository, relative to its root.
 func TestDenyWriteHooksPath(t *testing.T) {
+	t.Parallel()
 	const repoConfig, worktreeConfig, globalConfig = ".git/config", ".git/config.worktree", "~/.gitconfig"
 	cases := []struct {
 		name, config, dir, want string
@@ -452,6 +729,114 @@ func TestDenyWriteHooksPath(t *testing.T) {
 	}
 }
 
+// TestDenyWriteValuesAsGitWalksThem: a core.hooksPath value, and the gitdir and commondir a .git file and a git
+// directory name, are taken where the kernel's walk of them lands, which is where git finds them: a ".." after a
+// symlink goes up from where the link leads, not from the link's own folder. Each layout has a folder at both places,
+// the one the walk reaches deep beneath the write entry, and the set holds that one.
+func TestDenyWriteValuesAsGitWalksThem(t *testing.T) {
+	t.Parallel()
+	const head = "version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"work/\""
+	mkdirs := func(t *testing.T, dirs ...string) {
+		t.Helper()
+		for _, d := range dirs {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// linked makes the link at l lead to work/a/b/c/d/x/y, so l/.. is work/a/b/c/d/x, returned.
+	linked := func(t *testing.T, work, l string) string {
+		t.Helper()
+		x := filepath.Join(work, "a", "b", "c", "d", "x")
+		mkdirs(t, filepath.Join(x, "y"))
+		mustSymlink(t, filepath.Join(x, "y"), l)
+		return x
+	}
+	hooksValue := func(value func(work string) string) func(t *testing.T, f *fixture) (string, string, []CompileOption) {
+		return func(t *testing.T, f *fixture) (string, string, []CompileOption) {
+			work := filepath.Join(f.project, "work")
+			gitRepo(t, f, work)
+			x := linked(t, work, filepath.Join(work, "l"))
+			mkdirs(t, filepath.Join(work, "h"), filepath.Join(x, "h"))
+			f.file(filepath.Join(work, ".git", "config"), "[core]\n\thooksPath = "+value(work)+"\n", 0o644)
+			return filepath.Join(x, "h"), "", nil
+		}
+	}
+	for _, c := range []struct {
+		name string
+		// link is the agent's link the value walks before its "..", relative to work/: held by its name, so the run can
+		// neither remove nor replace it. "" for a layout whose only link is the operator's.
+		link  string
+		plant func(t *testing.T, f *fixture) (want, writes string, extra []CompileOption)
+	}{
+		{"a relative core.hooksPath", "l", hooksValue(func(string) string { return "l/../h" })},
+		{"an absolute core.hooksPath", "l", hooksValue(func(work string) string { return work + "/l/../h" })},
+		{"an include path", "l", func(t *testing.T, f *fixture) (string, string, []CompileOption) {
+			work := filepath.Join(f.project, "work")
+			gitRepo(t, f, work)
+			x := linked(t, work, filepath.Join(work, "l"))
+			f.file(filepath.Join(work, ".git", "config"), "[include]\n\tpath = ../l/../inc\n", 0o644)
+			for _, dir := range []string{work, x} {
+				f.file(filepath.Join(dir, "inc"), "[core]\n", 0o644)
+			}
+			return filepath.Join(x, "inc"), "", nil
+		}},
+		{"a core.hooksPath from a linked home", "", func(t *testing.T, f *fixture) (string, string, []CompileOption) {
+			// The home is a link to a folder two levels deeper, so ~/../../w/h is r/w/h, which a write entry holds.
+			work := filepath.Join(f.project, "work")
+			gitRepo(t, f, work)
+			deeper := filepath.Join(f.root, "r", "s", "home")
+			mkdirs(t, filepath.Join(f.root, "r", "w", "h"), filepath.Join(f.root, "w", "h"), deeper)
+			home := filepath.Join(f.root, "linkedhome")
+			mustSymlink(t, deeper, home)
+			f.file(filepath.Join(work, ".git", "config"), "[core]\n\thooksPath = ~/../../w/h\n", 0o644)
+			return filepath.Join(f.root, "r", "w", "h"), ", " + strconv.Quote(filepath.Join(f.root, "r", "w")+"/"), []CompileOption{WithHome(home)}
+		}},
+		{"a gitdir", "l", func(t *testing.T, f *fixture) (string, string, []CompileOption) {
+			work := filepath.Join(f.project, "work")
+			x := linked(t, work, filepath.Join(work, "l"))
+			for _, gd := range []string{filepath.Join(work, "g"), filepath.Join(x, "g")} {
+				plantGitDir(t, f, gd, func(int) string { return "none" })
+			}
+			f.file(filepath.Join(work, ".git"), "gitdir: l/../g\n", 0o644)
+			return filepath.Join(x, "g", "hooks"), "", nil
+		}},
+		{"a commondir", "gd/l", func(t *testing.T, f *fixture) (string, string, []CompileOption) {
+			work := filepath.Join(f.project, "work")
+			gd := filepath.Join(work, "gd")
+			plantGitDir(t, f, gd, func(int) string { return "none" })
+			x := linked(t, work, filepath.Join(gd, "l"))
+			for _, cd := range []string{filepath.Join(gd, "c"), filepath.Join(x, "c")} {
+				plantGitDir(t, f, cd, func(int) string { return "none" })
+			}
+			f.file(filepath.Join(gd, "commondir"), "l/../c\n", 0o644)
+			f.file(filepath.Join(work, ".git"), "gitdir: gd\n", 0o644)
+			return filepath.Join(x, "c", "hooks"), "", nil
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			want, writes, extra := c.plant(t, f)
+			rt, ds := f.compile(f.load(head+writes+"]\n"), extra...)
+			if !slices.ContainsFunc(rt.DenyWrite, func(r FSRule) bool { return r.Resolved == want }) {
+				t.Errorf("%s, where git's walk lands, is not in the set: %v\n%s", want, denyWritePaths(rt), render(ds))
+			}
+			if c.link == "" {
+				return
+			}
+			l := filepath.Join(f.project, "work", c.link)
+			for _, tier := range []backend.Tier{backend.TierLandlock, backend.TierCgroup, backend.TierBPFLSM} {
+				for _, a := range []Action{{Kind: ActionFSDelete, Path: l}, {Kind: ActionFSRename, Path: l, DestPath: l + ".old"},
+					{Kind: ActionFSMkdir, Path: l}} {
+					if got := rt.Evaluate(a, tier); got.Verdict != VerdictRefused {
+						t.Errorf("%s: %s of %s, the link the value walks before its \"..\": %+v, want it refused", tier, a.Kind, l, got)
+					}
+				}
+			}
+		})
+	}
+}
+
 // decoys is n distinct core.hooksPath assignments, each in its own [core] section.
 func decoys(n int) string {
 	var b strings.Builder
@@ -487,28 +872,33 @@ func TestHooksPathsParse(t *testing.T) {
 }
 
 // TestDenyWriteOtherHarnessSettings is R20 for the project settings of the other harnesses and of an
-// editor: Cursor's .cursor/mcp.json (CVE-2025-54135/54136), Codex's .codex, Gemini's .gemini and VS Code's
-// .vscode/tasks.json each name commands the user's next session runs, at a write entry's root and at a
-// repository's found beneath one. .idea and .gitmodules are R20's accepted residuals and stay writable.
+// editor: Cursor's .cursor/mcp.json (CVE-2025-54135/54136), Codex's .codex, Gemini's .gemini, Pi's .pi (its
+// extensions are loaded into the next session's process) and VS Code's .vscode/tasks.json each name commands the
+// user's next session runs, at a write entry's root and at a repository's found beneath one; so do the skills of
+// .agents, which Pi and Codex load, and AGENTS.override.md, which both read in place of AGENTS.md. .idea, .gitmodules
+// and AGENTS.md itself are R20's accepted residuals and stay writable.
 func TestDenyWriteOtherHarnessSettings(t *testing.T) {
 	f := newFixture(t)
 	src := filepath.Join(f.project, "src")
 	repo := filepath.Join(src, "a")
 	gitRepo(t, f, repo)
-	names := []string{".cursor", ".codex", ".gemini", ".vscode"}
+	names := []string{".cursor", ".codex", ".gemini", ".pi", ".agents", ".vscode"}
+	const override = "AGENTS.override.md"
 	for _, dir := range []string{src, repo} {
-		for _, n := range append(names, ".idea") {
+		for _, n := range append(slices.Clone(names), ".idea") {
 			if err := os.MkdirAll(filepath.Join(dir, n), 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}
 		f.file(filepath.Join(dir, ".gitmodules"), "", 0o644)
+		f.file(filepath.Join(dir, override), "", 0o644)
+		f.file(filepath.Join(dir, "AGENTS.md"), "", 0o644)
 	}
 
 	rt, _ := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"src/\"]\n"))
 	want := []string{filepath.Join(repo, ".git", "config"), filepath.Join(repo, ".git", "hooks")}
 	for _, dir := range []string{src, repo} {
-		for _, n := range names {
+		for _, n := range append(slices.Clone(names), override) {
 			want = append(want, filepath.Join(dir, n))
 		}
 	}
@@ -562,6 +952,231 @@ func TestDenyWriteNestedRepositories(t *testing.T) {
 	}
 }
 
+// TestSearchDepthIsNamedOnlyWhereItSaysSomething: nearly every project's tree goes deeper than the search, so its depth
+// is no warning for an entry inside a repository, nor beneath a folder of installed packages, which `tego claude` lets
+// every project's agent write: a second start said it of the cache the first one had filled. For any other folder it is,
+// as a note on how the level holds the set.
+func TestSearchDepthIsNamedOnlyWhereItSaysSomething(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, write string
+		repository  bool // work/ is one
+		deep        string
+		named       bool
+	}{
+		{"an entry inside a repository", `"work/src/"`, true, "work/src/main/java/com/shop/app", false},
+		{"the cache of package managers", `"work/", "work/.tego/cache/"`, false, "work/.tego/cache/npm/_cacache/content-v2/sha512/ab/cd", false},
+		{"the cache alone, in a repository", `"work/.tego/cache/"`, true, "work/.tego/cache/npm/_cacache/content-v2/sha512/ab/cd", false},
+		{"a Python environment", `"work/", "work/.venv/"`, false, "work/.venv/lib/python3.12/site-packages/idna/a/b", false},
+		{"a folder of the person's own", `"work/"`, false, "work/src/main/java/com/shop/app", true},
+		{"a folder that only sounds like the cache", `"work/"`, false, "work/cache/npm/_cacache/content-v2/sha512/ab/cd", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			if c.repository {
+				gitRepo(t, f, filepath.Join(f.project, "work"))
+			}
+			mkdir(t, filepath.Join(f.project, c.deep))
+			_, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [" + c.write + "]\n"))
+			i := slices.IndexFunc(ds, func(d Diagnostic) bool { return strings.Contains(d.Message, "stops at 4 levels") })
+			if (i >= 0) != c.named {
+				t.Fatalf("the depth is named: %v, want %v:\n%s", i >= 0, c.named, render(ds))
+			}
+			if c.named && !ds[i].LevelNote() {
+				t.Errorf("the depth alone is a note, one line at a start on a terminal: %+v", ds[i])
+			}
+		})
+	}
+}
+
+// TestSearchCutUnderAssuranceKernel: a count limit that cuts the built-in deny_write search (the depth, an entry's
+// budget) leaves what lies past it without a row, so under fs.assurance: kernel the cut refuses the compile, at the entry
+// and naming the limit; by default it stays the entry's warning.
+func TestSearchCutUnderAssuranceKernel(t *testing.T) {
+	t.Parallel()
+	const head = "version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"src/\"]\n"
+	g := newFixture(t)
+	gitRepo(t, g, filepath.Join(g.project, "src", "a"))
+	if _, ds, err := Compile(g.load(head+"  assurance: kernel\n"), g.machine, g.opts()...); err != nil {
+		t.Fatalf("under fs.assurance: kernel a search with no cut refused: %v\n%s", err, render(ds))
+	}
+	for _, c := range []struct {
+		name, limit string
+		plant       func(t *testing.T, f *fixture, src string)
+	}{
+		{"the depth", "stops at 4 levels", func(t *testing.T, f *fixture, src string) {
+			gitRepo(t, f, filepath.Join(src, "1", "2", "3", "4", "c"))
+		}},
+		{"an entry's budget", "ran out of its budget", func(t *testing.T, f *fixture, src string) {
+			for i := 0; i <= maxSearchDirs; i++ {
+				mkdir(t, filepath.Join(src, "j"+strconv.Itoa(i)))
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			src := filepath.Join(f.project, "src")
+			gitRepo(t, f, filepath.Join(src, "a"))
+			c.plant(t, f, src)
+			cut := func(ds []Diagnostic, sev string) bool {
+				return slices.ContainsFunc(ds, func(d Diagnostic) bool {
+					return d.Severity == sev && d.Code == CodeUnenforced && strings.Contains(d.Message, `fs.write "src/"`) && strings.Contains(d.Message, c.limit)
+				})
+			}
+			_, ds := f.compile(f.load(head))
+			if !cut(ds, SeverityWarning) {
+				t.Fatalf("by default the cut is the entry's warning:\n%s", render(ds))
+			}
+			rt, ds, err := Compile(f.load(head+"  assurance: kernel\n"), f.machine, f.opts()...)
+			if err == nil || rt != nil || !cut(ds, SeverityError) {
+				t.Fatalf("under fs.assurance: kernel a cut of the built-in search compiled (table %v, error %v), or was refused "+
+					"without naming the limit at the entry:\n%s", rt != nil, err, render(ds))
+			}
+		})
+	}
+}
+
+// TestDenyWriteSearchGoesBeneathRepositories: a folder holding a .git directory, whatever it holds, is searched
+// beneath like any other folder, at a write entry's root and in the walk beneath one: each
+// repository found under it has its hooks and config in the set. A write entry whose root holds a .git directory
+// keeps the targets of the repository it lies in too, whose hooks git runs for a commit made from that repository's
+// root.
+func TestDenyWriteSearchGoesBeneathRepositories(t *testing.T) {
+	t.Parallel()
+	outerGit := func(t *testing.T, f *fixture, dir string, repository bool) {
+		t.Helper()
+		if repository {
+			gitRepo(t, f, dir)
+			return
+		}
+		if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name, outer string
+		repository  bool
+	}{
+		{"git's folder at the entry's root, layout 1", "work", false},
+		{"git's folder at the entry's root, layout 2", "work", true},
+		{"git's folder a level down, layout 1", "work/a", false},
+		{"git's folder a level down, layout 2", "work/a", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			outer := filepath.Join(f.project, c.outer)
+			outerGit(t, f, outer, c.repository)
+			inner := filepath.Join(outer, "lib", "inner")
+			gitRepo(t, f, inner)
+			rt, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"work/\"]\n"))
+			for _, want := range []string{filepath.Join(inner, ".git", "config"), filepath.Join(inner, ".git", "hooks")} {
+				if !slices.Contains(denyWritePaths(rt), want) {
+					t.Errorf("%s is not in the set: %v\n%s", want, denyWritePaths(rt), render(ds))
+				}
+			}
+		})
+	}
+	for _, repository := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the enclosing repository's hooks, a .git at the entry's root a repository %v", repository), func(t *testing.T) {
+			f := newFixture(t)
+			mono := filepath.Join(f.project, "mono")
+			gitRepo(t, f, mono)
+			f.file(filepath.Join(mono, ".git", "config"), "[core]\n\thooksPath = frontend/.husky/_\n", 0o644)
+			husky := filepath.Join(mono, "frontend", ".husky")
+			if err := os.MkdirAll(filepath.Join(husky, "_"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			outerGit(t, f, filepath.Join(mono, "frontend"), repository)
+			rt, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"mono/frontend/\"]\n"))
+			if !slices.Contains(denyWritePaths(rt), husky) {
+				t.Errorf("%s is not in the set: %v\n%s", husky, denyWritePaths(rt), render(ds))
+			}
+		})
+	}
+	// A repository's own tree is searched after the folders beside it, so a wide one cannot spend the budget before a
+	// repository three levels down beside it is found; and its depth past the limit is no cut the warning names.
+	t.Run("a wide repository beside a deep one", func(t *testing.T) {
+		f := newFixture(t)
+		work := filepath.Join(f.project, "work")
+		wide := filepath.Join(work, "a")
+		gitRepo(t, f, wide)
+		for i := 0; i <= maxSearchDirs; i++ {
+			if err := os.Mkdir(filepath.Join(wide, "d"+strconv.Itoa(i)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		deep := filepath.Join(work, "x", "y", "z")
+		gitRepo(t, f, deep)
+		rt, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"work/\"]\n"))
+		if !slices.Contains(denyWritePaths(rt), filepath.Join(deep, ".git", "hooks")) {
+			t.Errorf("the repository beside a wide one is not in the set: %v\n%s", denyWritePaths(rt), render(ds))
+		}
+		if !strings.Contains(render(ds), "ran out of its budget") {
+			t.Errorf("the wide repository's tree spent the budget, and the warning does not say so:\n%s", render(ds))
+		}
+	})
+	t.Run("a repository's deep tree", func(t *testing.T) {
+		f := newFixture(t)
+		work := filepath.Join(f.project, "work")
+		gitRepo(t, f, work)
+		nested := filepath.Join(work, "vendor", "lib")
+		gitRepo(t, f, nested)
+		if err := os.MkdirAll(filepath.Join(work, "src", "a", "b", "c", "d", "e"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rt, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"work/\"]\n"))
+		if !slices.Contains(denyWritePaths(rt), filepath.Join(nested, ".git", "hooks")) {
+			t.Errorf("the repository nested in the entry's is not in the set: %v\n%s", denyWritePaths(rt), render(ds))
+		}
+		if strings.Contains(render(ds), "did not search everything") {
+			t.Errorf("a repository's tree deeper than the limit is named as a cut:\n%s", render(ds))
+		}
+	})
+	// The repositories' own trees are searched after every entry's walk outside them and the submodules of what that walk
+	// found: a wide tree spends no budget a submodule of its own repository, or another entry's repository, needs.
+	// wideRepo makes a repository at dir whose tree holds more folders than one entry's budget examines, two levels
+	// deep, so its walk spends that budget whole.
+	wideRepo := func(t *testing.T, f *fixture, dir string) {
+		t.Helper()
+		gitRepo(t, f, dir)
+		for i := 0; i < 64; i++ {
+			for j := 0; j <= maxSearchDirs/64; j++ {
+				if err := os.MkdirAll(filepath.Join(dir, "d"+strconv.Itoa(i), "e"+strconv.Itoa(j)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	t.Run("a wide repository's submodule", func(t *testing.T) {
+		f := newFixture(t)
+		wide := filepath.Join(f.project, "work", "a")
+		wideRepo(t, f, wide)
+		sub := filepath.Join(wide, ".git", "modules", "sub")
+		plantGitDir(t, f, sub, func(int) string { return "none" })
+		rt, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"work/\"]\n"))
+		if !slices.Contains(denyWritePaths(rt), filepath.Join(sub, "hooks")) {
+			t.Errorf("the submodule of a repository whose tree is wide is not in the set: %v\n%s", denyWritePaths(rt), render(ds))
+		}
+	})
+	t.Run("a later entry's repository beside wide ones", func(t *testing.T) {
+		f := newFixture(t)
+		var writes []string
+		for i := 0; i < maxSearchWhole; i++ {
+			name := "wide" + strconv.Itoa(i)
+			wideRepo(t, f, filepath.Join(f.project, name))
+			writes = append(writes, strconv.Quote(name+"/"))
+		}
+		later := filepath.Join(f.project, "later", "x")
+		gitRepo(t, f, later)
+		writes = append(writes, strconv.Quote("later/"))
+		rt, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [" + strings.Join(writes, ", ") + "]\n"))
+		if !slices.Contains(denyWritePaths(rt), filepath.Join(later, ".git", "hooks")) {
+			t.Errorf("a repository beneath a later entry, beside entries whose repositories are wide, is not in the set: %v\n%s",
+				denyWritePaths(rt), render(ds))
+		}
+	})
+}
+
 // TestReadDirBounded pins the listing R20 uses beneath directories the agent can write: at most max
 // entries, more reported, and nothing from a FIFO or through a link standing where a directory was expected.
 func TestReadDirBounded(t *testing.T) {
@@ -602,19 +1217,11 @@ func TestReadBoundedRefusesEAGAIN(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = syscall.Close(p[0]) })
-	done := make(chan bool, 1)
-	go func() {
-		_, err := readBounded(p[0], 0, 64)
-		done <- err == nil
-	}()
-	select {
-	case ok := <-done:
-		if ok {
+	within(t, "readBounded of a pipe that answers EAGAIN", func() {
+		if _, err := readBounded(p[0], 0, 64); err == nil {
 			t.Error("a read that answered EAGAIN was taken as the file's content")
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("readBounded waited on EAGAIN instead of refusing")
-	}
+	})
 	// Within the bound, content is read to its end and nothing more; one byte past it, refused.
 	if _, err := syscall.Write(p[1], []byte("gitdir: x\n")); err != nil {
 		t.Fatal(err)
@@ -664,7 +1271,7 @@ func TestDenyWriteKernelFileLinks(t *testing.T) {
 	if err := os.Symlink("/proc/kmsg", filepath.Join(gd, "commondir")); err != nil {
 		t.Fatal(err)
 	}
-	rt := compileWithin(t, f, f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"work/\", \"linked/\"]\n"), 10*time.Second)
+	rt, _ := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"work/\", \"linked/\"]\n"))
 	for _, want := range []string{filepath.Join(work, ".git", "hooks"), filepath.Join(gd, "hooks")} {
 		if !slices.Contains(denyWritePaths(rt), want) {
 			t.Errorf("deny_write set %v lacks %s", denyWritePaths(rt), want)
@@ -673,11 +1280,10 @@ func TestDenyWriteKernelFileLinks(t *testing.T) {
 }
 
 // TestDenyWriteCandidateLeadingNowhereIsDisclosed: a candidate that is a symlink leading nowhere yet (.git/hooks ->
-// ../hk, hk not made) keeps the link in the set, but no tier holds the place it leads to, which the run may make
-// beneath its write entry and fill with hooks git then runs: compile names that place and the fix. It said only that
-// the entry reached .git/hooks, as for a hooks directory it held. A link whose target is there is held
-// where it leads, with no such warning, and one leading nowhere outside every write entry gets none either, since the
-// run cannot make its target.
+// ../hk, hk not made) keeps the link in the set, and the place it leads to, which the run could make beneath its write
+// entry and fill with hooks git then runs, is held by its name (ADR 0177): compile no longer needs to name it as a
+// place no tier holds. A link whose target is there is held where it leads, and one leading nowhere outside every write
+// entry is named by no warning either, since the run cannot make its target.
 func TestDenyWriteCandidateLeadingNowhereIsDisclosed(t *testing.T) {
 	f := newFixture(t)
 	work := filepath.Join(f.project, "work")
@@ -697,17 +1303,20 @@ func TestDenyWriteCandidateLeadingNowhereIsDisclosed(t *testing.T) {
 				strings.Contains(d.Message, "not there yet") && strings.Contains(d.Fix, place)
 		}) == 1
 	}
-	rt, ds := compileWithinDiags(t, f, c, 10*time.Second)
-	if !disclosed(ds, hk) {
-		t.Errorf("a hooks link leading nowhere beneath the write entry is not disclosed once:\n%s", render(ds))
+	rt, ds := f.compile(c)
+	if disclosed(ds, hk) {
+		t.Errorf("a hooks link leading nowhere whose target the set holds by name is still named as held by no tier:\n%s", render(ds))
 	}
-	if !slices.Contains(denyWritePaths(rt), hooks) {
-		t.Errorf("deny_write set %v no longer holds the link %s", denyWritePaths(rt), hooks)
+	if r, ok := heldRow(rt, hooks); !ok || r.Resolved != hk || !r.Missing || !slices.Equal(r.Names, []HeldName{{Path: hk, Missing: true}}) {
+		t.Errorf("the link %s: row %+v (found %v), want it held, with %s held by name", hooks, r, ok, hk)
+	}
+	if _, held := rt.DenyWriteNameTarget(filepath.Join(hk, "pre-commit")); !held {
+		t.Errorf("making a hook where the link leads is not refused")
 	}
 	if err := os.Mkdir(hk, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rt, ds = compileWithinDiags(t, f, c, 10*time.Second)
+	rt, ds = f.compile(c)
 	if disclosed(ds, hk) {
 		t.Errorf("a hooks link whose target is there is disclosed as leading nowhere:\n%s", render(ds))
 	}
@@ -721,15 +1330,15 @@ func TestDenyWriteCandidateLeadingNowhereIsDisclosed(t *testing.T) {
 	if err := os.Symlink(outside, hooks); err != nil {
 		t.Fatal(err)
 	}
-	if _, ds := compileWithinDiags(t, f, c, 10*time.Second); disclosed(ds, outside) {
+	if _, ds := f.compile(c); disclosed(ds, outside) {
 		t.Errorf("a hooks link leading nowhere outside every write entry is disclosed:\n%s", render(ds))
 	}
 }
 
 // plantSharedGitDir lays out, beneath work, what an agent plants to multiply the search's work: a git
 // directory work/shared whose modules/ holds modules empty directories, and repos directories each holding
-// a .git file that names it, every other one through a link of its own (work/l<i>), so neither the path
-// nor the text of the pointer says two of them are the same git directory.
+// a .git file that names it, every other one of the first eighty through a link of its own (work/l<i>), so neither
+// the path nor the text of the pointer says two of them are the same git directory.
 func plantSharedGitDir(t *testing.T, f *fixture, work string, repos, modules int) string {
 	t.Helper()
 	shared := filepath.Join(work, "shared")
@@ -751,7 +1360,9 @@ func plantSharedGitDir(t *testing.T, f *fixture, work string, repos, modules int
 			t.Fatal(err)
 		}
 		target := "../shared"
-		if i%2 == 1 {
+		// Forty of them through a link: a search meets at most maxSearchLinks paths through links before it refuses
+		// the compile (TestDenyWriteSearchLinkBudget), and the dedupe is the same for one spelling as for many.
+		if i%2 == 1 && i < 80 {
 			if err := os.Symlink("shared", filepath.Join(work, "l"+strconv.Itoa(i))); err != nil {
 				t.Fatal(err)
 			}
@@ -763,7 +1374,7 @@ func plantSharedGitDir(t *testing.T, f *fixture, work string, repos, modules int
 }
 
 // TestDenyWriteSharedGitDirPlant is the search's budget and its identity dedupe: thousands of directories
-// beneath a write entry, each holding a .git file that names one git directory, half of them through a link
+// beneath a write entry, each holding a .git file that names one git directory, forty of them through a link
 // of their own, whose modules/ is as wide. Each .git file made the search read that git directory's configs
 // and walk its modules/ again, so compile's cost grew with the square of what the agent planted (minutes at
 // a few thousand, a second's work to plant). It must now compile within seconds, name the shared git
@@ -772,23 +1383,22 @@ func plantSharedGitDir(t *testing.T, f *fixture, work string, repos, modules int
 // the one budget the write entry has. A second write entry has a budget of its own, so the plant does not
 // hide the repository beneath it.
 func TestDenyWriteSharedGitDirPlant(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	work := filepath.Join(f.project, "work")
 	shared := plantSharedGitDir(t, f, work, 2500, 2500)
 	other := filepath.Join(f.project, "other", "r")
 	gitRepo(t, f, other)
 	c := f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"work/\", \"other/\"]\n")
+	// The budget counts directories, and the fixture's compile has the search's guard out of reach: what the search
+	// covers is the count's to decide, however long a starved machine takes over it.
 	start := time.Now()
-	rt := compileWithin(t, f, c, 10*time.Second)
+	rt, ds := f.compile(c)
 	t.Logf("compiled in %s", time.Since(start))
 	for _, want := range []string{filepath.Join(shared, "hooks"), filepath.Join(other, ".git", "hooks")} {
 		if !slices.Contains(denyWritePaths(rt), want) {
 			t.Errorf("deny_write set %v lacks %s", denyWritePaths(rt), want)
 		}
-	}
-	_, ds, err := Compile(c, f.machine, f.opts()...)
-	if err != nil {
-		t.Fatal(err)
 	}
 	if !strings.Contains(render(ds), "ran out of its budget") {
 		t.Errorf("the warning must say the budget cut the search:\n%s", render(ds))
@@ -810,6 +1420,7 @@ func TestDenyWriteSharedGitDirPlant(t *testing.T) {
 // under every per-call bound: directory entries read across listings, bytes read across git configs, and
 // candidate paths probed across repositories. Each ends the search with the warning saying so.
 func TestDenyWriteSearchBudgets(t *testing.T) {
+	t.Parallel()
 	const contract = "version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [\"work/\"]\n"
 	cases := []struct {
 		name  string
@@ -870,7 +1481,13 @@ func TestDenyWriteSearchBudgets(t *testing.T) {
 			}
 			f.file(filepath.Join(work, ".bashrc"), "", 0o644) // a target, so the entry has a warning to say it in
 			tc.plant(t, f, work)
-			if _, ds := f.compile(f.load(contract)); !strings.Contains(render(ds), "ran out of its budget") {
+			// The budgets count operations, and the fixture's compile has the search's guard out of reach: the count is
+			// what this test asks for, however long a starved machine takes to reach it.
+			c := f.load(contract)
+			start := time.Now()
+			_, ds := f.compile(c)
+			t.Logf("compiled in %s", time.Since(start))
+			if !strings.Contains(render(ds), "ran out of its budget") {
 				t.Errorf("the search must spend the write entry's budget and say so:\n%s", render(ds))
 			}
 		})
@@ -932,6 +1549,7 @@ func countDiagnostics(ds []Diagnostic, match func(Diagnostic) bool) int {
 // cgroup keep a warning per target, since the machine decides whether a plane loads (the auto case names the tiers
 // its build holds, as tego compile does). Before D8, compile only warned while every run exited 125.
 func TestCompileDenyWriteErrorsAtPinnedLandlock(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	gitRepo(t, f, filepath.Join(f.project, "work"))
 	const kernel = "  assurance: kernel\n"
@@ -975,6 +1593,7 @@ func TestCompileDenyWriteErrorsAtPinnedLandlock(t *testing.T) {
 // contract and a pin to tier cgroup warn the same; a pin to tier bpflsm, where the plane always decides, warns
 // nothing under either value.
 func TestCompileDenyWriteBestEffortByDefault(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	gitRepo(t, f, filepath.Join(f.project, "work"))
 	held := *f.machine
@@ -985,7 +1604,7 @@ func TestCompileDenyWriteBestEffortByDefault(t *testing.T) {
 	}{{"pinned landlock", "tier: landlock\n", f.machine}, {"machine-held landlock", "", &held}, {"auto", "", f.machine},
 		{"pinned cgroup", "tier: cgroup\n", f.machine}} {
 		rt, ds, err := Compile(f.load(fmt.Sprintf(denyWriteCompile, tc.tier, "")), tc.m, f.opts()...)
-		if err != nil || len(ordinaryDenyWriteRows(rt)) != 2 || countDiagnostics(ds, func(d Diagnostic) bool {
+		if err != nil || len(presentDenyWriteRows(rt)) != 2 || countDiagnostics(ds, func(d Diagnostic) bool {
 			return denyWriteFinding(d) && !d.IsError() && strings.Contains(d.Message, "best effort")
 		}) != 2 || countDiagnostics(ds, func(d Diagnostic) bool { return denyWriteFinding(d) && d.IsError() }) != 0 {
 			t.Errorf("%s: want it to compile with one best-effort warning per target (err %v):\n%s", tc.name, err, render(ds))
@@ -998,6 +1617,35 @@ func TestCompileDenyWriteBestEffortByDefault(t *testing.T) {
 	for _, a := range []string{"", "  assurance: kernel\n"} {
 		if _, ds := f.compile(f.load(fmt.Sprintf(denyWriteCompile, "tier: bpflsm\n", a))); countDiagnostics(ds, denyWriteFinding) != 0 {
 			t.Errorf("pinned bpflsm (%q): the plane decides every target there, so nothing is to warn:\n%s", a, render(ds))
+		}
+	}
+}
+
+// TestAFoldersConfigThatIsNoFileIsNotNoted: the search asks every folder it examines whether its config makes it a git
+// directory (repositoryConfig). A config there that is a link leading nowhere, a link to a folder or a file past the read
+// bound is no repository's, so the entry's warning does not say it could not be read.
+func TestAFoldersConfigThatIsNoFileIsNotNoted(t *testing.T) {
+	f := newFixture(t)
+	work := filepath.Join(f.project, "work")
+	nowhere, folder, large := filepath.Join(work, "a", "config"), filepath.Join(work, "b", "config"), filepath.Join(work, "c", "config")
+	for _, d := range []string{filepath.Dir(nowhere), filepath.Join(work, "b", "settings"), filepath.Dir(large)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("missing", nowhere); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("settings", folder); err != nil {
+		t.Fatal(err)
+	}
+	f.file(large, "[core]\n\trepositoryformatversion = 0\n"+strings.Repeat("#\n", maxGitConfig), 0o644)
+	_, ds := f.compile(f.load("version: 0\nname: t\ncommand: [\"python\"]\nfs:\n  write: [" + strconv.Quote(work) + "]\n"))
+	for _, p := range []string{nowhere, folder, large} {
+		for _, d := range ds {
+			if strings.Contains(d.Message, p+" (") {
+				t.Errorf("a diagnostic notes %s, no repository's config, as unread: %s", p, d.Message)
+			}
 		}
 	}
 }

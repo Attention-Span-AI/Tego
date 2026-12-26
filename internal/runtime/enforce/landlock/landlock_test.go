@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package landlock
 
@@ -314,15 +314,22 @@ func TestPrepareCancelled(t *testing.T) {
 	fake := &fakeSyscalls{abi: 7}
 	b := New(Options{syscalls: fake})
 	rt := &agent.RuleTable{FS: []agent.FSRule{fsRule(agent.FSDenyRead, filepath.Join(root, "many", "secret"))}}
-	_, err = b.Prepare(ctx2, rt, Run{})
-	if !errors.Is(err, context.Canceled) {
+	h, err = b.Prepare(ctx2, rt, Run{})
+	if !errors.Is(err, context.Canceled) || h != nil {
 		t.Errorf("mid-walk cancel: %v", err)
 	}
 	if want := fmt.Sprintf("cancelled after %d entries", ctxCheckEvery); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("mid-walk cancel: %v, want it seen inside the walk (%q)", err, want)
 	}
-	if len(fake.created) != 0 {
-		t.Errorf("a cancelled Prepare created %d rulesets, want none (I1: all or nothing)", len(fake.created))
+	// I1, all or nothing: the walk had begun a ruleset (each sibling's rule goes in as it is listed), no Handle came
+	// back with it, and it is closed with every other descriptor.
+	if len(fake.created) != 1 {
+		t.Errorf("the walk began %d rulesets before it was cancelled, want 1", len(fake.created))
+	}
+	for fd := range fake.rulesets {
+		if err := fake.ProbeRuleset(fd); errors.Is(err, unix.ENOMSG) {
+			t.Errorf("a cancelled Prepare left its ruleset open at %d", fd)
+		}
 	}
 	if after := openFDs(t); after != before {
 		t.Errorf("fd leak after mid-walk cancel: %d -> %d", before, after)
@@ -333,11 +340,12 @@ func TestPrepareCancelled(t *testing.T) {
 // open that would meet EMFILE, and every fd opened so far is closed exactly once.
 func TestPrepareFDExhaustion(t *testing.T) {
 	root := tempDir(t)
-	names := make([]string, 0, 64)
+	rt := &agent.RuleTable{}
 	for i := 0; i < 64; i++ {
-		names = append(names, filepath.Join("d", "s"+string(rune('a'+i%26))+string(rune('a'+i/26))))
+		name := "s" + string(rune('a'+i%26)) + string(rune('a'+i/26))
+		mkTree(t, root, name)
+		rt.FS = append(rt.FS, fsRule(agent.FSWatch, filepath.Join(root, name)))
 	}
-	mkTree(t, root, append(names, "d/secret")...)
 	var lim unix.Rlimit
 	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &lim); err != nil {
 		t.Fatal(err)
@@ -353,7 +361,6 @@ func TestPrepareFDExhaustion(t *testing.T) {
 	prev := readFDBudget
 	readFDBudget = currentFDBudget
 	t.Cleanup(func() { readFDBudget = prev })
-	rt := &agent.RuleTable{FS: []agent.FSRule{fsRule(agent.FSDenyRead, filepath.Join(root, "d", "secret"))}}
 	err := prepareErr(t, 7, rt, nil)
 	var capErr *FDCapError
 	if !errors.Is(err, ErrFDExhausted) || !errors.As(err, &capErr) || errors.Is(err, unix.EMFILE) {
@@ -392,7 +399,7 @@ func TestListDirFDExhaustionNamesTheCount(t *testing.T) {
 	if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &low); err != nil {
 		t.Skipf("setrlimit: %v", err)
 	}
-	_, err = listDir(pathFD, "/held/dir", 7)
+	err = listDir(pathFD, "/held/dir", 7, func(string) error { return nil })
 	_ = unix.Setrlimit(unix.RLIMIT_NOFILE, &lim)
 	if !errors.Is(err, ErrFDExhausted) || !errors.Is(err, unix.EMFILE) || err == nil ||
 		!strings.Contains(err.Error(), "7 fds held when listing \"/held/dir\"") {

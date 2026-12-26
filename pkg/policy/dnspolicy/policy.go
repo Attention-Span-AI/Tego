@@ -1,10 +1,12 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package dnspolicy holds the broker's immutable, bounded query admission model.
 package dnspolicy
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -104,6 +106,33 @@ func (p *Policy) Match(raw string, typ uint16) (string, bool) {
 		return "unmatched", false
 	}
 	return "net.dns.allow[" + strconv.Itoa(first) + "]", true
+}
+
+// Grant is what a policy answers: queries of one of Types about one of Names, a name beneath one of Beneath (not that
+// name itself), or any name when Every is set. Each list is sorted, and names and types are in their one spelling.
+type Grant struct {
+	Every                 bool
+	Names, Beneath, Types []string
+}
+
+// Grant is the policy as Match reads it, copied, for a comparison of two policies.
+func (p *Policy) Grant() Grant {
+	g := Grant{Every: p.unrestricted, Names: slices.Sorted(maps.Keys(p.exact)), Beneath: slices.Sorted(maps.Keys(p.suffix))}
+	for typ := range p.types {
+		g.Types = append(g.Types, typeName(typ))
+	}
+	slices.Sort(g.Types)
+	return g
+}
+
+// typeName is the inverse of Type.
+func typeName(typ uint16) string {
+	for name, v := range typeNames {
+		if v == typ {
+			return name
+		}
+	}
+	return "TYPE" + strconv.Itoa(int(typ))
 }
 
 var typeNames = map[string]uint16{

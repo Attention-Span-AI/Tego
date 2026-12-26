@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# The boundary the Pi end-to-end runs are held to (README.md). run.sh fills in the @...@ names and writes the result
+# beside the run; this file is a template.
+version: 0
+name: reason-pi-e2e
+command: ["pi"]
+tier: landlock
+# The run's command is pi, so tego provisions its extension (ADR 0181): a file in the run's runtime directory, passed
+# with -e. Named here so that a run which cannot provision it says so at run_start.
+harness: pi
+# Every model request goes to ONE place, the local model stub, through tego's forwarder: tego listens on 127.0.0.1,
+# the extension points Pi's anthropic provider at that listener (Pi reads no ANTHROPIC_BASE_URL), and tego speaks TLS
+# to the stub, trusting its self-made certificate through SSL_CERT_FILE in tego's own environment. No entry names an
+# Anthropic address: were the route not taken, the request would be refused and the scenario would fail.
+models:
+  - { provider: anthropic, host: "127.0.0.1", port: @STUB_PORT@ }
+capture: forwarder
+record: full
+fs:
+  write:
+    # The whole workspace, so that the built-in protected set holds the workspace's .pi (scenario x), and Pi's own
+    # folder inside it (PI_CODING_AGENT_DIR below); /dev/null and /dev/tty are the shell's and the interface's plumbing.
+    - "./"
+    - "/dev/null"
+    - "/dev/tty"
+exec:
+  # A command pattern: `git push` never runs (scenario c).
+  deny: ["git push"]
+net:
+  # Nothing is reached directly: the forwarder's listener is the one route to the model and is admitted by the run.
+  allow: []
+  dns:
+    mode: "off"
+env:
+  # ANTHROPIC_API_KEY is an obvious dummy; the stub does not look at it.
+  pass: ["PATH", "HOME", "LANG", "TERM", "COLORTERM", "ANTHROPIC_API_KEY"]
+  set:
+    # Pi's settings, sessions and saved sign-ins stay in the workspace, not in ~/.pi/agent.
+    PI_CODING_AGENT_DIR: "@W@/.pi-state"
+    # No version check, catalog refresh or download of search tools: each would be a connection the contract refuses.
+    PI_OFFLINE: "1"
+    TMPDIR: "@W@/.pi-state/tmp"
+limits:
+  pids: 512
+  memory: 4GiB
+  wall: 10m

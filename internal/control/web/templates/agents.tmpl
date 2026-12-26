@@ -1,4 +1,4 @@
-{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{/* SPDX-License-Identifier: AGPL-3.0-only */}}
 {{/* The Agents page (agents.go): one row per recorded run and one row per program a scan saw, over the data layer's
      answer (internal/control/agents). It states what that answer states and never more: a stage is shown as reached
      only where the data established it for the named run, and a scan observation never ticks a stage. Three live
@@ -35,18 +35,18 @@
 {{else}}{{if $.Tour}}<h2>{{else}}<h1>{{end}}Agents{{if $.Tour}}</h2>{{else}}</h1>{{end}}
 <p class="lede">Each row is a run Tego recorded or a program your last scan found. {{template "agf" .V.Privacy}}.</p>{{end}}
 </div></div>
-{{if .V.Next.Built}}<section class="banner ag-next" aria-label="Next step">{{template "i" "i-chevron-right"}}<div class="grow"><p>{{template "agf" .V.Next.Text}}</p>{{if .V.Next.Placeholder}}<div class="cli cli-wrap"><code translate="no">{{template "agf" .V.Next.Command}}</code></div><p class="soft">Fill in the parts in angle brackets before you run this.</p>{{else}}{{template "ag-copy" (agCopy "ag-next-cmd" .V.Next.Command "the next command")}}{{end}}</div></section>{{end}}
-{{if .V.DiscoveryNotice}}<section class="banner banner-warn" id="ag-store" role="status">{{template "i" "i-triangle-alert"}}<div class="grow"><p>{{template "agf" .V.DiscoveryNotice}}</p></div></section>{{end}}
+{{if and .V.Next.Built (not .V.GuideDone)}}<section class="banner ag-next" aria-label="Next step">{{template "i" "i-chevron-right"}}<div class="grow"><p>{{template "agf" (agentsNext .V.Next)}}</p>{{if .V.Next.Placeholder}}<div class="cli cli-wrap"><code translate="no">{{template "agf" .V.Next.Command}}</code></div><p class="soft">Fill in the parts in angle brackets before you run this.</p>{{else}}{{template "ag-copy" (agCopy "ag-next-cmd" .V.Next.Command "the next command")}}{{end}}</div></section>{{end}}
+{{if .V.DiscoveryNotice}}<section class="banner banner-warn" id="ag-store" role="status">{{template "i" "i-triangle-alert"}}<div class="grow"><p class="desktop-only">{{template "agf" .V.DiscoveryNotice}}</p><details class="phone-only"><summary>The list of remembered programs may be out of date</summary><p>{{template "agf" .V.DiscoveryNotice}}</p></details></div></section>{{end}}
 {{if not .One}}<section class="panel ag-scan" aria-labelledby="h-ag-scan"><div class="panel-head"><h2 id="h-ag-scan">Saved scan</h2><span class="b {{agentScanClass .V.ScanStatus}}">{{agentScanWord .V.ScanStatus}}</span></div>
 <div class="panel-body stack-sm"><p>{{template "agf" .V.ScanNotice}}</p>
-{{if .V.ScanLabel}}<p class="soft">Scanned at {{template "agt" .V.ScanFinished}} ({{template "aga" .V.ScanAge}}). {{template "agf" .V.ScanLabel}}</p>{{end}}
+{{if .V.ScanLabel}}<p class="soft">Scanned at {{template "agt" .V.ScanFinished}} ({{template "aga" (lower .V.ScanAge)}}). {{template "agf" .V.ScanLabel}}</p>{{end}}
 <p class="ag-scan-act"><span class="lbl">Scan again, then refresh this page</span></p>{{template "ag-copy" (agCopy "ag-scan-cmd" .V.RefreshCommand "the scan command")}}
 <p class="soft">{{template "agf" .V.RefreshInstruction}}</p><p><a class="btn" href="/agents">{{template "i" "i-rotate-cw"}}Refresh saved result</a></p></div></section>{{end}}
 {{end}}{{end}}
 
 {{define "r-ag-main"}}{{with .Data}}{{with .One}}{{template "ag-detail" (agDetail . $.CSRF)}}{{else}}
-<section class="panel" aria-labelledby="h-ag-list"><div class="panel-head"><h2 id="h-ag-list">Agents</h2><span class="soft">{{template "agn" .Recorded}} recorded {{plural .Recorded "run" "runs"}} · {{template "agn" .Seen}} seen by scan</span></div>
-{{if .Rows}}<ol class="ag-rows" role="list">{{range .Rows}}<li class="ag-row ag-{{.Kind}}" data-k="{{.ID}}"><a class="ag-link" href="{{.URL}}"><span class="ag-nm">{{template "agf" .Name}}</span><span class="b ag-stage {{if eq .Kind "run"}}b-neutral{{else}}b-outside{{end}}">{{template "agf" .Stage}}</span><span class="ag-when soft">{{template "aga" .Age}}</span>
+<section class="panel" aria-labelledby="h-ag-list"><div class="panel-head"><h2 id="h-ag-list">Recorded and seen</h2><span class="soft">{{template "agn" .Recorded}} recorded {{plural .Recorded "run" "runs"}} · {{template "agn" .Seen}} seen by scan</span></div>
+{{if .Rows}}<ol class="ag-rows" role="list">{{range .Rows}}<li class="ag-row ag-{{.Kind}}" data-k="{{.ID}}"><a class="ag-link" href="{{.URL}}"><span class="ag-nm">{{template "agf" .Name}}</span>{{with agentSub .Agent}}<span class="ag-sub soft">{{template "agf" .}}</span>{{end}}<span class="b ag-stage {{if eq .Kind "run"}}b-neutral{{else}}b-outside{{end}}">{{template "agf" .Stage}}</span><span class="ag-when soft">{{template "aga" .Age}}</span>
 {{if .RefusalsKnown}}<span class="ag-ref">{{template "ag-refused" .}}</span>{{end}}
 <span class="ag-id">{{if .Agent.Command}}{{template "agf" .Agent.Command}}{{else}}command not known{{end}}{{if .Agent.Folder}} · {{template "agf" .Agent.Folder}}{{end}}</span>
 {{if eq .Kind "run"}}<ol class="ag-strip" role="list" aria-label="Stages reached by this named run">{{range .Ticks}}<li{{if .On}} class="on"{{end}}><span class="ag-pip" aria-hidden="true"></span>{{.Label}}<span class="sr">{{if .On}}: reached{{else}}: not shown{{end}}</span></li>{{end}}</ol>{{end}}

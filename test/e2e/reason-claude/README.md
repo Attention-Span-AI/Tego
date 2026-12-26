@@ -165,6 +165,7 @@ depends on when it lands), must equal `testdata/next-request.golden`. The real b
 `claude` (scripts `testdata/fakeclaude-<s>.json`) under the same contract and stub scripts, and holds it to the same
 checks and the same golden, so that drift between the stand-in and the real binary shows; it also finds every
 refusal of the run in the next request as `reason.Text` renders the ledger line.
+The twin also runs scenario g, which the real binary has not run (no golden, no `run.sh` scenario): a refused Write as the run's last call, with no turn after it, so the model's last request must carry both of its refusals, the open and the unlink.
 `RESULTS.md` is a run's output, passed through `scripts/scrub-capture.sh`, which exits 1 when the home, the user name
 or the host name is still in it anywhere (in any case, inside a longer word too).
 

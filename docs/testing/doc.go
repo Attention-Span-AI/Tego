@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package testingrecipes keeps executable guest acceptance recipes and their host
 // checks. Host checks validate fixture behavior without mounting or running Tego.

@@ -1,5 +1,5 @@
 {
-  "SPDX-License-Identifier": "Apache-2.0",
+  "SPDX-License-Identifier": "AGPL-3.0-only",
   "about": "Every number a dashboard page shows: its page, label, source and what it shows when that source is incomplete (numbers.go, docs/DASHBOARD.md). The vault layer registers the Vault page's rows itself.",
   "rows": [
     {
@@ -225,6 +225,13 @@
       "label": "remaining",
       "source": "remaining",
       "incomplete": "at least N if runs omitted; could not read on reader failure; live-index failures qualify only the running, waiting or status-dependent source"
+    },
+    {
+      "page": "runs",
+      "id": "runs.room",
+      "label": "disk the runs take",
+      "source": "exact",
+      "incomplete": "at least N when a run could not be counted; no line before the first count or below 5 GiB"
     },
     {
       "page": "runs",
@@ -1177,6 +1184,13 @@
     },
     {
       "page": "run",
+      "id": "run.receipt-standing",
+      "label": "receipt standing",
+      "source": "exact",
+      "incomplete": "exact for the complete receipt aggregate or explicitly named list, formatting or duration scope"
+    },
+    {
+      "page": "run",
       "id": "run.receipt-timed-out",
       "label": "receipt timed out",
       "source": "exact",
@@ -1612,34 +1626,6 @@
       "incomplete": "exact for the complete named source; retained-only absence with the reason for incomplete sources; could not read on reader failure"
     },
     {
-      "id": "routes.runs",
-      "page": "routes",
-      "label": "routes.runs",
-      "source": "metadata",
-      "incomplete": "exact for the complete named source; retained-only absence with the reason for incomplete sources; could not read on reader failure"
-    },
-    {
-      "id": "routes.requests",
-      "page": "routes",
-      "label": "routes.requests",
-      "source": "exact",
-      "incomplete": "exact for the complete named source; retained-only absence with the reason for incomplete sources; could not read on reader failure"
-    },
-    {
-      "id": "routes.declared",
-      "page": "routes",
-      "label": "routes.declared",
-      "source": "exact",
-      "incomplete": "exact for the complete named source; retained-only absence with the reason for incomplete sources; could not read on reader failure"
-    },
-    {
-      "id": "routes.changes",
-      "page": "routes",
-      "label": "routes.changes",
-      "source": "exact",
-      "incomplete": "exact for the complete named source; retained-only absence with the reason for incomplete sources; could not read on reader failure"
-    },
-    {
       "id": "editor.retired-written",
       "page": "editor",
       "label": "editor.retired-written",
@@ -2039,6 +2025,11 @@
       "element": "run.tmpl:38 data-number-exclude"
     },
     {
+      "id": "run.day",
+      "element": "run.tmpl run summary: the day the run started, in words, in its time element",
+      "reason": "The calendar day of the run's start (a date), not an event quantity."
+    },
+    {
       "id": "run.clock-5",
       "reason": "Clock time or age of one recorded event, not an event quantity.",
       "element": "run.tmpl:40 data-number-exclude"
@@ -2192,6 +2183,16 @@
       "id": "approvals.clock-9",
       "reason": "Clock time or age of one recorded event, not an event quantity.",
       "element": "approvals.tmpl:40 data-number-exclude"
+    },
+    {
+      "id": "run.row-clock",
+      "element": "run.tmpl phone row of a timeline line: the clock time in its time element, beside the line's number",
+      "reason": "Clock time of one recorded event, not an event quantity."
+    },
+    {
+      "id": "highlights.row-clock",
+      "element": "highlights.tmpl phone row of a group: the clock time in its time element, beside the first line's number",
+      "reason": "Clock time of one recorded event, not an event quantity."
     },
     {
       "id": "highlights.clock-1",
@@ -2382,6 +2383,11 @@
       "id": "run.fact-26",
       "element": "run.tmpl:161 data-number-exclude",
       "reason": "The exact target, command, rule text or source location of one record; digits are part of that identity."
+    },
+    {
+      "id": "run.dev-shell-lines",
+      "element": "run.tmpl:163 data-number-exclude",
+      "reason": "A sentence about the files a dev shell is made from, with the exact folder, file names, commands and the cut of the record's list; digits are part of that text."
     },
     {
       "id": "run.fact-28",
@@ -3074,19 +3080,14 @@
       "reason": "The identity or exact field of one record, contract, machine or person. Digits belong to that named value, not an aggregate count."
     },
     {
-      "id": "rules.identity-1",
-      "element": "rules.tmpl:17 data-number-exclude-aria-label",
-      "reason": "An identity, query/configuration example, record position, or clock time in the shown attribute; it is not an aggregate tally."
-    },
-    {
       "id": "rules.identity-2",
       "element": "rules.tmpl:63 data-number-exclude-title",
       "reason": "An identity, query/configuration example, record position, or clock time in the shown attribute; it is not an aggregate tally."
     },
     {
       "id": "rules.identity-8",
-      "element": "rules.tmpl:102 data-number-exclude-aria-label",
-      "reason": "An identity, query/configuration example, record position, or clock time in the shown attribute; it is not an aggregate tally."
+      "element": "rules.tmpl row-words: the sentence of a rule or of a live block after the words its phone row shows (visually hidden)",
+      "reason": "The rule's or the block's own sentence and time limit: a path, program, host, port or clock time whose digits are part of its identity; it is not an aggregate tally."
     },
     {
       "id": "rules.identity-10",
@@ -3379,41 +3380,6 @@
       "reason": "One static glossary definition. Digits describe named protection tiers; absence phrases define watch mode and chain verification rather than asserting an event count."
     },
     {
-      "id": "routes.run",
-      "element": "model-routes.tmpl:15 data-number-exclude",
-      "reason": "One selected run identifier."
-    },
-    {
-      "id": "routes.endpoint",
-      "element": "model-routes.tmpl:19 data-number-exclude",
-      "reason": "One endpoint authority, including its port."
-    },
-    {
-      "id": "routes.backend",
-      "element": "model-routes.tmpl:20 data-number-exclude",
-      "reason": "One current backend authority, including its port."
-    },
-    {
-      "id": "routes.endpoint-label",
-      "element": "model-routes.tmpl:22 data-number-exclude-aria-label",
-      "reason": "The endpoint authority labelling this route choice list."
-    },
-    {
-      "id": "routes.authority",
-      "element": "model-routes.tmpl:25 data-number-exclude",
-      "reason": "One declared route backend authority."
-    },
-    {
-      "id": "routes.history-backend",
-      "element": "model-routes.tmpl:32 data-number-exclude",
-      "reason": "One recorded route-change authority."
-    },
-    {
-      "id": "routes.history-by",
-      "element": "model-routes.tmpl:32 data-number-exclude",
-      "reason": "One recorded route-change operator and timestamp."
-    },
-    {
       "id": "compare.selection-error",
       "element": "compare.tmpl:22 data-number-exclude",
       "reason": "An error identifying the selected missing run or explaining the fixed two-run selection requirement."
@@ -3519,6 +3485,11 @@
       "reason": "The compile or live-block terminal command, with one run identity and target."
     },
     {
+      "id": "rules.family-words",
+      "element": "rules-parts.tmpl:38 data-number-exclude-text",
+      "reason": "What a change allows more and no longer allows, by name (programs, paths, hosts), with how many more a complete comparison found."
+    },
+    {
       "id": "editor.now-run",
       "element": "rules-parts.tmpl:13 data-number-exclude",
       "reason": "One running run identifier in the Also apply now control."
@@ -3570,13 +3541,68 @@
     },
     {
       "id": "event.previous",
-      "element": "event.tmpl:13 data-number-exclude",
+      "element": "event.tmpl:13 data-number-exclude-aria-label",
       "reason": "The previous line’s sequence identifier."
     },
     {
       "id": "event.next",
-      "element": "event.tmpl:13 data-number-exclude",
+      "element": "event.tmpl:13 data-number-exclude-aria-label",
       "reason": "The next line’s sequence identifier."
+    },
+    {
+      "id": "event.previous-title",
+      "element": "event.tmpl:13 data-number-exclude-title",
+      "reason": "The previous line’s sequence identifier, in the button's title."
+    },
+    {
+      "id": "event.next-title",
+      "element": "event.tmpl:13 data-number-exclude-title",
+      "reason": "The next line’s sequence identifier, in the button's title."
+    },
+    {
+      "id": "logs.row-target",
+      "element": "logs.tmpl phone row's target line",
+      "reason": "What the line acts on, cut in the middle for a phone: a path, host or command whose digits are part of its identity, not a count."
+    },
+    {
+      "id": "approvals.answer-what",
+      "element": "approvals.tmpl phone row of an answered request, the line that says what was asked",
+      "reason": "What the agent asked to do and to what: a path, host or command whose digits are part of its identity, not a count."
+    },
+    {
+      "id": "rules.row-entry",
+      "element": "rules.tmpl rule-entry: the entry under a rule row's category on a phone",
+      "reason": "The rule's own entry (a path, a program, a host and port): its digits are part of the entry, not a count."
+    },
+    {
+      "id": "logs.group-target",
+      "element": "logs.tmpl phone row of a group of lines, the target line",
+      "reason": "What the group's lines acted on: a path, host or command whose digits are part of its identity, not a count."
+    },
+    {
+      "id": "logs.group-rule",
+      "element": "logs.tmpl phone row of a group of lines, the rule line",
+      "reason": "The rule that decided the group's lines, in words; a path or port in it is part of the rule's identity, not a count."
+    },
+    {
+      "id": "logs.row-action",
+      "element": "logs.tmpl phone row's action line, for a line that names no target",
+      "reason": "What the line did, in the timeline's words; a malformed line's own words may hold digits, which are part of its text, not a count."
+    },
+    {
+      "id": "detections.row-action",
+      "element": "detections.tmpl phone row's action line",
+      "reason": "What was noticed: the action and the host, program or path it was aimed at, whose digits are part of its identity, not a count."
+    },
+    {
+      "id": "highlights.group-target",
+      "element": "highlights.tmpl refusal group's phone row, the target line",
+      "reason": "What the group's refused actions were aimed at: a host, a program or a path whose digits are part of its identity, not a count."
+    },
+    {
+      "id": "logs.row-target-full",
+      "element": "logs.tmpl phone row's whole target for assistive technology",
+      "reason": "What the line acts on, whole: a path, host or command whose digits are part of its identity, not a count."
     },
     {
       "id": "event.command",
@@ -3727,36 +3753,6 @@
       "id": "mcp.preview-run",
       "element": "mcp-preview.tmpl:13 data-number-exclude",
       "reason": "One selected run identifier."
-    },
-    {
-      "id": "routes.preview-endpoint",
-      "element": "model-routes-preview.tmpl:9 data-number-exclude",
-      "reason": "One model endpoint authority."
-    },
-    {
-      "id": "routes.preview-from",
-      "element": "model-routes-preview.tmpl:10 data-number-exclude",
-      "reason": "The route’s current authority."
-    },
-    {
-      "id": "routes.preview-to",
-      "element": "model-routes-preview.tmpl:11 data-number-exclude",
-      "reason": "The proposed backend authority."
-    },
-    {
-      "id": "routes.preview-run",
-      "element": "model-routes-preview.tmpl:12 data-number-exclude",
-      "reason": "One run identifier."
-    },
-    {
-      "id": "routes.preview-request-endpoint",
-      "element": "model-routes-preview.tmpl:16 data-number-exclude",
-      "reason": "The endpoint whose requests are being moved."
-    },
-    {
-      "id": "routes.preview-request-backend",
-      "element": "model-routes-preview.tmpl:16 data-number-exclude",
-      "reason": "The proposed backend authority receiving requests."
     },
     {
       "id": "run.unused-error",
@@ -4244,6 +4240,36 @@
       "reason": "The request sentence with its target cut in the middle; its digits are part of the target's identity, not a count."
     },
     {
+      "id": "layout.banner-approve",
+      "element": "layout.tmpl banner Allow once name",
+      "reason": "The accessible name of the banner's Allow once carries the request's whole sentence, whose digits are part of the target's identity, not a count."
+    },
+    {
+      "id": "layout.banner-deny",
+      "element": "layout.tmpl banner Deny name",
+      "reason": "The accessible name of the banner's Deny carries the request's whole sentence, whose digits are part of the target's identity, not a count."
+    },
+    {
+      "id": "layout.banner-full-approve",
+      "element": "layout.tmpl full banner Allow once name",
+      "reason": "The accessible name of a full banner row's Allow once carries the request's whole sentence, whose digits are part of the target's identity, not a count."
+    },
+    {
+      "id": "layout.banner-full-deny",
+      "element": "layout.tmpl full banner Deny name",
+      "reason": "The accessible name of a full banner row's Deny carries the request's whole sentence, whose digits are part of the target's identity, not a count."
+    },
+    {
+      "id": "approvals.row-approve",
+      "element": "approvals.tmpl waiting queue row Allow once name",
+      "reason": "The accessible name of a queue row's Allow once carries the request's whole sentence, whose digits are part of the target's identity, not a count."
+    },
+    {
+      "id": "approvals.row-deny",
+      "element": "approvals.tmpl waiting queue row Deny name",
+      "reason": "The accessible name of a queue row's Deny carries the request's whole sentence, whose digits are part of the target's identity, not a count."
+    },
+    {
       "id": "layout.review-request",
       "element": "layout.tmpl ask-review data-number-exclude-aria-label",
       "reason": "Review request's accessible name: the whole request sentence; its digits are a port, address or path, not a count."
@@ -4359,6 +4385,21 @@
       "reason": "The name of the blank starting point, not an absence claim about the record."
     },
     {
+      "id": "rules-new.lost-answer",
+      "element": "rules-new.tmpl:19 data-number-exclude",
+      "reason": "What is known of one new contract whose answer was lost, from its own file; not a count read from the record."
+    },
+    {
+      "id": "rules-new.lost-yaml",
+      "element": "rules-new.tmpl:20 data-number-exclude",
+      "reason": "The exact contract YAML that was to be saved. Digits are configuration values, not claims about retained events."
+    },
+    {
+      "id": "rules-saved.lost-answer",
+      "element": "rules-saved.tmpl:9 data-number-exclude",
+      "reason": "What is known of one save or undo whose answer was lost, from the contract file and its history; not a count read from the record."
+    },
+    {
       "id": "editor.draft-empty",
       "element": "rules-new.tmpl:45 data-number-exclude",
       "reason": "States that the unsaved draft lists no grants beyond its fields; the draft is the form itself, not a count read from the record."
@@ -4387,6 +4428,11 @@
       "id": "editor.hidden-yaml",
       "element": "rules-change.tmpl:34 data-number-exclude",
       "reason": "The exact contract YAML the Simple view carries to Check and Save. Digits are configuration values, not claims about retained events."
+    },
+    {
+      "id": "editor.compile-note",
+      "element": "rules-parts.tmpl:39 data-number-exclude",
+      "reason": "A note or warning the compile gave, as tego rules check prints it: names a file, a program and a count of names, not a claim about retained events."
     },
     {
       "id": "editor.yaml-preview",
@@ -4482,6 +4528,26 @@
       "id": "logs.literal-13",
       "element": "logs.tmpl:114 data-number-exclude",
       "reason": "The explanation of a literal query-syntax example (the model-step term); it names the lines tied to a step or to none, and states no count."
+    },
+    {
+      "id": "approvals.standing-agent",
+      "reason": "The agent name and run identifier above one run's standing answers.",
+      "element": "approvals.tmpl:19 data-number-exclude"
+    },
+    {
+      "id": "approvals.standing-row",
+      "reason": "What one standing answer allows or refuses and its exact target.",
+      "element": "approvals.tmpl:19 data-number-exclude"
+    },
+    {
+      "id": "approvals.standing-given",
+      "reason": "The run an answer was given in and the dates it is kept from and until.",
+      "element": "approvals.tmpl:19 data-number-exclude"
+    },
+    {
+      "id": "approvals.standing-more",
+      "reason": "The count of standing answers the list could not hold, which the page does not total.",
+      "element": "approvals.tmpl:21 data-number-exclude"
     }
   ]
 }

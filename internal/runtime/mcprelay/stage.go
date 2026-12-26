@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package mcprelay
 
@@ -24,7 +24,7 @@ func (s *Service) prepareStage(shim admission, stage StageRequest) bool {
 	defer s.mu.Unlock()
 	p, ok := s.pending[shim.pid]
 	if !ok || p.shim != shim || p.stage != nil || p.child != nil || s.stopped ||
-		!slices.Equal(stage.Argv[3:], s.servers[p.server].Command) {
+		stage.Argv[2] != s.programs[p.server].prog.Path || !slices.Equal(stage.Argv[3:], s.serverArgv(p.server)) {
 		return false
 	}
 	stage.Argv = slices.Clone(stage.Argv)
@@ -46,8 +46,8 @@ func (s *Service) StageRule() string {
 // Stage vouches for one internal exec while the supervisor holds it. The resolved image must be this launcher's,
 // the whole vector must be the prepared one, and fd 3 must be the fresh socket the admitted shim still holds.
 // Pinning that live child here binds the grant to its pidfd, not merely to the shim's parent PID. A subsequent
-// Child frame must confirm this same identity before it may consume the server start. C50 attach authority is
-// unchanged: an attacker allowed to copy these descriptors or alter the shim can still bypass the relay.
+// Child frame must confirm this same identity before it may consume the server start. No process of the run can copy
+// these descriptors or attach to the shim: the run's filter refuses both (ADR 0126, amendment 2026-12-21).
 func (s *Service) Stage(pid int, dev, ino uint64, argv []string) string {
 	var own unix.Stat_t
 	if unix.Stat("/proc/self/exe", &own) != nil || dev != own.Dev || ino != own.Ino {

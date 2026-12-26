@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package source
 
@@ -45,6 +45,21 @@ type LoopbackSource interface {
 	Endpoints() []netip.AddrPort
 }
 
+// ModelListener is where a capture source serves one models[] entry.
+type ModelListener struct {
+	Model agent.ModelEndpoint
+	// URL is the listener's plaintext origin, with no path.
+	URL string
+}
+
+// ModelSource is a LoopbackSource that serves the contract's models[] entries, one listener each. A harness that reads
+// no base-URL variable is pointed at them by its provision (harness.Run.Models).
+type ModelSource interface {
+	LoopbackSource
+	// ModelListeners are the listeners in the order the contract declared the entries.
+	ModelListeners() []ModelListener
+}
+
 // RunRef identifies the run for sources and the ledger.
 type RunRef struct {
 	ID    string
@@ -56,10 +71,32 @@ type RunRef struct {
 	// broker's socket is not here but in Dir (ask.SocketName).
 	RuntimeDir string
 	CgroupID   uint64
-	Contract   *agent.RuleTable
+	// CgroupPath is the run's cgroup directory as the launcher made it, "" when it is not known. It is a hint, checked
+	// against CgroupID by inode before it is used: a source that must find the directory by its id (the forwarder's peer
+	// admission) searches the cgroup tree only without it.
+	CgroupPath string
+	// AgentCgroupID and AgentCgroupPath are the cgroup that holds the agent and everything it starts: the agent's
+	// leaf of a launched run's scope (ADR 0161), the scope itself where the run has no leaves, and zero and "" where
+	// the run's maker did not say, which AgentRoot reads as the scope. A source that lists or tests the agent's
+	// processes reads this one: the open deputy, beside it in the scope's other leaf, is no process of the agent.
+	AgentCgroupID   uint64
+	AgentCgroupPath string
+	// LeafCgroupIDs are the ids of the scope's leaves. The kernel stamps a task's own cgroup id on what it records, so
+	// a source that tells the run's chunks apart by cgroup id must take these as the run's besides CgroupID.
+	LeafCgroupIDs []uint64
+	Contract      *agent.RuleTable
 	// BlobBytes counts the bytes added to the run's blobs/ against record.max_run_bytes, for a source with a blob
 	// store of its own; nil when the run has no ledger writer.
 	BlobBytes *atomic.Int64
+}
+
+// AgentRoot is the id and directory of the cgroup that holds the agent's processes: the agent's leaf, or the run's
+// scope where there is none.
+func (r RunRef) AgentRoot() (id uint64, path string) {
+	if r.AgentCgroupID != 0 {
+		return r.AgentCgroupID, r.AgentCgroupPath
+	}
+	return r.CgroupID, r.CgroupPath
 }
 
 // Gap is one uncovered capability or capture path (spec/record/v1 gap payload).

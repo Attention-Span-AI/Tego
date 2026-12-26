@@ -548,3 +548,74 @@ AppArmor controls cover landlock and both root tiers; the additional policy regr
 Fresh checks supersede the zero-/proc-read budget; prior performance figures are historical.
 
 *Amended 2026-11-22: the snapshot at the root tiers.* Tiers cgroup and bpflsm install the Landlock ruleset tier landlock builds, with the same frozen enumeration (`run_start.deny_read_frozen` already named its directories there), so their handle (`cgroupHandle.DenyReadSnapshot`) now returns the composed ruleset's own `Snapshot.Refuses` as `supervisor.Options.DenyReadSnapshot`, and `snapshotRead` (a continued or held read-capable open) and the exec check answer as at tier landlock: the line is `refused`, `read-denied`, rule `deny-read-snapshot`, authority rule, written by the supervisor alone (the open is refused before it reaches a kernel hook, so the kernel recorder writes none). At a root tier whose kernel plane decides execs the supervisor used to hand an exec over before the snapshot was asked (`handOverExec`), so an exec of an image beneath a late name was continued, the ruleset refused it in file_open, and no line named it; the handover is now skipped for an image the snapshot refuses, so that exec takes `decideExec`'s refusal and writes the one `refused`, `read-denied`, `deny-read-snapshot` line. Fail closed: a handle whose ruleset froze directories (`DenyReadFrozen` lists some) but which hands no snapshot ends the run's start (`frozenWithoutSnapshot`); a records-only run needs none. Nothing is added to the record (minor 41). Not changed: where no read open is notified (`record: summary`, direct reads, which `reads_notified.why: kernel` names at a root tier) the kernel recorder's line stays the chain's, `observed` by `other` with errno 13, since its return is read after the fact and this snapshot is asked from the tree as it stands when asked. Proof: `TestIntegrationDenyReadSnapshotAtRootTiers`, as root in KVM guests on the host kernel (6.17) and fedora-7.0 (7.0.14), both boots (bpflsm only where bpf is in the boot LSM list), tiers cgroup and bpflsm, the fanotify fallback and the selected plane mode, with cells for `record: full`, held reads, `record: summary` with direct reads (the kernel recorder's line) and an exec of a late image, each red on the unfixed code first. Not proved: other kernel rows, arm64, a run nested inside another run's domain.
+
+*Amended 2026-12-22: what the enumeration costs the launcher.* **Before:** every name in every folder above an enforced
+target held a descriptor, an entry, its joined path and two index entries for the whole run, and the snapshot a name
+and an identity in maps: about 350 bytes and one descriptor each. The built-in rows make those folders the user's home,
+the folder that holds the ledger and everything above both: a ledger beneath a folder of 69,204 names cost the launcher
+24 MB (measured) and as many descriptors, and a run whose open-file limit was lower was refused by the descriptor
+budget (enforce-landlock E11, exit 125). **Now:** a
+folder is listed 256 names at a time; each sibling is opened, given its rule, checked to be still the file it was
+opened on (I12) and closed before the next, since the kernel reads the descriptor only during `landlock_add_rule` and
+the ruleset keeps its own reference on the inode. The snapshot keeps the identity of each inode granted, 16 bytes in a
+sorted slice; a name is kept only where the file system may renumber the file under it (an overlayfs, ADR 0010), the one
+question `Refuses` asks by name. A later stage that holds the same inode (an exec grant, a plane key, the run directory)
+opens it itself and adds its own rule, and the kernel unions the rights of the rules on one inode, where one rule
+carried the union before (`TestIntegrationLandlock`, `exec_listed_sibling`).
+**What stays held.** A descriptor also kept two things a rule needs, so a sibling that needs one of them keeps its
+descriptor for the run, as before, and counts against the budget:
+- *Its file system stays mounted.* A sibling another file system is mounted at (`/proc`, `/boot`, a data disk) is held.
+  An unmount takes the rules with it, and the same disk mounted again has the same numbers and no rule, so the kernel
+  would refuse reads the record calls allowed; ADR 0025 (5) rests on the same descriptors. The mount id decides, not the
+  device: a btrfs subvolume, and a file of an overlayfs whose layers lie on several file systems, have a device of their
+  own on the folder's own mount. A second mount of the folder's own file system is kept alive by the folder's descriptor.
+- *Its name leads to the same inode.* The rule is on the inode, the agent opens a name, and the kernel may drop the
+  name's directory entry once no descriptor holds it. Measured on Linux 6.17 in a guest, each name opened, given its
+  rule, closed, the caches dropped (`drop_caches`) and read from inside the domain: ext4, xfs, btrfs, tmpfs and ramfs
+  find the inode with the rule again, also after the file was written, given another link or a new mode; so does an
+  overlayfs for a folder and for a file with one link (layers on ext4, xfs, btrfs and tmpfs, each with `index` on, off,
+  and off with `metacopy`; on ext4 also with `nfs_export`, and with the upper layer on tmpfs). Two cases do not. A
+  writable overlayfs without an index gives a lower file with several links a new inode, and 9p mounted without its
+  cache or with `cache=mmap`, as WSL mounts the Windows drives (its mount options, not run there), gives every name one
+  at each lookup, so there every read beside a target was refused at once. With the descriptor held all of them read.
+  So the run lets go only of siblings on the file systems named here, holds an overlayfs's files with several links,
+  and holds every sibling on any other type (9p; NFS, FUSE, SMB, ZFS and the rest, not measured): a wide folder there
+  costs what it did. The type is the mount table's for the folder's mount id, since `statfs` passes on what a 9p server
+  says of its own disk (a share of an ext4 disk calls itself ext4); a mount the table does not list counts as unknown.
+  An overlayfs without an index, and 9p, also make an inode for each name of a file with several links, all with one
+  device and inode number. The run took the second name for the first and gave it no rule, so beside a target only one
+  name of the file was readable (it was so before this day too); each listed name on a type that is not let go now has a
+  rule and a descriptor of its own, unless the file is a target, whose other names still get none.
+
+**Why this is safe:** the rules and their rights are the same, `Refuses` answers the same questions
+from the same facts (`TestIntegrationSnapshotAgreesWithTheKernel`), and the time between a sibling's open and
+its check is shorter. Every failure left is a read refused, never one let through. One is known, measured the same way:
+on an overlayfs whose lower layer lies on a file system without file handles (9p), a listed file changed during the run
+gets a new inode once its entry is dropped (GAPS A17).
+**What a user must change:** nothing; a run refused only for the size of such a folder now starts.
+The budget still refuses a contract whose own entries, targets and the folders above them pass it. Not bounded: the 16
+bytes a name, and the kernel's own rule for each with the inode it keeps in the kernel's memory, which is the larger
+part; the open-file limit capped it before.
+Proof: `TestASiblingThatIsAMountStaysHeld`, `TestMountedAtAsksTheMountNotTheDevice`,
+`TestASiblingWhoseRuleNeedsItsDescriptorStaysHeld`, `TestEachNameOfALinkedFileHasItsOwnRule`, as root in a guest
+`TestRootASiblingKeepsItsRuleForTheRun`, and by hand `TestIntegrationSnapshotAgreesWithTheKernel` with its trees on a 9p
+share, where a build that holds nothing disagrees with the kernel on hundreds of paths.
+
+*Amended 2026-12-25: a file the rules hide keeps a name they hide.* **Before:** a run that holds its reads refused a
+target by its identity, so another name did not make it readable in that run; the move itself was allowed, and the next
+run of the same rules, which knows the file only by its name, read it. The first screen says the agent never reads the
+project's `.env` files, and a person does not read that as "in this run". **Now:** at tier landlock, where the run holds
+its reads, the supervisor refuses a rename, an exchange or a hard link that gives a file the floor refuses (D3 (a), (c))
+a name it does not (`heldMove`, `decide.FSIndex.HeldMoveRefused`; supervisor R15d), under the rule that hides the file
+and the reason tier cgroup uses, and `Evaluate` answers the same. `mv .env .env.local` stays allowed: both names are
+hidden. **Folders:** a folder that lies in a hidden one may not leave it, and one with a declared entry beneath it may
+not be renamed, since the entry names the place. One with a `.env` beneath it moves freely where the built-in names
+follow it, and not where they stop (ADR 0043 D5). Unlike at the root tiers, D5 is asked only of a folder in which the
+compile saw such a file: refusing every folder that takes the name `target` or moves beneath `node_modules` would
+stop cargo's first build and pip's staging at the level most people run. **What remains:** best effort on the copied
+names, as `fs.deny_write` is there; a hidden file made in a folder since the run started moves with the folder, since no
+move scans a tree. **What a user must change:** nothing; an agent that renamed or linked such a file is now refused, and
+`fs.reads: direct` turns this off with the held reads. Tiers cgroup and bpflsm answer as before. Proof:
+`TestAHiddenFileKeepsItsName` (the loop, `Evaluate` and the `Evaluator` over one table of moves, and none refused under
+`direct`), `TestAHiddenFileKeepsItsNameBySpelling`, `TestAHiddenFileMoveFailsClosed`, `TestAHiddenFileMoveOnPinnedEnds`,
+the conformance cells of `fs.yaml`, and `TestIntegrationAHiddenFileKeepsItsName` through the real binary on 6.17.

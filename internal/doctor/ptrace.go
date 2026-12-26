@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package doctor
 
@@ -10,6 +10,9 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/attention-span-ai/tego/internal/platform/nixos"
+	"github.com/attention-span-ai/tego/internal/platform/sys"
 )
 
 // yamaScopePath is Yama's sysctl. An absent file means the kernel was built without
@@ -61,10 +64,53 @@ type PtraceState struct {
 	Fix string `json:"fix,omitempty"`
 }
 
-// probePtrace reads Yama's scope and decides what it means for the supervisor. It never fails: an
+// getfdOfSelf asks pidfd_getfd(2) for descriptor -1 of this very process. No process has one, so a kernel that is asked
+// answers EBADF, after its access check, which a process always passes for itself (__ptrace_may_access). Any other
+// refusal is a system call filter's: Docker's default profile allows the call only in a container with SYS_PTRACE.
+// Nothing but a test replaces it.
+var getfdOfSelf = func() error {
+	self, err := sys.PidfdOpenProcessFD(os.Getpid())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = self.Close() }()
+	return self.Borrow(func(n int) error {
+		fd, err := sys.PidfdGetfdFD(n, -1)
+		if err == nil {
+			return fd.Close()
+		}
+		if errors.Is(err, unix.EBADF) {
+			return nil
+		}
+		return err
+	})
+}
+
+// getfdFix is the remedy for a filter that refuses pidfd_getfd(2).
+const getfdFix = "in a container, add the SYS_PTRACE capability (docker run --cap-add SYS_PTRACE, or the pod's " +
+	"securityContext.capabilities) or a seccomp profile that allows pidfd_getfd; elsewhere, allow it in the filter tego is started under"
+
+// probePtrace is what the supervisor needs to reach the agent: a pidfd_getfd(2) that nothing refuses, and Yama's leave.
+func probePtrace(path string) PtraceState {
+	st := probeYama(path)
+	err := getfdOfSelf()
+	if err == nil {
+		return st
+	}
+	const refused = "pidfd_getfd(2) is refused to this process"
+	blocked := fmt.Sprintf("%s (%v), and the supervisor takes the agent's seccomp listener with that call, so no run starts", refused, err)
+	if st.Blocked == "" {
+		st.Detail, st.Blocked, st.Fix = refused, blocked, getfdFix
+		return st
+	}
+	st.Detail, st.Blocked, st.Fix = refused+"; "+st.Detail, blocked+"; "+st.Blocked, getfdFix+"; then "+st.Fix
+	return st
+}
+
+// probeYama reads Yama's scope and decides what it means for the supervisor. It never fails: an
 // unreadable sysctl is reported as unknown and, because the consequence of guessing wrong is a run
 // that reports a working tier while refusing everything, unknown is treated as blocking.
-func probePtrace(path string) PtraceState {
+func probeYama(path string) PtraceState {
 	st := PtraceState{Scope: yamaAbsent}
 	if have, err := capSysPtrace(); err == nil {
 		st.CapSysPtrace = have
@@ -82,7 +128,7 @@ func probePtrace(path string) PtraceState {
 		// (a reboot changes neither), and what it holds may be a scope that blocks. The second is the
 		// persistent setting, since the fix line can put a reboot after it (probeState.fix).
 		st.Fix = fmt.Sprintf("make %s readable to tego and re-run; if it holds 2, %s, and if 3, %s", path,
-			yamaPersistentFix, yamaBootFix)
+			yamaPersistentFix(), yamaBootFix)
 		return st
 	}
 	st.Scope = scope
@@ -116,7 +162,7 @@ func yamaConsequence(scope int, capPtrace bool) (detail, blocked, fix string) {
 		return "yama ptrace_scope=2 without CAP_SYS_PTRACE",
 			"yama: ptrace_scope=2 admits only CAP_SYS_PTRACE, and pidfd_getfd(2) and process_vm_readv(2) " +
 				"are both PTRACE_MODE_ATTACH_REALCREDS operations, so " + consequence,
-			yamaPersistentFix + " (1 is the default; the supervisor is the agent's own parent), or grant tego " +
+			yamaPersistentFix() + " (1 is the default; the supervisor is the agent's own parent), or grant tego " +
 				"CAP_SYS_PTRACE"
 	case scope == yamaNoAttach:
 		return "yama ptrace_scope=3 (no attach, not lowerable without a reboot)",
@@ -128,7 +174,7 @@ func yamaConsequence(scope int, capPtrace bool) (detail, blocked, fix string) {
 		return fmt.Sprintf("yama ptrace_scope=%d, a value this build does not know", scope),
 			fmt.Sprintf("yama: ptrace_scope=%d is outside the 0..3 Yama defines, so it is not known whether "+
 				"the supervisor may read the agent's memory", scope),
-			yamaPersistentFix
+			yamaPersistentFix()
 	}
 }
 
@@ -136,8 +182,10 @@ func yamaConsequence(scope int, capPtrace bool) (detail, blocked, fix string) {
 // `sysctl -w`: a write to /proc/sys lasts only until the next boot, which applies the sysctl.d files
 // again, including whichever chose the blocking value. The fix line can ask for a reboot beside this
 // one (D4's lsm= line, probeState.fix), and a bare write would be undone by it before the first run.
-const yamaPersistentFix = "set kernel.yama.ptrace_scope=1 in /etc/sysctl.d, in place of the setting that " +
-	"chose the current value, and apply it with sysctl --system"
+func yamaPersistentFix() string {
+	return nixos.Or("set kernel.yama.ptrace_scope=1 in /etc/sysctl.d, in place of the setting that "+
+		"chose the current value, and apply it with sysctl --system", nixos.YamaFix)
+}
 
 // yamaBootFix is scope 3's remedy: Yama refuses to lower 3 on a running kernel, so it is a boot
 // setting, which a reboot keeps by construction.

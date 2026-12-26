@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package web
 
@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+
+	"github.com/attention-span-ai/tego/pkg/spec/backend"
 )
 
 // glossaryTerm is one word the dashboard uses, what it means, and the page that shows it ("" for none). Was is the
@@ -31,14 +33,14 @@ var glossaryTerms = []glossaryTerm{
 	{"passed-through", "Passed through", "The action happened without a refusal verdict. It does not mean the action was safe.", "/logs", ""},
 	{"fence", "Live fence", "Access listed before an Adjustable run starts. Tego's live layer refuses it until a person grants or lifts it. A time limit stops new access only.", "/rules", ""},
 	{"mcp", "MCP tools", "Tools an agent calls through a server. Tego's relay can decide each call when the contract declares tool rules.", "/mcp", ""},
-	{"model-route", "Model route", "Where a model request is sent. A reroute sends the request and its headers to a backend named in the contract.", "/routes", ""},
 	{"agent", "Agent", "Any program Tego governs: an AI agent of any kind, a script, any command. Tego does not make agents.", "/runs", ""},
-	{"contract", "Contract", "What an agent may read, change, run and connect to: one file, reused across runs, the file tego run takes.", "/rules", "policy"},
+	{"contract", "Contract", "What an agent may read, change, run and connect to: one file, reused across runs, the file tego run takes. In a terminal it is a rules file: tego rules import, tego rules edit and tego rules check manage it.", "/rules", "policy"},
 	{"preset", "Preset", "A ready-made part of a contract you tick, such as Keep secrets out. Change it anytime.", "/rules/new", ""},
 	{"run", "Run", "One session of an agent under tego, from start to exit.", "/runs", ""},
 	{"project", "Project", "The folder a run works in.", "", ""},
 	{"channel", "Channel", "What an action touches: Files, Programs or Network.", "/detections", ""},
 	{"refused", "Refused", "Tego stopped the action. The agent got an error and kept working. The record, the receipt and tego run's summary say refused too. This dashboard said blocked before.", "/detections", "blocked"},
+	{"allowed-to-start", "Allowed to start", "A program's line: Tego let it start. Tego decides whether a program may start; whether it then succeeded is the program's own result, which the record does not hold.", "/logs?kind=exec", ""},
 	{"ask-first", "Ask first", "The action waits until a person allows or denies it.", "/approvals", ""},
 	{"detection", "Detection", "A refused action worth a look, with its severity. Secrets that left come first.", "/detections", ""},
 	{"severity", "Severity", "High, Medium or Low, from where the action happened and what it was. Never from how often.", "/detections", ""},
@@ -53,9 +55,17 @@ var glossaryTerms = []glossaryTerm{
 	{"receipt", "Receipt", "One run on one screen: time, files written, what was refused and asked.", "", ""},
 }
 
+// basicProtectionDef is the protection term in an edition without Plus and Max.
+const basicProtectionDef = "How strongly a run was held. This edition of Tego runs rules at Basic (no admin rights), which " +
+	"the docs and contract files call tier 1 (landlock). A run recorded by another edition may say Plus or Max."
+
 // allGlossaryTerms are the core's words and each layer's, a layer's after the core term it names.
 func allGlossaryTerms() []glossaryTerm {
 	out := slices.Clone(glossaryTerms)
+	if !backend.RootLevelsHere() {
+		i := slices.IndexFunc(out, func(t glossaryTerm) bool { return t.ID == "protection" })
+		out[i].Means = basicProtectionDef
+	}
 	for _, l := range layers {
 		for _, lt := range l.Glossary {
 			at := slices.IndexFunc(out, func(t glossaryTerm) bool { return t.ID == lt.After })
@@ -86,7 +96,7 @@ func (s *Server) glossary(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.render(w, http.StatusOK, "glossary", s.chromeOf(snap, "Glossary", ""), struct {
+	s.render(w, http.StatusOK, "glossary", s.chromeOf(snap, "Glossary", "glossary"), struct {
 		Terms []glossaryTerm
 		Query string
 	}{terms, q})

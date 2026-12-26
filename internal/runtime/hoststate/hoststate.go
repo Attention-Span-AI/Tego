@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package hoststate is the root tiers' host-wide state directory, /run/tego (ADR 0034): the build locks and
 // the slot tables every launcher of a build shares, so that "last out" and slot uniqueness are true across the
@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/attention-span-ai/tego/internal/platform/nixos"
 	"github.com/attention-span-ai/tego/internal/platform/sys"
 	"golang.org/x/sys/unix"
 )
@@ -35,6 +36,12 @@ var ErrHostState = errors.New("hoststate: the host state directory cannot be tru
 // the directory root 0700 itself when it is absent, and /run is root's, so no one else can create the name
 // first; a directory there of any other form was made by hand (ADR 0042 (3)(b)).
 const Fix = "/run/tego must be root 0700: `chmod 0700 /run/tego && chgrp root /run/tego`, and remove any tego tmpfiles.d line (ADR 0042)"
+
+// fixHere is Fix, with the NixOS form of its last clause where a tmpfiles.d line is a configuration option.
+func fixHere() string {
+	return Fix + nixos.Or("", " (on NixOS a tmpfiles.d line is an entry of systemd.tmpfiles.rules in your configuration: remove it, "+
+		"then run sudo nixos-rebuild switch)")
+}
 
 // Dir is a verified state directory, held open by its descriptor's owner (ADR 0023): Close closes it once, and
 // every use after a Close answers sys.ErrClosed.
@@ -81,11 +88,11 @@ func (d *Dir) verifyHost(st unix.Stat_t) error {
 	case st.Mode&unix.S_IFMT != unix.S_IFDIR:
 		return fmt.Errorf("%w: %s is not a directory", ErrHostState, d.path)
 	case st.Uid != 0:
-		return fmt.Errorf("%w: %s is owned by uid %d, not root; %s", ErrHostState, d.path, st.Uid, Fix)
+		return fmt.Errorf("%w: %s is owned by uid %d, not root; %s", ErrHostState, d.path, st.Uid, fixHere())
 	case perm == 0o700:
 		return nil
 	}
-	return fmt.Errorf("%w: %s is mode %#o, want 0700; %s", ErrHostState, d.path, perm, Fix)
+	return fmt.Errorf("%w: %s is mode %#o, want 0700; %s", ErrHostState, d.path, perm, fixHere())
 }
 
 // OpenAt opens path as a state directory the caller chose itself (the tier-2 backend's Options.StateDir, which

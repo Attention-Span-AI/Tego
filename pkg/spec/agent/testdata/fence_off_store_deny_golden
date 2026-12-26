@@ -1,0 +1,13 @@
+== deny-of-a-tool
+error: <root>/project/agent.yaml:11:12: live.fence.exec "<root>/bin/python3.12" would take out exec.deny "python3.12", which refuses every program of its tool (python, python3.0, python3.1, python3.2 and 22 more) while the fence refuses this file and that name: the others would run before any lift [live-fence-entry]
+  fix: keep "python3.12" in exec.deny and block nothing in the fence, or list the program in exec.allow and keep it blocked with tego block <run> exec python3.12 until you need it
+== deny-of-one-name
+accepted: value=<root>/bin/static-tool name=static-tool source=deny
+== not-denied-a-tool
+error: <root>/project/agent.yaml:11:12: live.fence.exec "<root>/bin/python3.12": the contract already lets it run, since it restricts no program but its exec.deny entries [live-fence-allowed]
+  fix: to refuse it for a while use tego block --for; to fence it, list the programs the run may start in exec.allow instead of exec.deny and name this program in the fence
+== not-denied-one-name
+error: <root>/project/agent.yaml:11:12: live.fence.exec "<root>/bin/env": the contract already lets it run, since it restricts no program but its exec.deny entries [live-fence-allowed]
+  fix: to refuse it for a while use tego block --for; to fence it, add exec.deny: [env] too
+== allow-list
+accepted: value=<root>/bin/python3.12 name= source=new

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # A price table to start from. tego estimates a run's limits.cost_usd from the price table at the machine config's
 # prices: path (~/.tego/prices.yaml unless a layer names another), and refuses a run whose contract declares cost_usd
@@ -7,7 +7,8 @@
 # The prices are the Claude API's own list prices in USD per million tokens, as Anthropic's pricing page
 # (https://platform.claude.com/docs/en/about-claude/pricing) gave them on the date in `updated:` below, for every model
 # it serves to all accounts. They change: check that page before relying on a budget. No other provider's
-# model is priced here: an OpenAI-style answer is counted in tokens (provider: openai), but a model this table does not
+# model is priced here (examples/prices.providers.example.yaml prices OpenAI's and Gemini's): an answer of another API
+# style is counted in tokens (provider: openai, gemini, bedrock ...), but a model this table does not
 # name is charged at this table's dearest rates and recorded unpriced, so add the entry of the model you use, in this format,
 # with the price its provider lists. A price below the provider's lets a run spend past its budget; one above it ends the
 # run early. Amazon Bedrock and
@@ -24,17 +25,20 @@
 # leaves out, a premium such as fast mode or US-only inference) is never charged $0: it is charged at the table's
 # dearest rates (twice those for a premium), and the run records gap why=unpriced-model.
 version: 1
-updated: 2026-11-02
+updated: 2026-12-25
 models:
   # input, output, cache reads, 5-minute cache writes, 1-hour cache writes
+  claude-fable-5-2:           {input_per_mtok: 8,    output_per_mtok: 40,   cache_read_per_mtok: 0.20, cache_write_per_mtok: 10.00, cache_write_1h_per_mtok: 16}
   claude-fable-5-1:           {input_per_mtok: 10,   output_per_mtok: 50,   cache_read_per_mtok: 0.25, cache_write_per_mtok: 12.50, cache_write_1h_per_mtok: 20}
   claude-fable-5:             {input_per_mtok: 10,   output_per_mtok: 50,   cache_read_per_mtok: 1.00, cache_write_per_mtok: 12.50, cache_write_1h_per_mtok: 20}
+  claude-opus-5-6:            {input_per_mtok: 4,    output_per_mtok: 20,   cache_read_per_mtok: 0.20, cache_write_per_mtok: 5.00,  cache_write_1h_per_mtok: 8}
   claude-opus-5-5:            {input_per_mtok: 4,    output_per_mtok: 20,   cache_read_per_mtok: 0.20, cache_write_per_mtok: 5.00,  cache_write_1h_per_mtok: 8}
   claude-opus-5:              {input_per_mtok: 5,    output_per_mtok: 25,   cache_read_per_mtok: 0.50, cache_write_per_mtok: 6.25,  cache_write_1h_per_mtok: 10}
   claude-opus-4-8:            {input_per_mtok: 5,    output_per_mtok: 25,   cache_read_per_mtok: 0.50, cache_write_per_mtok: 6.25,  cache_write_1h_per_mtok: 10}
   claude-opus-4-7:            {input_per_mtok: 5,    output_per_mtok: 25,   cache_read_per_mtok: 0.50, cache_write_per_mtok: 6.25,  cache_write_1h_per_mtok: 10}
   claude-opus-4-6:            {input_per_mtok: 5,    output_per_mtok: 25,   cache_read_per_mtok: 0.50, cache_write_per_mtok: 6.25,  cache_write_1h_per_mtok: 10}
   claude-opus-4-5-20251101:   {input_per_mtok: 5,    output_per_mtok: 25,   cache_read_per_mtok: 0.50, cache_write_per_mtok: 6.25,  cache_write_1h_per_mtok: 10}
+  claude-sonnet-5-6:          {input_per_mtok: 2,    output_per_mtok: 10,   cache_read_per_mtok: 0.10, cache_write_per_mtok: 2.50,  cache_write_1h_per_mtok: 4}
   claude-sonnet-5-5:          {input_per_mtok: 2,    output_per_mtok: 10,   cache_read_per_mtok: 0.10, cache_write_per_mtok: 2.50,  cache_write_1h_per_mtok: 4}
   claude-sonnet-5:            {input_per_mtok: 2,    output_per_mtok: 10,   cache_read_per_mtok: 0.20, cache_write_per_mtok: 2.50,  cache_write_1h_per_mtok: 4}
   claude-sonnet-4-6:          {input_per_mtok: 3,    output_per_mtok: 15,   cache_read_per_mtok: 0.30, cache_write_per_mtok: 3.75,  cache_write_1h_per_mtok: 6}
